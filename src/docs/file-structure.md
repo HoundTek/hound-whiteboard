@@ -21,11 +21,12 @@
 ```text
 {board}/
   board.json                        # 板级元数据（创建时写一次，之后只读）
-  meta/{source}.json                # per-source 元数据分片（计数与时间水位）
-  objects/{objectId}.json           # 对象快照
-  trash/{objectId}.json             # trash 条目
+  meta/{encodeURIComponent(source)}.json  # per-source 元数据分片（计数与时间水位）
+  objects/{encodeURIComponent(objectId)}.json  # 对象快照
+  trash/{encodeURIComponent(objectId)}.json    # trash 条目
   chunks/{chunkId}.json             # 区块元数据
-  hit/{source}/seg-{NNNNNN}.jsonl   # per-source 操作日志流
+  hit/{encodeURIComponent(source)}/seg-{NNNNNN}.jsonl  # per-source 操作日志流
+  .cli-choices.json                 # CLI 命名选择种子（可选，不属于 kernel store）
   .owner.json                       # 板目录 owner claim（ownerId/pid/source/transport/claimedAt）
   .owner.lock                       # claim/release 与 daemon 启动窗口锁（短时存在）
 ```
@@ -51,12 +52,12 @@
 
 - `formatVersion`：布局版本号
 - `boardConfig`：区块边长；它决定盘上区块划分（区块 id 由世界坐标与边长算出），恢复时以盘上配置为准。世界无限，板没有尺寸
-- `lastTime` / `coreIdCounters` / `objectIdCounters`（存量兜底）：新写入落在 `meta/{source}.json` 分片；读取时板级字段与分片归并（计数按 key 并入，lastTime 取全源最大）
+- `lastTime` / `coreIdCounters` / `objectIdCounters`（存量兜底）：新写入落在 `meta/{encodeURIComponent(source)}.json` 分片；读取时板级字段与分片归并（计数按 key 并入，lastTime 取全源最大）
 - `nextSegmentSeq`（已退役）：v1 单流的全局段序号；per-source 流的下一段序号由各流目录内最大段序直接恢复
 
-### `meta/{source}.json`
+### `meta/{encodeURIComponent(source)}.json`
 
-per-source 元数据分片（原子写）。各写端只写自己负责的分片：本端 + 本会话代写过日志流的来源（daemon 代写 relay 远端来源）。
+per-source 元数据分片（原子写）。各写端只写自己负责的分片：本端 + 本会话代写过日志流的来源（daemon 代写 relay 远端来源）。文件名中的 source 与日志流目录一样经过 `encodeURIComponent` 编码。
 
 ```json
 {
@@ -134,7 +135,7 @@ trash 条目文件，文件名编码规则与活动对象相同。内容为完�
 1. 队列中的新记录按 record.source 分组，每组写为一段 `hit/{source}/seg-{N}.jsonl`（各写端只写自己的流；daemon 代写 relay 远端来源的流）
 2. 对象文件调和：板上现存的非 trash 对象（含非活动层成员）写 `objects/`，trash 条目写 `trash/`；对象活性取板内已知集合（覆盖索引/静态图节点，驻留无关），真正移除的对象经显式删除队列落盘，未登记的缺失对象由 `removeMissing` 扫尾；**写权仲裁**——远程活动对象（AOM `isRemoteActive`）跳过不写不移除（写权属活动方）；GUI 开 chunkUnload 时仍以 `removeMissing:false` 防止误删远端对象
 3. 区块元数据调和：层叠图与覆盖索引指纹比对，仅写差异
-4. 写本端（与代写来源）的 `meta/{source}.json` 分片；读会话以 `writeMeta:false` 保持零写盘
+4. 写本端（与代写来源）的 `meta/{encodeURIComponent(source)}.json` 分片；读会话以 `writeMeta:false` 保持零写盘
 
 调和以板当前状态为准，撤销/重做/远端记录引起的任意状态迁移统一收敛，无逐类型效果逻辑。
 
@@ -143,7 +144,7 @@ trash 条目文件，文件名编码规则与活动对象相同。内容为完�
 | 文件                                    | 谁写                                                   | 冲突兜底                           |
 | --------------------------------------- | ------------------------------------------------------ | ---------------------------------- |
 | `board.json`                            | 创建者一次，之后只读                                   | —                                  |
-| `meta/{source}.json`                    | 该 source 的写端（含代写其流的 daemon）                | 硬隔离零冲突；原子写               |
+| `meta/{encodeURIComponent(source)}.json` | 该 source 的写端（含代写其流的 daemon）               | 硬隔离零冲突；原子写               |
 | `objects/{id}.json` / `trash/{id}.json` | 活动方（AOM 仲裁，远程活动跳过）；静态对象双侧指纹调和 | 原子写 + digest 对账               |
 | `hit/{source}/`                         | 仅该 source 进程                                       | 硬隔离零冲突；段序号占用时递增自愈 |
 | `chunks/{chunkId}.json`                 | 各写端指纹调和（收敛后内容相同）                       | 原子写                             |
@@ -153,9 +154,9 @@ trash 条目文件，文件名编码规则与活动对象相同。内容为完�
 打开既有板（core-worker `createBoard` 携带有效 `rootPath`）：
 
 1. `registerRoot` 注册根目录（`~` 家目录展开；目录不存在且声明写权限时自动创建）
-2. `loadAll` 聚合读取板元数据、日志记录、区块元数据、对象与 trash
+2. CLI 全量命令使用 `loadAll()` 读取对象；GUI 与 daemon owner 使用 `loadAll({ includeObjects:false })`，只读板元数据、日志、区块元数据与 trash，对象实例留待按需加载
 3. 构造 BoardCore：`hitRecords` 重建日志与共享历史 DAG，`lastTime` 与 `coreIdCounters` 续号
-4. `restoreSession` 回填层叠图与覆盖索引、注册对象实例、恢复 trash 条目；恢复的区块标记完整加载态
+4. `restoreSession` 回填层叠图与覆盖索引并恢复 trash 条目。全量恢复会注册对象实例并把区块标记为 FULL；GUI 与 daemon owner 传入 `chunksTemp:true`，区块标记为 TEMP、不注册对象实例，视口和查询/写/undo 路由再按需 FULL 加载
 5. 挂接日志跟随者（以盘上内容为指纹种子，避免首轮重写）
 
 ### 安全边界
@@ -166,7 +167,7 @@ webview 与 worker 只构造受限意图（`rootId` + 相对路径），root 注
 
 - 选择状态（活动对象集合）不随会话持久化，重开后为空
 - 区块只增不减：已从板上卸载的区块其元数据文件保留在盘上
-- 大板场景的区块懒加载读写路径（`loadChunkObjectEntries` 等）存在但未接入演示流程
+- GUI 与 daemon owner 使用区块懒加载，CLI 普通短命令仍全量恢复；对象实例是否驻留取决于区块加载窗口，诊断判断应使用驻留无关摘要
 
 ## 相关文档
 

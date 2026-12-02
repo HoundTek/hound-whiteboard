@@ -40,7 +40,7 @@ UI 侧的 `Board` facade 通过 `BoardApiRpc` 与 Worker 侧的 `BoardCore` 通�
 
 ## 对象驻留与懒加载
 
-部分驻留让 owner 不必把所有对象实例留在内存；对象被加载 **⟺** 其覆盖区块中至少一个被 FULL 持有。
+部分驻留让 owner 不必把所有对象实例留在内存。已提交静态对象通常在覆盖区块至少一个被 FULL 持有时驻留；未提交的 AOM 对象是例外，可以在对应区块仍为 WRITE_BUFFER 或 TEMP 时持有实例。AOM 成员所在区块由驻留缓存固定，不参与 LRU 驱逐。
 
 - `restoreSession(session, { chunksTemp: true })`：只回填区块静态图、覆盖索引与对象类型，区块标记 TEMP，不注册对象实例；后续 FULL 请求经 `loadFull()` + `syncChunkObjectEntries()` 从 `objects/` 读回对象。GUI 持久化开板与 daemon owner 都走该模式。
 - `setObjectIndexLoader(fn)` / `ensureObjectTypeIndex()`：区块元数据 `objectTypes` 已覆盖全部已知对象时直接完成；仍有缺失（旧板）才调用加载器扫描 `objects/` 回退。`getKnownObjectEntries()` 先列驻留对象，再补覆盖索引中的未驻留对象。
@@ -115,7 +115,7 @@ unsetObjectCoverChunks(objectId); // 删除
 `BoardCore` 自身不直接落盘：区块元数据与对象读写经 `persistenceAdapter`（内存模式为 `createDefaultPersistenceAdapter()` 空实现，文件模式为 `createPersistenceAdapter({ driver, rootId })`）；会话级落盘与恢复由 store 层承担（见[会话存储内核文档](../../store/docs/store-document.md)、[文件结构文档](../../../docs/file-structure.md)）：
 
 - **分片落盘（布局 v2）**：日志分片、写权仲裁、元数据分片细则见会话存储内核文档。
-- **会话恢复**：打开既有板时 `restoreSession({ chunkMetadataList, objects, trash }, { chunksTemp })` 先回填各区块层叠图、对象类型与 AOM 覆盖索引，并按各区块静态图补齐已提交对象的归属。默认恢复的区块标记完整加载态并注册活动对象实例；`chunksTemp: true` 时区块只标记 TEMP、不注册对象，供 GUI 与 daemon owner 懒加载。`loadChunkObjectEntries` 按覆盖索引读取该区块对象，因而未提交创建也能在 FULL 后恢复。最后恢复 trash 条目（含层位边，供跨会话撤销删除）。
+- **会话恢复**：打开既有板时 `restoreSession({ chunkMetadataList, objects, trash }, { chunksTemp })` 先回填各区块层叠图、对象类型与 AOM 覆盖索引，并按各区块静态图补齐已提交对象的归属。默认恢复的区块标记完整加载态并注册活动对象实例；`chunksTemp: true` 时区块只标记 TEMP、不注册对象，供 GUI 与 daemon owner 懒加载。`loadChunkObjectEntries` 读取该区块静态图节点与覆盖索引对象的并集，因而未提交创建也能在 FULL 后恢复，覆盖索引暂时缺项也不会漏掉已提交对象。最后恢复 trash 条目（含层位边，供跨会话撤销删除）。
 
 内存模式下所有操作无副作用。
 

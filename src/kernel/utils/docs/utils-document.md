@@ -6,8 +6,8 @@
 
 ## 模块分组
 
-- 容器结构：`queue.js`
-- 图与事件：`directed-graph.js`、`event-bus.js`
+- 容器结构：`queue.js`、`persistent-map.js`
+- 图与事件：`directed-graph.js`、`persistent-directed-graph.js`、`event-bus.js`
 - 共享状态：`shared-state-store.js`
 - 计数与随机：`counter-pool.js`、`random.js`、`incremental-id-pool.js`
 - 哈希与规范化：`hash.js`（FNV-1a）、`hash-trie.js`（增量摘要与分歧定位）、`canonical-json.js`（键序无关 JSON）
@@ -41,4 +41,4 @@
 
 ## 当前状态
 
-- 模块分组已覆盖 `src/kernel/utils/` 下现有模块；`hash.js` 与 `incremental-id-pool.js` 暂无单模块文档。
+- 模块分组已覆盖 `src/kernel/utils/` 下现有模块；`hash.js`、`incremental-id-pool.js`、`persistent-map.js` 与 `persistent-directed-graph.js` 暂无单模块文档。

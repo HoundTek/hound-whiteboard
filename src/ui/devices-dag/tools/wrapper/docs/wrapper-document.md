@@ -82,7 +82,7 @@ scope.mountWorkflow("secondary-chooser", handoff);
   key 取模块级单调序号（`handoff/{seq}`），跨 wrapper 实例唯一
 - second 完成、second 相位 cancel（Esc = discard 型 unchoose 闭合）、
   `endAction` / `cancelAction` / `umount` 均 `endSupra` 闭合：
-  会话期间成员即时物化上链，闭合时追加 close-supra 把 ≥2 成员的连续段
+  会话期间成员即时物化上链，闭合时追加 close-supra 把 ≥2 成员的 supraId 组
   折叠为聚合节点（成员不足两条时纯清理句柄）
 - 会话期间 `supraKey` 经 services 注入槽位上下文（`_dispatchToSlot` /
   `_buildSlotContext`），子工具的 commit / discard 随之挂入同一超分子

@@ -131,7 +131,7 @@ Worker 侧分发由路由表 [board-api-routes.js](../../../kernel/api/board-api
 | `refreshMaterializedProjection(options?)` | 全量或定点重捕实际物化状态               |
 | `flushProjection()`           | 等待已排定的物化重捕完成                         |
 | `rebuildDerivedProjection()`  | 从当前操作集重建应然投影（索引失效兜底）         |
-| `repairHistoryFromLog()`      | 从最近检查点恢复历史投影并调和物化状态           |
+| `repairHistoryFromLog()`      | 从权威日志重建真实 DAG、registry/cursor，再从当前检查点恢复并调和物化状态 |
 | `repairStateFromLog()`        | 从操作集派生投影局部修复物化对象与静态图         |
 
 ### 历史版本与 Follow Group

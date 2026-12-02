@@ -35,7 +35,7 @@ demo 默认走 `enableWorkerMode()` 路径。
 2. 创建 `BoardApiRpc`
 3. 挂接 io-invoke-forwarder（worker 内驱动的文件操作经主线程转发到 Tauri invoke）
 4. 等待 Worker 发送 `ready`（超时可经 `options.readyTimeoutMs` 覆盖，回退到 `options.timeoutMs`）
-5. 调用 `boardApi.createBoard({ width, height, rootPath, source, syncUrl, boardId })`（超时可经 `options.createBoardTimeoutMs` 覆盖，默认 20s——持久化首开含 daemon 拉起，Rust 侧就绪轮询上限 15s）
+5. 调用 `boardApi.createBoard({ width, height, rootPath, source, syncUrl, boardId })`（超时可经 `options.createBoardTimeoutMs` 覆盖，默认 20s——持久化首开含 claim 板目录与本地 owner RPC 启动，Rust 侧就绪轮询上限 15s）
 6. 续种对象 id 池（见下文「objectId 分配」）
 7. 缓存 `#boardApi` 与 `#worker`
 

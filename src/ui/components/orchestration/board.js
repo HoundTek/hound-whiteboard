@@ -28,7 +28,7 @@ const boardLog = new Logger("Board", "WARN", logBus);
 
 /**
  * createBoard 默认超时（毫秒）
- * @description 持久化首开要拉起板 daemon，Rust 侧就绪轮询上限 15s，此处留足余量。
+ * @description 持久化首开要 claim 板目录并启动本地 owner RPC，Rust 侧就绪轮询上限 15s，此处留足余量。
  * @type {number}
  */
 const CREATE_BOARD_TIMEOUT_MS = 20000;

@@ -47,7 +47,7 @@ log.throttledError("disk-full", "No space left on device");
 
 ## 全局初始化
 
-仓库现状：各模块自建 Logger，例如 `src/host/core-worker.js:283` 的 `new Logger("CoreWorker", "INFO", logBus)`。控制台输出器由 `src/demo/whiteboard.js:34` 挂载全部级别，`src/host/core-worker.js:319` 另挂一份只订阅 DEBUG。
+仓库现状：各模块自建 Logger，例如 `CoreWorkerRuntime` 在 `src/host/core-worker.js` 中创建 `new Logger("CoreWorker", "INFO", logBus)`。控制台输出器由 `src/demo/whiteboard.js` 挂载全部级别，`CoreWorkerRuntime` 另挂一份只订阅 DEBUG。
 
 以下为示例，非仓库现状：
 

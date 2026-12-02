@@ -73,7 +73,7 @@ GUI 退出后 proxy daemon 接管板目录，时序如下：
 
 ```bash
 # 终端 1：建板并启动 daemon
-$ hwb create --path ~/hound-whiteboard/test-board --width 800 --height 600
+$ hwb create --path ~/hound-whiteboard/test-board --chunk-width 800 --chunk-height 600
 $ hwb daemon start --name board1 --path ~/hound-whiteboard/test-board --relay ws://127.0.0.1:8377 --board-id demo-board
 
 # 终端 2：写操作经 daemon，读操作可直读
@@ -95,7 +95,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `daemon release --name <名>`                                                                          | 引用 -1；归零则 daemon 自动退出                                                                                                                                          |
 | `daemon stop --name <名>`                                                                             | 强制归零关闭（无条件，清理 `.owner.json` 与注册表条目）                                                                                                                  |
 | `daemon status [--name <名>]`                                                                         | 查单个 daemon（name/refCount/板目录/端口/身份/启动时间/存活）；省略 name 列出全部                                                                                        |
-| `create --path <板目录> [--width 800] [--height 600]`                                                 | 离线创建空板；板目录已存在时报错                                                                                                                                         |
+| `create --path <板目录> [--chunk-width 800] [--chunk-height 600]`                                     | 离线创建空板；板目录已存在时报错                                                                                                                                         |
 | `export --path <板目录> --out <文件.hwb>`                                                             | 导出板为 .hwb（zip 平铺，board.json 在根；不含 .owner.json 等运行时标记）                                                                                                |
 | `import <文件.hwb> --path <板目录>`                                                                   | 导入 .hwb 建板（校验 zip 内 board.json 与 formatVersion；目标须为空/不存在）                                                                                             |
 | `info`                                                                                                | 打印板配置、记录数、historyHash、following/groupId、当前 JoinCursor/writeParentIds 与对象/trash 计数                                                                    |
@@ -105,7 +105,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `add --type <类型> [--data '<json>' \| "@文件"] [--property '<json>'] [--position x,y]`               | 创建并提交对象，打印新对象 id（写命令）                                                                                                                                  |
 | `delete <对象id...>`                                                                                  | 删除对象（移入 trash，可撤销；写命令）                                                                                                                                   |
 | `undo [<操作id>]` / `redo`                                                                            | 撤销 / 重做一步（写命令）                                                                                                                                                |
-| `ops [--source 来源] [--type 类型] [--limit N]`                                                       | 打印操作记录明细（id/type/source/time/parentIds/supraOpId/molId/supraId/discard/properties/payload）                                                                     |
+| `ops [--source 来源] [--type 类型] [--limit N]`                                                       | 打印操作记录明细；人类可读输出为 id/type/source/time/parentIds，`--json` 返回完整记录                                                                                 |
 | `tree`                                                                                                | 以缩进形式打印共享历史 DAG，标记当前 group 的真实 view/write frontier 与未参与当前视图的操作，并输出可重做栈                                                           |
 | `choose <对象id...> --choice <名>`                                                                    | 把对象选入命名 choice（AOM 命名选择注册表权威；同一对象同时只属一个 choice；写命令）                                                                                     |
 | `choices`                                                                                             | 列出全部 choice 及成员状态（驻留标 active；未恢复种子标 active:false）                                                                                                   |
@@ -126,7 +126,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 - `--source <来源>`：daemon 启动时的协作身份（省略时按注册表 name→source 映射解析：首启生成 `daemon-*` 并持久化，重启后身份稳定），决定新对象 id 前缀（`<source>/<n>`）与操作记录 source
 - `--json`：输出为纯 JSON（见下文输出契约）
 - `-h` / `--help`：打印帮助（`hwb help <命令>` 查看单命令详情，见下文"帮助与国际化"）；`--version`：打印版本号
-- `--width` / `--height`：仅 `create` 建板时生效
+- `--chunk-width` / `--chunk-height`：仅 `create` 建板时生效
 
 `--type` 取对象注册表中的类型名：`StrokeObject`、`CircleObject`、`EllipseObject`、`PolygonObject`。
 
@@ -140,7 +140,7 @@ CLI 全部用户可见文本（帮助、错误消息、状态输出）走消息�
 
 `.hwb` 是板的单文件交换格式（zip 容器，后缀为 .hwb）：
 
-- **内容**：zip 平铺板目录布局——`board.json` 在 zip 根，`objects/`、`trash/`、`hit/`、`chunks/` 与 `.cli-choices.json`（choice 种子）原样打包；`.owner.json`、锁文件与旧 `.daemon.json` 是运行时标记，不导出
+- **内容**：zip 平铺板目录布局——`board.json` 在 zip 根，`meta/`、`objects/`、`trash/`、`hit/`、`chunks/` 与 `.cli-choices.json`（choice 种子）等板内容原样打包；`.owner.json`、锁文件与旧 `.daemon.json` 是运行时标记，不导出
 - **导出**：`hwb export --path <板目录> --out foo.hwb`，离线读操作（不接 daemon），对 daemon 正在持有的板同样安全（写操作响应前均已落盘）
 - **导入**：`hwb import foo.hwb --path <板目录>`，校验 zip 内 `board.json` 存在且 `formatVersion` 与当前版本一致，目标目录须为空或不存在；导入后即是一块可被 `daemon start` 持有的新板
 - **格式版本**：随 `board.json` 的 `formatVersion` 字段（当前 1），跨版本导入报错
@@ -150,7 +150,7 @@ CLI 全部用户可见文本（帮助、错误消息、状态输出）走消息�
 所有命令支持 `--json` 标志，输出分两种模式：
 
 - **默认（人类可读）**：`create` 输出 `板已创建：<路径>`；`export`/`import` 输出 `已导出/已导入：<路径>`；`daemon start/stop/status` 输出状态文本；`info` 输出板配置/记录数与 historyHash/本地 cursor/对象计数行；`list` 输出对象与 trash 行列表；`show` 输出 `id 类型` 标题加数据，`inspect` 每个对象一行状态摘要加详情 JSON；`ops` 每条记录一行；`tree` 输出缩进历史 DAG；`undo`/`redo`/`delete`/`choose`/`unchoose`/`modify` 输出 `xxx ok（...）` 文本；`add` 输出单行对象 id（脚本捕获用）。
-- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构，`tree` 输出回溯树原始结构，`daemon status` 输出条目（含 `alive`），`export`/`import` 输出 `{"out"|"root", ...}`，`add` 输出 `{"id": ...}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`。
+- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构，`tree` 输出共享历史 DAG 原始结构，`daemon status` 输出条目（含 `alive`），`export`/`import` 输出 `{"out"|"root", ...}`，`add` 输出 `{"id": ...}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`。
 
 错误一律经 stderr 打印并以退出码 1 结束，不混入 stdout。
 

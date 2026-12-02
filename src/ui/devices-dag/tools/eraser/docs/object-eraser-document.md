@@ -204,7 +204,7 @@ FD 的落地范围：几何原语（`range/segment-math.js` 的距离判定）�
 
 - `ObjectSummary.data` 携带完整类型专属数据（如 `points`）
 - `boardApi` 已提供 `hitTest` / `queryObjects` / `modifyObject` / `createObject` / `deleteObjects`
-- 分子操作模型见操作文档；`hit/operation.js` 已落地完整的分子操作记录模型——九类操作记录（八种分子类型 + close-supra 折叠记录），含三级容器字段（`molId` / `supraId` / `discard`）、校验与排序辅助
+- 分子操作模型见操作文档；`hit/operation.js` 已落地完整的操作记录模型——十一类操作记录（白板对象操作、Undo/Redo、close-supra、branch-group、merge-version 与 restore-version），含三级容器字段（`molId` / `supraId` / `discard`）、校验与排序辅助
 
 ## 相关文档
 

@@ -123,7 +123,7 @@ VIP 的删除不删除对应版本或操作记录。
 
 ## 现行持久化边界
 
-板目录继续使用 `board.json`、`meta/{source}.json`、`objects/`、`trash/`、`chunks/` 与 `hit/{source}/seg-{NNNNNN}.jsonl`。具体格式见[文件结构文档](../../../docs/file-structure.md)。
+板目录继续使用 `board.json`、`meta/{encodeURIComponent(source)}.json`、`objects/`、`trash/`、`chunks/` 与 `hit/{encodeURIComponent(source)}/seg-{NNNNNN}.jsonl`。具体格式见[文件结构文档](../../../docs/file-structure.md)。
 
 早期 `history/`、`edition/` 和按树块落盘的设计属于未采用方案，不是现行格式。前端的 tree block 与 attempt block 不应映射为这些目录。
 

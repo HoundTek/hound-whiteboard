@@ -130,7 +130,7 @@ flowchart BT
 
 ### `host/sync/`
 
-- `network-coordinator.js`：BoardApi 的同步宿主薄包装——本地操作经中继广播，远程记录经延迟容忍窗接入 `applyRemoteOperations`；周期 digest（`{logSize, logHash, historyHash, objects, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols}`）比对、openMols 对账，历史分歧经 `repairHistoryFromLog` 从检查点恢复，物化对象与层序分歧经 `repairStateFromLog` 局部自愈
+- `network-coordinator.js`：BoardApi 的同步宿主薄包装——本地操作经中继广播，远程记录经延迟容忍窗接入 `applyRemoteOperations`；周期 digest（`{logSize, logHash, historyHash, objects, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols, groupId, viewOperationSetRoot}`）比对、openMols 对账，历史分歧经 `repairHistoryFromLog` 从权威日志重建真实 DAG 与 cursor，再从当前检查点恢复，物化对象与层序分歧经 `repairStateFromLog` 局部自愈
 - `relay-server.js`：按板房间组织的 WebSocket 无状态中继（成员管理、消息转发、INIT 定向），不缓存任何记录
 - `amend-forwarder.js`：订阅内核分子生命周期 amend 事件，begin/end/abort 即时转发，中间帧节流合批后经协调器 volatile 通道广播
 - `remote-record-ingestor.js`：为各同步通道提供共享的记录去重、依赖预检、乱序缓冲与权威日志水位驱动接入
@@ -186,7 +186,7 @@ flowchart BT
 - `derived-board-projection.js` / `derived-layer-projection.js`：以纯序列化快照正放、逆放活动记录，维护应然对象、trash、覆盖索引与静态图。
 - `materialized-board-projection.js`：从 BoardCore 捕获实际物化对象与静态图摘要，合法未驻留内容保留逻辑叶子。
 - `board-projection.js`：接收当前 JoinCursor.operationSet，按应然投影的影响范围协调物化索引与微任务重捕，提供局部分歧定位；不同 group 不做跨组修复。
-- `HashTrie` 支撑对象、区块和图节点摘要的增量查询；普通自愈不回放全日志。
+- `HashTrie`、`PersistentMap` 与 `PersistentDirectedGraph` 支撑对象、区块和图节点摘要的增量查询；普通自愈不回放全日志。
 
 详见 [白板投影内核文档](../kernel/projection/docs/projection-document.md)。
 

@@ -267,11 +267,11 @@ stateDiagram-v2
 
 - demo 以 `~/hound-whiteboard/demo-board` 为板目录运行于持久化模式（Tauri 可用时；浏览器 web demo 无文件系统能力，降级内存模式）
 - 落盘主结构是：
-  - `chunks/{chunkId}.json`：`{ tierGraph, objectCoverIndex }`
-  - `objects/{objectId}.json`：扁平对象文件（id 经百分号编码）
-  - `trash/{objectId}.json`：trash 条目（含层位边）
-  - `hit/{source}/seg-{NNNNNN}.jsonl`：per-source 操作日志流
-  - `meta/{source}.json`：per-source 元数据分片（计数与时间水位）
+  - `chunks/{chunkId}.json`：`{ tierGraph, objectCoverIndex, objectTypes }`
+  - `objects/{encodeURIComponent(objectId)}.json`：扁平对象文件
+  - `trash/{encodeURIComponent(objectId)}.json`：trash 条目（含层位边）
+  - `hit/{encodeURIComponent(source)}/seg-{NNNNNN}.jsonl`：per-source 操作日志流
+  - `meta/{encodeURIComponent(source)}.json`：per-source 元数据分片（计数与时间水位）
   - `board.json`：板元数据
 
 ### digest 与自愈
@@ -287,19 +287,19 @@ flowchart LR
     JR -->|对象调和（写权仲裁：远程活动跳过）| OBJ["objects/*.json"]
     JR -->|trash 条目| TRASH["trash/*.json"]
     JR -->|层叠图指纹比对| CHUNK["chunks/*.json"]
-    JR -->|本端与代写来源| META["meta/{source}.json"]
+    JR -->|本端与代写来源| META["meta/{encodeURIComponent(source)}.json"]
 ```
 
-### 未统一保证的语义
+### 未采用的持久化布局
 
-以下两条只在部分运行时场景成立，不构成跨实现约束：
+以下布局不在当前实现中：
 
 - 每个对象 JSON 包含 `ownerChunkId`
 - 对象按 `objects/chunk{chunkId}/{objectId}.json` 组织
 
-它们更接近设计目标或局部桥接语义，而非所有运行时场景的统一现实。
+当前对象使用扁平路径 `objects/{encodeURIComponent(objectId)}.json`；对象覆盖哪些区块由 BoardCore 的内存索引与 `chunks/*.json` 的 `objectCoverIndex` 表达。
 
-相对地，`delete-object` 记录与 trash 条目的 `chunks` 层位边是代码保证，本节其余叙述仅为局部实现。
+`delete-object` 记录与 trash 条目的 `chunks` 层位边是代码保证。
 
 ## 术语定义
 
