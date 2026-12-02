@@ -181,7 +181,7 @@ async function createRpcSession({ url, token, source, rootPath }) {
       queryObjectList: () => invoke("queryObjectList", {}),
       queryObject: (objectId) => invoke("queryObject", { objectId }),
       queryOperations: (options) => invoke("queryOperations", options ?? {}),
-      queryUndoTree: () => invoke("queryUndoTree", {}),
+      queryHistory: () => invoke("queryHistory", {}),
       queryObjects: (ids) => invoke("queryObjects", { ids }),
       queryObjectDetails: (ids) => invoke("queryObjectDetails", { ids }),
       queryChoices: () => invoke("queryChoices", {}),

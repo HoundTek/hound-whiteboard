@@ -26,6 +26,7 @@ import { createPersistenceAdapter } from "../io/adapter/persistence.js";
 import { createSessionStore } from "../kernel/store/session-store.js";
 import { createNetworkCoordinator } from "./sync/network-coordinator.js";
 import { createAmendForwarder } from "./sync/amend-forwarder.js";
+import { canApplyPreview } from "./sync/preview-version-compat.js";
 import { createJournaler } from "../kernel/store/journaler.js";
 
 /**
@@ -61,6 +62,16 @@ function isWorkerGlobalScopeInstance(value) {
  */
 function normalizeViewportKey(viewportId) {
   return String(viewportId ?? "");
+}
+
+/**
+ * 生成分子预览的内部复合键
+ * @param {string} source - 来源标识
+ * @param {string} molId - 分子 id
+ * @returns {string} 来源与分子无歧义组合的键
+ */
+function molPreviewKey(source, molId) {
+  return JSON.stringify([source, molId]);
 }
 
 /**
@@ -172,19 +183,19 @@ class CoreWorkerRuntime {
   #amendForwarder;
 
   /**
-   * 分子预览登记表（molId → 预览中的对象 id 集）
+   * 分子预览登记表（(source,molId) 复合键 → 预览中的对象 id 集）
    * @type {Map<string, Set<string>>}
    */
   #molPreviews;
 
   /**
-   * 分子预览超时定时器表（molId → 定时器，3s 无分子消息即按失联清预览）
+   * 分子预览超时定时器表（(source,molId) 复合键 → 定时器，3s 无分子消息即按失联清预览）
    * @type {Map<string, ReturnType<typeof setTimeout>>}
    */
   #molPreviewTimers;
 
   /**
-   * 分子预览消息水位与结束墓碑
+   * 分子预览消息水位与结束墓碑（按来源与分子复合键隔离）
    * @type {Map<string, {seq: number, closed: boolean}>}
    */
   #molPreviewStates = new Map();
@@ -685,6 +696,7 @@ class CoreWorkerRuntime {
     if (persistence) {
       this.#boardCore.restoreSession(persistence.session, { chunksTemp: true });
       this.#boardApi.refreshMaterializedProjection();
+      this.#boardApi.repairStateFromLog({ startup: true });
       // GUI 作为 owner 写全部来源流：本端与 relay 远端记录都由本端落盘；
       // 对象文件按 AOM 活动性仲裁（journaler 内跳过远程活动对象）；
       // chunkUnload 部分驻留下不移除缺失对象文件（显式删除仍生效）
@@ -805,8 +817,20 @@ class CoreWorkerRuntime {
           data?.kind === "mol-end" ||
           data?.kind === "mol-abort"
         ) {
-          this.#applyMolMessages(data);
+          this.#applyMolMessages(source, data);
         }
+      },
+      onRecordsApplied: (records) => {
+        if (this.#boardGeneration !== generation) return;
+        this.#applyFormalMolRecords(records);
+      },
+      onHistoryViewChange: () => {
+        if (this.#boardGeneration !== generation) return;
+        for (const viewportCore of this.#viewportCores.values()) {
+          viewportCore.renderer?.clearAllPreviewPositions?.();
+        }
+        this.#clearAllMolPreviews();
+        this.#requestStaticRender();
       },
       onDisconnect: () => {
         if (this.#boardGeneration !== generation) return;
@@ -841,6 +865,7 @@ class CoreWorkerRuntime {
 
   /**
    * 应用 amend 通道的分子消息到渲染侧预览坐标
+   * @param {string} source - 消息来源
    * @param {Object} data - 分子消息数据（mol-begin / mol-amend / mol-end / mol-abort）
    * @returns {void}
    * @private
@@ -850,7 +875,7 @@ class CoreWorkerRuntime {
    * mol-end / mol-abort 清除该分子全部预览。预览只存在于渲染器视图，对象数据在分子记录到达时归位；
    * 每个分子挂 3s 超时兜底，消息中断时预览不残留。
    */
-  #applyMolMessages(data) {
+  #applyMolMessages(source, data) {
     if (this.#viewportCores.size === 0) return;
     let changed = false;
     switch (data?.kind) {
@@ -858,9 +883,10 @@ class CoreWorkerRuntime {
         if (typeof data.molId !== "string" || !Array.isArray(data.entries)) {
           return;
         }
-        if (this.#molPreviewStates.has(data.molId)) return;
-        this.#molPreviewStates.set(data.molId, { seq: 0, closed: false });
-        const ids = this.#molPreviewIds(data.molId);
+        const key = molPreviewKey(source, data.molId);
+        if (this.#molPreviewStates.has(key) || !this.#canApplyMolPreview(data)) return;
+        this.#molPreviewStates.set(key, { seq: 0, closed: false });
+        const ids = this.#molPreviewIds(key);
         for (const entry of data.entries) {
           if (typeof entry?.objectId !== "string") continue;
           const position = entry.before?.position ?? entry.create?.position;
@@ -874,7 +900,7 @@ class CoreWorkerRuntime {
           ids.add(entry.objectId);
           changed = true;
         }
-        this.#resetMolPreviewTimer(data.molId);
+        this.#resetMolPreviewTimer(key);
         break;
       }
       case "mol-amend": {
@@ -883,13 +909,14 @@ class CoreWorkerRuntime {
           if (typeof mol?.molId !== "string" || !Array.isArray(mol.entries)) {
             continue;
           }
-          const state = this.#molPreviewStates.get(mol.molId);
-          if (!state || state.closed) continue;
+          const key = molPreviewKey(source, mol.molId);
+          const state = this.#molPreviewStates.get(key);
+          if (!state || state.closed || !this.#canApplyMolPreview(mol)) continue;
           if (typeof mol.seq === "number") {
             if (mol.seq <= state.seq) continue;
             state.seq = mol.seq;
           }
-          const ids = this.#molPreviewIds(mol.molId);
+          const ids = this.#molPreviewIds(key);
           for (const entry of mol.entries) {
             if (typeof entry?.objectId !== "string") continue;
             const position = entry.patch?.position;
@@ -903,20 +930,14 @@ class CoreWorkerRuntime {
             ids.add(entry.objectId);
             changed = true;
           }
-          this.#resetMolPreviewTimer(mol.molId);
+          this.#resetMolPreviewTimer(key);
         }
         break;
       }
       case "mol-end":
       case "mol-abort": {
         if (typeof data.molId !== "string") return;
-        this.#molPreviewStates.set(data.molId, { seq: Infinity, closed: true });
-        if (this.#molPreviewStates.size > 1000) {
-          this.#molPreviewStates.delete(
-            this.#molPreviewStates.keys().next().value,
-          );
-        }
-        changed = this.#dropMolPreview(data.molId);
+        changed = this.#closeMolPreview(source, data.molId);
         break;
       }
       default:
@@ -929,16 +950,68 @@ class CoreWorkerRuntime {
   }
 
   /**
-   * 取分子的预览对象 id 集（无则创建）
+   * 按已接入的正式记录归位对应分子预览
+   * @param {Object[]} records - 实际写入权威日志的远端记录
+   * @returns {void}
+   * @private
+   */
+  #applyFormalMolRecords(records) {
+    let changed = false;
+    for (const record of records) {
+      if (typeof record?.molId !== "string" || typeof record.source !== "string") continue;
+      changed = this.#closeMolPreview(record.source, record.molId) || changed;
+    }
+    if (changed) this.#requestStaticRender();
+  }
+
+  /**
+   * 关闭指定来源的分子预览并记录结束墓碑
+   * @param {string} source - 分子来源
    * @param {string} molId - 分子 id
+   * @returns {boolean} 是否清除了渲染预览
+   * @private
+   */
+  #closeMolPreview(source, molId) {
+    const key = molPreviewKey(source, molId);
+    this.#molPreviewStates.set(key, { seq: Infinity, closed: true });
+    if (this.#molPreviewStates.size > 1000) {
+      this.#molPreviewStates.delete(this.#molPreviewStates.keys().next().value);
+    }
+    return this.#dropMolPreview(key);
+  }
+
+  /**
+   * 判断分子预览的冻结基线是否兼容当前展示视图
+   * @param {Object} message - 带 groupId 与 baseParentIds 的分子消息
+   * @returns {boolean} 是否允许叠加
+   * @private
+   */
+  #canApplyMolPreview(message) {
+    const boardApi = this.#boardApi;
+    const viewDigest = boardApi?.queryViewDigest();
+    if (!boardApi || !viewDigest) return false;
+    const viewOperationSet = {
+      has: (operationId) => boardApi.hasOperationInView(operationId),
+    };
+    return canApplyPreview(
+      viewOperationSet,
+      viewDigest.groupId,
+      message.groupId,
+      message.baseParentIds,
+    );
+  }
+
+  /**
+   * 取分子的预览对象 id 集（无则创建）
+   * @param {string} key - 来源与分子的复合键
    * @returns {Set<string>} 预览对象 id 集
    * @private
    */
-  #molPreviewIds(molId) {
-    let ids = this.#molPreviews.get(molId);
+  #molPreviewIds(key) {
+    let ids = this.#molPreviews.get(key);
     if (ids === undefined) {
       ids = new Set();
-      this.#molPreviews.set(molId, ids);
+      this.#molPreviews.set(key, ids);
     }
     return ids;
   }
@@ -958,18 +1031,18 @@ class CoreWorkerRuntime {
 
   /**
    * 重置分子预览的超时定时器（到期按分子失联清预览）
-   * @param {string} molId - 分子 id
+   * @param {string} key - 来源与分子的复合键
    * @returns {void}
    * @private
    */
-  #resetMolPreviewTimer(molId) {
-    const existing = this.#molPreviewTimers.get(molId);
+  #resetMolPreviewTimer(key) {
+    const existing = this.#molPreviewTimers.get(key);
     if (existing !== undefined) clearTimeout(existing);
     this.#molPreviewTimers.set(
-      molId,
+      key,
       setTimeout(() => {
-        this.#molPreviewTimers.delete(molId);
-        if (this.#dropMolPreview(molId)) {
+        this.#molPreviewTimers.delete(key);
+        if (this.#dropMolPreview(key)) {
           this.#requestStaticRender();
         }
       }, MOL_PREVIEW_TIMEOUT_MS),
@@ -978,19 +1051,19 @@ class CoreWorkerRuntime {
 
   /**
    * 清除分子的全部渲染预览（mol-end / mol-abort / 超时）
-   * @param {string} molId - 分子 id
+   * @param {string} key - 来源与分子的复合键
    * @returns {boolean} 是否有预览被清除
    * @private
    */
-  #dropMolPreview(molId) {
-    const timer = this.#molPreviewTimers.get(molId);
+  #dropMolPreview(key) {
+    const timer = this.#molPreviewTimers.get(key);
     if (timer !== undefined) {
       clearTimeout(timer);
-      this.#molPreviewTimers.delete(molId);
+      this.#molPreviewTimers.delete(key);
     }
-    const ids = this.#molPreviews.get(molId);
+    const ids = this.#molPreviews.get(key);
     if (ids === undefined) return false;
-    this.#molPreviews.delete(molId);
+    this.#molPreviews.delete(key);
     for (const objectId of ids) {
       for (const viewportCore of this.#viewportCores.values()) {
         viewportCore.renderer?.clearPreviewPosition?.(objectId);
@@ -1000,7 +1073,7 @@ class CoreWorkerRuntime {
   }
 
   /**
-   * 清空全部分子预览登记与超时定时器（断线 / 销毁时调用）
+   * 清空全部分子预览登记与超时定时器（断线 / 历史视图重建 / 销毁时调用）
    * @returns {void}
    * @private
    */
@@ -1160,7 +1233,7 @@ class CoreWorkerRuntime {
    * @returns {void}
    */
   createViewport(options = {}) {
-    const boardCore = this.#requireBoardCore();
+    const boardCore = this.#boardApi?.getBoardCore() ?? this.#requireBoardCore();
     const viewportId = options?.viewportId;
     if (
       viewportId === undefined ||
@@ -1195,10 +1268,39 @@ class CoreWorkerRuntime {
         this.#postMessage({ type: "render-dirty", viewportId });
       },
       tiles: true,
+      devicePixelRatio: Number.isFinite(options.devicePixelRatio) ? options.devicePixelRatio : 1,
     });
 
     this.#viewportCores.set(viewportKey, viewportCore);
     viewportCore.requestRenderLayersRefresh();
+  }
+
+  /**
+   * 按当前历史视图重建全部 ViewportCore，并恢复视口参数
+   * @returns {void}
+   * @private
+   */
+  #rebuildViewportsForCurrentBoard() {
+    this.#clearAllMolPreviews();
+    const states = [...this.#viewportCores.values()].map((viewportCore) => ({
+      viewportId: viewportCore.viewportId,
+      width: viewportCore.width,
+      height: viewportCore.height,
+      devicePixelRatio: viewportCore.devicePixelRatio,
+      origin: viewportCore.origin,
+      zoom: viewportCore.zoom,
+    }));
+    for (const viewportCore of this.#viewportCores.values()) viewportCore.destroy();
+    this.#viewportCores.clear();
+    for (const state of states) {
+      this.createViewport(state);
+      this.#resolveViewportCore(state.viewportId)?.onViewportChange({
+        origin: state.origin,
+        zoom: state.zoom,
+        viewportSize: { width: state.width, height: state.height },
+        force: true,
+      });
+    }
   }
 
   /**
@@ -1408,6 +1510,19 @@ class CoreWorkerRuntime {
       params,
     );
 
+    if (
+      method === "previewVersion" ||
+      method === "branchFromVersion" ||
+      method === "mergeVersions" ||
+      method === "followGroup" ||
+      method === "unfollowGroup" ||
+      method === "refollowGroup" ||
+      method === "restoreVersion" ||
+      method === "returnToCurrent"
+    ) {
+      this.#rebuildViewportsForCurrentBoard();
+    }
+
     if (route.flush === "sync" || route.flush === "async") {
       this.#scheduleFlushRenderFrames();
     }
@@ -1485,7 +1600,7 @@ class CoreWorkerRuntime {
       return;
     }
     const boardCore = this.#requireBoardCore();
-    handleDebugQuery(boardCore, query, params);
+    handleDebugQuery(boardCore, query, params, this.#boardApi);
   }
 
   /**

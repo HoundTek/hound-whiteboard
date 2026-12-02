@@ -692,7 +692,7 @@ class BoardApiRpc {
   }
 
   /**
-   * 查询活动链派生的应然对象状态根哈希
+   * 查询操作集派生的应然对象状态根哈希
    * @returns {Promise<string>} 应然状态校验和
    */
   async queryDerivedStateHash() {
@@ -700,7 +700,7 @@ class BoardApiRpc {
   }
 
   /**
-   * 查询活动链派生的应然层序根哈希
+   * 查询操作集派生的应然层序根哈希
    * @returns {Promise<string>} 应然层序校验和
    */
   async queryDerivedLayerHash() {
@@ -733,7 +733,7 @@ class BoardApiRpc {
   }
 
   /**
-   * 从当前活动链重建应然投影（索引失效兜底）
+   * 从当前操作集重建应然投影（索引失效兜底）
    * @returns {Promise<void>}
    */
   async rebuildDerivedProjection() {
@@ -749,23 +749,110 @@ class BoardApiRpc {
   }
 
   /**
-   * 计算活动链的确定性校验和（驻留无关，同步 digest 用）
-   * @returns {Promise<string>} 活动链校验和
+   * 以独立只读 BoardCore 预览历史版本
+   * @param {string} versionId - 目标版本 id
+   * @returns {Promise<{versionId: string, stateHash: string, layerHash: string}>} 预览摘要
    */
-  async queryChainHash() {
-    return this.#call("queryChainHash", {});
+  async previewVersion(versionId) {
+    return this.#call("previewVersion", { versionId });
   }
 
   /**
-   * 查询时间回溯树结构（活动链、HEAD、可重做栈与节点视图）
-   * @returns {Promise<Object>} 树结构
+   * 从指定历史版本创建真实 follow group 分支
+   * @param {string} versionId - 目标版本 id
+   * @returns {Promise<{branchId: string, groupId: string, targetVersionId: string}>} 分支结果
    */
-  async queryUndoTree() {
-    return this.#call("queryUndoTree", {});
+  async branchFromVersion(versionId) {
+    return this.#call("branchFromVersion", { versionId });
   }
 
   /**
-   * 从活动链派生投影局部修复物化对象与静态图
+   * 将当前写入 frontier 与显式版本合并为一条真实历史版本
+   * @param {string[]} versionIds - 显式合并的版本 id
+   * @returns {Promise<{mergeId: string, parentIds: string[], groupId: ?string}>} 合并结果
+   */
+  async mergeVersions(versionIds) {
+    return this.#call("mergeVersions", { versionIds });
+  }
+
+  /**
+   * 跟随指定组及其确定性 successor 链
+   * @param {string} groupId - 起始组 id
+   * @returns {Promise<{groupId: string, viewCursor: Object}>} 当前组与展示游标
+   */
+  async followGroup(groupId) {
+    return this.#call("followGroup", { groupId });
+  }
+
+  /**
+   * 退出 follow group 并冻结当前写入视图
+   * @returns {Promise<{groupId: null, viewCursor: Object}>} 未分组状态与冻结游标
+   */
+  async unfollowGroup() {
+    return this.#call("unfollowGroup", {});
+  }
+
+  /**
+   * 精确跟随指定组而不重放既有 successor
+   * @param {string} groupId - 目标组 id
+   * @returns {Promise<{groupId: string, viewCursor: Object}>} 目标组与展示游标
+   */
+  async refollowGroup(groupId) {
+    return this.#call("refollowGroup", { groupId });
+  }
+
+  /**
+   * 在当前写入位置追加恢复历史版本记录
+   * @param {string} versionId - 目标历史版本 id
+   * @returns {Promise<{restoreId: string, targetVersionId: string}>} 恢复结果
+   */
+  async restoreVersion(versionId) {
+    return this.#call("restoreVersion", { versionId });
+  }
+
+  /**
+   * 退出独立只读预览并返回当前写入视图
+   * @returns {Promise<void>}
+   */
+  async returnToCurrent() {
+    return this.#call("returnToCurrent", {});
+  }
+
+  /**
+   * 查询共享历史 DAG 与本地 cursor
+   * @returns {Promise<Object>} 历史视图
+   */
+  async queryHistory() {
+    return this.#call("queryHistory", {});
+  }
+
+  /**
+   * 判断操作是否属于当前视图的历史操作集
+   * @param {string} operationId - 操作或基线版本 id
+   * @returns {Promise<boolean>} 是否兼容当前视图
+   */
+  async hasOperationInView(operationId) {
+    return this.#call("hasOperationInView", { operationId });
+  }
+
+  /**
+   * 查询共享历史 DAG 的元数据校验和
+   * @returns {Promise<string>} 历史校验和
+   */
+  async queryHistoryHash() {
+    return this.#call("queryHistoryHash", {});
+  }
+
+  /**
+   * 从最近检查点恢复历史投影并局部调和物化状态
+   * @returns {Promise<{repaired: boolean, fixedIds: string[]}>} 修复结果
+   */
+  async repairHistoryFromLog() {
+    return this.#call("repairHistoryFromLog", {});
+  }
+
+  /**
+   * 从操作集派生投影局部修复物化对象与静态图
    * @returns {Promise<{ repaired: boolean, fixedIds: string[] }>} 修复结果
    */
   async repairStateFromLog() {

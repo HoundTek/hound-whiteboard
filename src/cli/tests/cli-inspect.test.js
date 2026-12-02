@@ -80,7 +80,7 @@ describe("CLI 查询命令", () => {
     }
   });
 
-  test("tree 以缩进树打印活动链、HEAD 与已撤销分支", async () => {
+  test("tree 以缩进树打印本地 cursor 与已撤销操作", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;
     try {
@@ -110,8 +110,9 @@ describe("CLI 查询命令", () => {
       await runCli(["undo", "cli/op-2", "--daemon", "inspect-test"]);
 
       const { stdout } = await runCli(["tree", "--path", dir]);
-      expect(stdout).toContain("cli/op-1  add-object  [HEAD]");
+      expect(stdout).toContain("cli/op-1  add-object\n");
       expect(stdout).toContain("  cli/op-2  add-object  [已撤销]");
+      expect(stdout).toContain("cli/op-3  undo  [视图, 写入]");
       expect(stdout).toContain("重做栈：cli/op-2");
     } finally {
       if (daemon) await daemon.close();

@@ -8,6 +8,7 @@
 import { Logger } from "../utils/log/logger.js";
 import { logBus } from "../utils/log/log-bus.js";
 import { buildObjectDetails } from "../kernel/api/object-summary.js";
+import { WHITEBOARD_OPERATION_TYPES, compareRecords } from "../kernel/hit/operation.js";
 
 /** @type {Logger} */
 const debugLog = new Logger("DebugHelper", "DEBUG", logBus);
@@ -17,9 +18,10 @@ const debugLog = new Logger("DebugHelper", "DEBUG", logBus);
  * @param {import("../kernel/board/board-core.js").BoardCore} boardCore - BoardCore 实例
  * @param {string} query - 调试查询名
  * @param {{ chunkIds?: number[], [key: string]: any }} [params={}] - 查询参数
+ * @param {import("../kernel/api/board-api.js").BoardApi} [boardApi] - 当前 BoardApi，hitState 用于读取本地游标投影
  * @returns {void}
  */
-function handleDebugQuery(boardCore, query, params = {}) {
+function handleDebugQuery(boardCore, query, params = {}, boardApi) {
   switch (query) {
     case "chunkLoadState":
       return logChunkLoadState(boardCore);
@@ -34,7 +36,7 @@ function handleDebugQuery(boardCore, query, params = {}) {
     case "boardState":
       return logBoardState(boardCore);
     case "hitState":
-      return logHitState(boardCore);
+      return logHitState(boardCore, boardApi);
     default:
       debugLog.warn("unknown debug query:", query);
   }
@@ -230,38 +232,29 @@ function logBoardState(boardCore) {
 let hitDumpSeq = 0;
 
 /**
- * 输出 hit 全景：时间回溯树、操作日志（by id）、对象状态（by id）、操作数据（id → data）
+ * 输出 hit 全景：共享历史 DAG、操作日志（by id）、对象状态（by id）、操作数据（id → data）
  * @description 四部分合并为单条原子输出，避免多条独立输出在控制台被分流或合并。
- * @param {import("../kernel/board/board-core.js").BoardCore} boardCore
+ * @param {import("../kernel/board/board-core.js").BoardCore} boardCore - 白板核心
+ * @param {import("../kernel/api/board-api.js").BoardApi} [boardApi] - 当前 BoardApi
  * @returns {void}
  */
-function logHitState(boardCore) {
-  const tree = boardCore.undoTree;
+function logHitState(boardCore, boardApi) {
+  const history = boardCore.historyGraph;
   const log = boardCore.operationLog;
-  if (!tree || !log) {
-    debugLog.warn("hitState: no undo tree or operation log");
+  if (!history || !log || !boardApi) {
+    debugLog.warn("hitState: no history graph, operation log or board api");
     return;
   }
 
-  // 树形结构（缩进文本）：活动链节点标 *，HEAD 标 <<<
-  const activeNodes = new Set(tree.getActiveChain());
-  const treeLines = [];
-  const walk = (node, depth) => {
-    if (node.record !== null) {
-      const headMark = node === tree.head ? " <<< HEAD" : "";
-      const members = log.getSupraMembers(node.shareId);
-      const supraMark = members.length > 1 ? ` (超分子×${members.length})` : "";
-      treeLines.push(
-        `${"  ".repeat(depth)}${activeNodes.has(node) ? "*" : "-"} ${node.shareId}${supraMark}${headMark}`,
-      );
-    } else {
-      treeLines.push("root");
-    }
-    for (const child of node.children) {
-      walk(child, depth + 1);
-    }
-  };
-  walk(tree.root, 0);
+  const activeOperationIds = new Set(boardApi.queryHistory().activeOperationIds);
+  const historyLines = history.listVersions()
+    .sort((left, right) => compareRecords(log.get(left.id), log.get(right.id)))
+    .map((version) => {
+      const record = log.get(version.id);
+      const participates = WHITEBOARD_OPERATION_TYPES.includes(record.type) && activeOperationIds.has(record.id);
+      const parents = version.parentIds.length > 0 ? ` <- ${version.parentIds.join(", ")}` : "";
+      return `${participates ? "*" : "-"} ${version.id}${parents}`;
+    });
 
   // 操作日志（by id）
   const logById = {};
@@ -300,7 +293,7 @@ function logHitState(boardCore) {
 
   hitDumpSeq += 1;
   debugLog.debug(
-    `hitState #${hitDumpSeq}: 时间回溯树（* 活动链）\n${treeLines.join("\n")}\n`,
+    `hitState #${hitDumpSeq}: 共享历史 DAG（* 参与当前投影）\n${historyLines.join("\n")}\n`,
     {
       "日志 (by id)": logById,
       "对象状态 (by id)": stateById,

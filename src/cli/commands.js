@@ -190,13 +190,14 @@ async function cmdInfo(session, _args, flags) {
     t("out.infoBoardConfig", { config }),
     t("out.infoRecords", {
       records: info.records,
-      head: info.head ?? t("out.infoHeadNone"),
+      historyHash: info.historyHash,
     }),
-    t("out.infoChain", {
-      chain:
-        info.chain.length > 0
-          ? info.chain.join(" → ")
-          : t("out.infoChainEmpty"),
+    t("out.infoCursor", {
+      group: info.groupId ?? "null",
+      view: info.viewCursor?.key ?? t("out.infoCursorNone"),
+      write: info.writeParentIds?.length > 0
+        ? info.writeParentIds.join(", ")
+        : t("out.infoCursorNone"),
     }),
     t("out.infoObjects", { objects: info.objects, trash: info.trash }),
   ];
@@ -346,7 +347,7 @@ async function cmdUndo(session, args, flags) {
       ? t("out.undoOk", { id: result.targetNodeId })
       : t("out.undoNone") +
           (targetNodeId
-            ? t("out.undoNotOnChain", { id: targetNodeId })
+            ? t("out.undoNotActive", { id: targetNodeId })
             : t("out.undoNoLocal")),
   );
 }
@@ -393,69 +394,61 @@ async function cmdOps(session, _args, flags) {
     return;
   }
   for (const record of records) {
+    const parentIds = record.parentIds ?? (record.parentId ? [record.parentId] : []);
     console.log(
-      `${record.id}  ${record.type}  ${record.source}  ${record.time}${record.parentId ? `  ${t("out.opsParent", { id: record.parentId })}` : ""}`,
+      `${record.id}  ${record.type}  ${record.source}  ${record.time}${parentIds.length > 0 ? `  ${t("out.opsParent", { id: parentIds.join(",") })}` : ""}`,
     );
   }
 }
 
 /**
- * 将时间回溯树结构排版为缩进文本
- * @param {Object} tree - queryUndoTree 返回的树结构
+ * 将共享历史 DAG 排版为缩进文本
+ * @param {Object} history - queryHistory 返回的历史视图
  * @returns {string} 缩进树文本
  *
  * @description
- * 活动链节点不标状态，HEAD 节点标 [HEAD]，活动链外的已撤销分支节点标 [已撤销]。
- * 多成员节点按成员类型加号相连：聚合节点（超分子折叠段）以花括号包裹、
- * 多对象分子节点以方括号包裹，discard 型取消选择成员带 (discard) 后缀。
+ * 本端 view/write cursor 分别标记，未参与当前投影的白板操作标 [已撤销]。
  */
-function formatUndoTree(tree) {
-  if (tree.nodes.length === 0) return t("out.treeEmpty");
-  return tree.nodes
+function formatHistoryTree(history) {
+  if (history.nodes.length === 0) return t("out.treeEmpty");
+  return history.nodes
     .map((node) => {
       const indent = "  ".repeat(Math.max(0, node.depth - 1));
       const marks = [];
-      if (node.isHead) marks.push(t("out.treeHead"));
+      if (node.isView) marks.push(t("out.treeView"));
+      if (node.isWrite) marks.push(t("out.treeWrite"));
       if (!node.active) marks.push(t("out.treeUndone"));
       const suffix = marks.length > 0 ? `  [${marks.join(", ")}]` : "";
-      let type;
-      if (node.memberTypes != null) {
-        const joined = node.memberTypes
-          .map((t) => t.replace(/-object$/, ""))
-          .join("+");
-        // 聚合节点（超分子折叠段）花括号包裹，多对象分子节点方括号包裹
-        type =
-          node.supraId != null
-            ? `{${joined}}`
-            : node.molId != null
-              ? `[${joined}]`
-              : joined;
-      } else {
-        type = node.type ?? "?";
-      }
-      return `${indent}${node.id}  ${type}${suffix}`;
+      return `${indent}${node.id}  ${node.type ?? "?"}${suffix}`;
     })
     .join("\n");
 }
 
 /**
- * tree 命令：以缩进树形式打印时间回溯树
+ * tree 命令：以缩进树形式打印共享历史 DAG
  * @param {Object} session - 板会话
  * @param {string[]} _args - 位置参数（未使用）
  * @param {Object} flags - 标志（json）
  * @returns {Promise<void>}
  */
 async function cmdTree(session, _args, flags) {
-  const tree = await session.api.queryUndoTree();
+  const history = await session.api.queryHistory();
   if (flags.json === true) {
-    console.log(JSON.stringify(tree, null, 2));
+    console.log(JSON.stringify(history, null, 2));
     return;
   }
-  console.log(formatUndoTree(tree));
-  if (tree.redoStack.length > 0) {
+  console.log(t("out.treeCursor", {
+    group: history.groupId ?? "null",
+    view: history.viewCursor?.key ?? t("out.infoCursorNone"),
+    write: history.writeParentIds?.length > 0
+      ? history.writeParentIds.join(", ")
+      : t("out.infoCursorNone"),
+  }));
+  console.log(formatHistoryTree(history));
+  if (history.redoStack.length > 0) {
     console.log(
       t("out.redoStack", {
-        ids: tree.redoStack.map((entry) => entry.targetId).join(", "),
+        ids: history.redoStack.map((entry) => entry.targetId).join(", "),
       }),
     );
   }

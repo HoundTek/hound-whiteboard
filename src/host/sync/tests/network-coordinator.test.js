@@ -10,10 +10,15 @@ import { BoardApi } from "../../../kernel/api/board-api.js";
 import { BoardCore } from "../../../kernel/board/board-core.js";
 import { createDefaultAomRenderHooks } from "../../../kernel/board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../../kernel/board/persistence-adapter.js";
-import { createAddObjectOperation } from "../../../kernel/hit/operation.js";
+import {
+  compareRecords,
+  createAddObjectOperation,
+  createBranchGroupOperation,
+} from "../../../kernel/hit/operation.js";
 import { createRelayServer } from "../relay-server.js";
 import { createNetworkCoordinator } from "../network-coordinator.js";
 import { createAmendForwarder } from "../amend-forwarder.js";
+import { createRemoteRecordIngestor } from "../remote-record-ingestor.js";
 
 /**
  * 创建一个端（独立的 BoardCore 与 BoardApi）
@@ -111,6 +116,34 @@ async function createStroke(api, id, x = 0) {
 }
 
 /**
+ * 构造不依赖本地提交器的远端笔画首记录
+ * @param {string} source - 来源标识
+ * @param {Object} [options={}] - 记录选项
+ * @param {number} [options.time=1] - 时间标记
+ * @param {?string} [options.operationSetRoot=null] - 声明的操作集根
+ * @returns {Promise<Object>} 远端笔画记录
+ */
+async function createRemoteStrokeRecord(source, { time = 1, operationSetRoot = null } = {}) {
+  const fixture = createEnd("fixture");
+  const objectId = `${source}/1`;
+  await createStroke(fixture.api, objectId);
+  const template = fixture.boardCore.operationLog.get("fixture/op-1");
+  return {
+    ...template,
+    id: `${source}/op-1`,
+    source,
+    time,
+    parentId: null,
+    parentIds: [],
+    operationSetRoot,
+    sourceWatermark: Object.fromEntries([[source, 1]]),
+    molId: null,
+    supraId: null,
+    supraOpId: null,
+  };
+}
+
+/**
  * 轮询直至条件满足
  * @param {Function} predicate - 判定函数
  * @param {string} label - 条件描述
@@ -138,6 +171,26 @@ async function until(predicate, label, timeoutMs = 4000) {
  */
 function logIds(boardCore) {
   return boardCore.operationLog.toJSON().map((record) => record.id);
+}
+
+/**
+ * 计算历史、对象、trash 与静态图的完整收敛摘要
+ * @param {{boardCore: BoardCore, api: BoardApi}} end - 白板端
+ * @returns {Object} 可比较的收敛摘要
+ */
+function convergenceDigest(end) {
+  return {
+    logIds: logIds(end.boardCore).sort(),
+    historyHash: end.api.queryHistoryHash(),
+    stateHash: end.api.queryStateHash(),
+    derivedStateHash: end.api.queryDerivedStateHash(),
+    layerHash: end.api.queryLayerHash(),
+    derivedLayerHash: end.api.queryDerivedLayerHash(),
+    objects: Object.fromEntries(end.boardCore.getAllObjects()
+      .map((object) => [object.id, object.serialize()])
+      .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)),
+    trash: [...end.boardCore.trash.keys()].sort(),
+  };
 }
 
 /**
@@ -205,7 +258,7 @@ describe("网络协调器", () => {
     ends = [a, b];
     const repairSpies = [a, b].flatMap((end) => [
       jest.spyOn(end.api, "repairStateFromLog"),
-      jest.spyOn(end.api, "repairChainFromLog"),
+      jest.spyOn(end.api, "repairHistoryFromLog"),
     ]);
 
     // a 增：b 收敛
@@ -228,9 +281,11 @@ describe("网络协调器", () => {
       "a 收到 b 的修改",
     );
 
-    // a 撤销 b 的修改（显式目标；undo() 缺省为各撤各的，只撤本端节点）
-    const bModifyNodeId = a.boardCore.undoTree.head.shareId;
-    a.api.undo(bModifyNodeId);
+    // a 撤销 b 的修改（显式目标；undo() 缺省为各撤各的，只撤本端操作）
+    const bModify = a.boardCore.operationLog.toArray().find(
+      (record) => record.source === "b" && record.type === "modify-object",
+    );
+    a.api.undo(bModify.id);
     await until(
       () => a.boardCore.getObjectById("a/1")?.position.x === 0,
       "a 撤销生效",
@@ -628,7 +683,12 @@ describe("网络协调器", () => {
     );
     const beginMsg = received.find((m) => m.data?.kind === "mol-begin");
     expect(beginMsg.source).toBe("a");
-    expect(beginMsg.data.molId).toBe(molId);
+    expect(beginMsg.data).toMatchObject({
+      molId,
+      source: "a",
+      groupId: "main",
+      baseParentIds: ["a/op-2"],
+    });
     expect(beginMsg.data.entries[0].objectId).toBe("a/1");
     const amendFrames = received
       .filter((m) => m.data?.kind === "mol-amend")
@@ -636,7 +696,12 @@ describe("网络协调器", () => {
       .filter((frame) => frame.molId === molId);
     // 同步两帧合批为一段：seq 取批内最大，position 后帧盖前帧
     expect(amendFrames).toHaveLength(1);
-    expect(amendFrames[0].seq).toBe(2);
+    expect(amendFrames[0]).toMatchObject({
+      source: "a",
+      groupId: "main",
+      baseParentIds: ["a/op-2"],
+      seq: 2,
+    });
     expect(amendFrames[0].entries[0].patch.position).toEqual({ x: 80, y: 0 });
     // amend 流不进日志（手势未定稿）
     expect(a.boardCore.operationLog.size).toBe(logSizeBefore);
@@ -651,6 +716,12 @@ describe("网络协调器", () => {
       () => b.boardCore.getObjectById("a/1")?.position.x === 80,
       "b 收敛定稿位置",
     );
+    expect(received.find((message) => message.data?.kind === "mol-end")?.data).toMatchObject({
+      molId,
+      source: "a",
+      groupId: "main",
+      baseParentIds: ["a/op-2"],
+    });
 
     forwarder.close();
   });
@@ -689,6 +760,11 @@ describe("网络协调器", () => {
       "b 收到创建 amend 流",
     );
     const beginMsg = received.find((m) => m.data?.kind === "mol-begin");
+    expect(beginMsg.data).toMatchObject({
+      source: "a",
+      groupId: "main",
+      baseParentIds: [],
+    });
     const entry = beginMsg.data.entries.find((e) => e.objectId === "a/9");
     // 创建型分子：before 为 null，create 快照供对端画创建中形态
     expect(entry.before).toBeNull();
@@ -715,6 +791,12 @@ describe("网络协调器", () => {
       "b 收到 mol-abort",
     );
     expect(a.boardCore.getObjectById("a/9")).toBeUndefined();
+    expect(received.find((message) => message.data?.kind === "mol-abort")?.data).toMatchObject({
+      molId,
+      source: "a",
+      groupId: "main",
+      baseParentIds: [],
+    });
 
     forwarder.close();
   });
@@ -741,7 +823,7 @@ describe("网络协调器", () => {
     await raw.close();
   });
 
-  test("同长度同 HEAD 但 logHash 分歧时先请求日志", async () => {
+  test("同长度日志但 logHash 分歧时先请求日志", async () => {
     server = createRelayServer({ port: 0, requestInitMinIntervalMs: 0 });
     await server.ready;
     const a = await connectEnd("a", server.port, "board-1");
@@ -809,7 +891,6 @@ describe("网络协调器", () => {
     b.api.refreshMaterializedProjection({ chunkIds: [chunkId] });
     expect(a.api.queryLayerHash()).not.toBe(b.api.queryLayerHash());
     expect(a.api.queryStateHash()).toBe(b.api.queryStateHash());
-    const rebuild = jest.spyOn(b.boardCore.undoTree, "rebuild");
 
     await until(
       () => a.api.queryLayerHash() === b.api.queryLayerHash(),
@@ -818,17 +899,16 @@ describe("网络协调器", () => {
     const repairedGraph = b.boardCore.getChunkById(chunkId).objectManager.staticGraph;
     expect(repairedGraph.hasEdge("a/1", "a/2")).toBe(true);
     expect(repairedGraph.hasEdge("a/2", "a/1")).toBe(false);
-    expect(rebuild).not.toHaveBeenCalled();
   });
 
-  test("派生链校验和分歧直接本地重建，不重复请求相同日志", async () => {
+  test("历史 DAG 校验和分歧从检查点恢复，不重复请求相同日志", async () => {
     server = createRelayServer({ port: 0 });
     await server.ready;
     const a = await connectEnd("a", server.port, "board-1");
     ends = [a];
-    const repair = a.api.repairChainFromLog;
+    const repair = a.api.repairHistoryFromLog;
     let repairCalls = 0;
-    a.api.repairChainFromLog = () => {
+    a.api.repairHistoryFromLog = () => {
       repairCalls += 1;
       return repair.call(a.api);
     };
@@ -839,14 +919,354 @@ describe("网络协调器", () => {
       type: "digest",
       digest: {
         logSize: a.boardCore.operationLog.size,
-        head: a.boardCore.undoTree.head?.shareId ?? null,
-        chainHash: "bogus-chain-hash",
+        historyHash: "bogus-history-hash",
         fullResidency: false,
         objects: 0,
       },
     });
     await until(() => repairCalls === 1, "链校验和分歧触发本地重建");
     expect(raw.messages.some((m) => m.type === "request-init")).toBe(false);
+    await raw.close();
+  });
+
+  test("digest 携带当前 groupId 与 viewOperationSetRoot", async () => {
+    server = createRelayServer({ port: 0 });
+    await server.ready;
+    const a = await connectEnd("a", server.port, "board-1", { digestIntervalMs: 30 });
+    ends = [a];
+    await createStroke(a.api, "a/1");
+    const viewCursor = a.api.queryHistory().viewCursor;
+    const raw = await connectRawClient(server.port, "board-1", "watcher");
+
+    await until(
+      () => raw.messages.some((message) => message.type === "digest" && message.source === "a"),
+      "watcher 收到本端摘要",
+    );
+    const digest = raw.messages.find((message) =>
+      message.type === "digest" && message.source === "a"
+    ).digest;
+    expect(digest.groupId).toBe("main");
+    expect(digest.viewOperationSetRoot).toBe(viewCursor.operationSetRoot);
+    await raw.close();
+  });
+
+  test("三端 unfollow 独立写入后 refollow 当前 Join，仅显式 merge 汇合未分组工作", async () => {
+    server = createRelayServer({ port: 0 });
+    await server.ready;
+    const a = await connectEnd("a", server.port, "board-1");
+    const b = await connectEnd("b", server.port, "board-1");
+    const c = await connectEnd("c", server.port, "board-1");
+    ends = [a, b, c];
+    await createStroke(a.api, "a/v");
+    await until(
+      () => b.boardCore.getObjectById("a/v") != null && c.boardCore.getObjectById("a/v") != null,
+      "三端共享 main 基线 V",
+    );
+    const branch = await a.api.branchFromVersion("a/op-1");
+    await until(
+      () => b.api.queryHistory().groupId === branch.groupId &&
+        c.api.queryHistory().groupId === branch.groupId,
+      "三端进入同一 branch group",
+    );
+
+    await c.api.unfollowGroup();
+    await createStroke(c.api, "c/free");
+    const free = c.boardCore.operationLog.get("c/op-1");
+    expect(free).toMatchObject({ groupId: null, parentIds: [branch.branchId] });
+    await b.coordinator.close();
+    await Promise.all([
+      createStroke(a.api, "a/a2"),
+      createStroke(b.api, "b/b2"),
+    ]);
+    const left = a.boardCore.operationLog.get("a/op-3");
+    const right = b.boardCore.operationLog.get("b/op-1");
+    expect(left.parentIds).toEqual([branch.branchId]);
+    expect(right.parentIds).toEqual([branch.branchId]);
+    b.coordinator = await reconnectEnd(b, server.port, "board-1");
+    const joinParentIds = [left.id, right.id].sort();
+    await until(
+      () => a.api.queryHistory().writeParentIds.join("\u0000") === joinParentIds.join("\u0000") &&
+        b.api.queryHistory().writeParentIds.join("\u0000") === joinParentIds.join("\u0000") &&
+        c.boardCore.operationLog.has(left.id) && c.boardCore.operationLog.has(right.id) &&
+        a.boardCore.operationLog.has(free.id),
+      "A/B 收敛 Join，Charlie 只接收日志而不切换视图",
+    );
+    for (const end of [a, b]) {
+      expect(end.boardCore.getObjectById("a/a2")).toBeDefined();
+      expect(end.boardCore.getObjectById("b/b2")).toBeDefined();
+      expect(end.boardCore.getObjectById("c/free")).toBeUndefined();
+    }
+    expect(c.api.queryHistory()).toMatchObject({
+      following: false,
+      groupId: null,
+      writeParentIds: [free.id],
+    });
+    expect(c.boardCore.getObjectById("a/a2")).toBeUndefined();
+    expect(c.boardCore.getObjectById("b/b2")).toBeUndefined();
+    expect(c.boardCore.getObjectById("c/free")).toBeDefined();
+
+    const refollowed = await c.api.refollowGroup(branch.groupId);
+    expect(refollowed.groupId).toBe(branch.groupId);
+    expect(refollowed.viewCursor.parentIds).toEqual(joinParentIds);
+    expect(c.boardCore.getObjectById("a/a2")).toBeDefined();
+    expect(c.boardCore.getObjectById("b/b2")).toBeDefined();
+    expect(c.boardCore.getObjectById("c/free")).toBeUndefined();
+    expect(c.api.queryHistory().following).toBe(true);
+
+    const mergeResult = await c.api.mergeVersions([free.id]);
+    const merge = c.boardCore.operationLog.get(mergeResult.mergeId);
+    expect(merge).toMatchObject({
+      type: "merge-version",
+      groupId: branch.groupId,
+      parentIds: [...joinParentIds, free.id].sort(),
+    });
+    expect(c.api.queryHistory()).toMatchObject({
+      following: true,
+      groupId: branch.groupId,
+      writeParentIds: [merge.id],
+    });
+    await until(
+      () => [a, b].every((end) => end.boardCore.operationLog.has(merge.id) &&
+        end.api.queryHistory().writeParentIds.length === 1 &&
+        end.api.queryHistory().writeParentIds[0] === merge.id &&
+        end.boardCore.getObjectById("c/free") != null),
+      "A/B 仅在显式 merge 后看到 Charlie 的未分组工作",
+    );
+    for (const end of [a, b, c]) {
+      expect(end.boardCore.getObjectById("a/a2")).toBeDefined();
+      expect(end.boardCore.getObjectById("b/b2")).toBeDefined();
+      expect(end.boardCore.getObjectById("c/free")).toBeDefined();
+      expect(end.boardCore.operationLog.toArray().filter((record) => record.type === "merge-version"))
+        .toHaveLength(1);
+    }
+  });
+
+  test("preview 返回原 Join，branch 内显式 merge 不改 follow 且旧组可精确 refollow", async () => {
+    server = createRelayServer({ port: 0 });
+    await server.ready;
+    const a = await connectEnd("a", server.port, "board-1");
+    const b = await connectEnd("b", server.port, "board-1");
+    ends = [a, b];
+    await createStroke(a.api, "a/v");
+    await until(() => b.boardCore.getObjectById("a/v") != null, "B 收到基线 V");
+    const feature = await a.api.branchFromVersion("a/op-1");
+    await until(() => b.api.queryHistory().groupId === feature.groupId, "B 进入 feature");
+    await createStroke(a.api, "a/feature-work");
+    await until(() => b.boardCore.getObjectById("a/feature-work") != null, "B 收到 feature 工作");
+    const original = a.api.queryHistory();
+
+    await a.api.previewVersion("a/op-1");
+    expect(a.api.queryHistory()).toMatchObject({
+      following: true,
+      groupId: feature.groupId,
+      writeParentIds: original.writeParentIds,
+      previewing: true,
+    });
+    expect(a.api.queryHistory().viewCursor.key).toBe("a/op-1");
+    expect(a.boardCore.getObjectById("a/feature-work")).toBeDefined();
+    await a.api.returnToCurrent();
+    expect(a.api.queryHistory()).toMatchObject({
+      following: true,
+      groupId: feature.groupId,
+      writeParentIds: original.writeParentIds,
+      previewing: false,
+    });
+    expect(a.api.queryHistory().viewCursor).toEqual(original.viewCursor);
+
+    await b.api.refollowGroup("main");
+    await createStroke(b.api, "b/main-work");
+    const mainWork = b.boardCore.operationLog.get("b/op-1");
+    await until(() => a.boardCore.operationLog.has(mainWork.id), "A 收到 main 工作日志");
+    expect(a.boardCore.getObjectById("b/main-work")).toBeUndefined();
+    const mergeResult = await a.api.mergeVersions([mainWork.id]);
+    expect(mergeResult).toEqual({
+      mergeId: "a/op-4",
+      parentIds: [original.writeParentIds[0], mainWork.id].sort(),
+      groupId: feature.groupId,
+    });
+    expect(a.api.queryHistory()).toMatchObject({
+      following: true,
+      groupId: feature.groupId,
+      writeParentIds: [mergeResult.mergeId],
+    });
+    expect(a.boardCore.getObjectById("b/main-work")).toBeDefined();
+    await until(() => b.boardCore.operationLog.has(mergeResult.mergeId), "B 收到显式 merge");
+    expect(b.api.queryHistory().groupId).toBe("main");
+    await b.api.refollowGroup(feature.groupId);
+
+    const successor = await a.api.branchFromVersion(mergeResult.mergeId);
+    await until(() => b.api.queryHistory().groupId === successor.groupId, "B 进入 successor");
+    await createStroke(a.api, "a/successor-work");
+    await until(() => b.boardCore.getObjectById("a/successor-work") != null, "B 收到 successor 工作");
+    const refollowed = await a.api.refollowGroup(feature.groupId);
+    expect(refollowed.groupId).toBe(feature.groupId);
+    expect(refollowed.viewCursor.parentIds).toEqual([mergeResult.mergeId]);
+    expect(a.api.queryHistory().following).toBe(true);
+    expect(a.boardCore.getObjectById("a/feature-work")).toBeDefined();
+    expect(a.boardCore.getObjectById("b/main-work")).toBeDefined();
+    expect(a.boardCore.getObjectById("a/successor-work")).toBeUndefined();
+    expect(b.api.queryHistory().groupId).toBe(successor.groupId);
+    expect(b.boardCore.getObjectById("a/successor-work")).toBeDefined();
+  });
+
+  test("不同 follow group 的合法视图差异不触发跨组投影或物化修复", async () => {
+    server = createRelayServer({ port: 0 });
+    await server.ready;
+    const a = await connectEnd("a", server.port, "board-1", { digestIntervalMs: 40 });
+    const b = await connectEnd("b", server.port, "board-1", { digestIntervalMs: 40 });
+    ends = [a, b];
+    await createStroke(a.api, "a/base");
+    await until(() => b.boardCore.getObjectById("a/base") != null, "共同基线同步");
+    const branchA = await a.api.branchFromVersion("a/op-1");
+    await until(() => b.boardCore.operationLog.has(branchA.branchId), "A 分支记录同步");
+    await b.api.refollowGroup("main");
+    const branchB = await b.api.branchFromVersion("a/op-1");
+    await until(() => a.boardCore.operationLog.has(branchB.branchId), "B 分支记录同步");
+    await a.api.refollowGroup(branchA.groupId);
+    await b.api.refollowGroup(branchB.groupId);
+    await createStroke(a.api, "a/only", 10);
+    await createStroke(b.api, "b/only", 20);
+    await until(
+      () => a.boardCore.operationLog.size === 5 && b.boardCore.operationLog.size === 5 &&
+        a.api.queryLogHash() === b.api.queryLogHash() &&
+        a.api.queryHistoryHash() === b.api.queryHistoryHash(),
+      "不同组共享同一日志与 DAG",
+    );
+    expect(a.api.queryHistory().groupId).not.toBe(b.api.queryHistory().groupId);
+    expect(a.api.queryLogHash()).toBe(b.api.queryLogHash());
+    expect(a.api.queryHistoryHash()).toBe(b.api.queryHistoryHash());
+    expect(a.api.queryStateHash()).not.toBe(b.api.queryStateHash());
+
+    const spies = [a, b].flatMap((end) => [
+      jest.spyOn(end.api, "repairStateFromLog"),
+      jest.spyOn(end.api, "repairHistoryFromLog"),
+      jest.spyOn(end.api, "rebuildDerivedProjection"),
+    ]);
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+      expect(warn.mock.calls.filter(([message]) =>
+        String(message).includes("[sync] 检测到物化分歧") ||
+        String(message).includes("[sync] 应然投影")
+      )).toEqual([]);
+      expect(a.boardCore.getObjectById("b/only")).toBeUndefined();
+      expect(b.boardCore.getObjectById("a/only")).toBeUndefined();
+    } finally {
+      warn.mockRestore();
+      for (const spy of spies) spy.mockRestore();
+    }
+
+    await b.api.refollowGroup(branchA.groupId);
+    await until(
+      () => a.api.queryViewDigest().viewOperationSetRoot === b.api.queryViewDigest().viewOperationSetRoot &&
+        a.api.queryStateHash() === b.api.queryStateHash() &&
+        a.api.queryLayerHash() === b.api.queryLayerHash() &&
+        a.api.queryDerivedStateHash() === b.api.queryDerivedStateHash() &&
+        a.api.queryDerivedLayerHash() === b.api.queryDerivedLayerHash(),
+      "refollow 同组后视图与物化摘要重新一致",
+    );
+    expect(a.api.queryHistory().groupId).toBe(b.api.queryHistory().groupId);
+    expect(a.api.queryLogHash()).toBe(b.api.queryLogHash());
+    expect(a.api.queryHistoryHash()).toBe(b.api.queryHistoryHash());
+    expect(convergenceDigest(a)).toEqual(convergenceDigest(b));
+  });
+
+  test("同组视图根分歧先重算本端 cursor，不把对端 cursor 用于物化修复", async () => {
+    server = createRelayServer({ port: 0, requestInitMinIntervalMs: 0 });
+    await server.ready;
+    const a = await connectEnd("a", server.port, "board-1");
+    ends = [a];
+    await createStroke(a.api, "a/1");
+    const before = a.api.queryHistory().viewCursor;
+    let rebuildCalls = 0;
+    const rebuild = a.api.rebuildHistoryCursorFromLog?.bind(a.api);
+    a.api.rebuildHistoryCursorFromLog = () => {
+      rebuildCalls += 1;
+      return rebuild ? rebuild() : a.api.queryHistory().viewCursor;
+    };
+    const repairState = jest.spyOn(a.api, "repairStateFromLog");
+    const raw = await connectRawClient(server.port, "board-1", "watcher");
+    raw.messages.length = 0;
+    raw.send({
+      type: "digest",
+      digest: {
+        logSize: a.boardCore.operationLog.size,
+        logHash: a.api.queryLogHash(),
+        historyHash: a.api.queryHistoryHash(),
+        openMols: 0,
+        groupId: "main",
+        viewOperationSetRoot: "peer-cursor-root",
+        derivedStateHash: a.api.queryDerivedStateHash(),
+        derivedLayerHash: a.api.queryDerivedLayerHash(),
+        stateHash: "peer-state-hash",
+        layerHash: a.api.queryLayerHash(),
+      },
+    });
+
+    await until(
+      () => rebuildCalls > 0 || repairState.mock.calls.length > 0,
+      "同组根分歧已处理",
+    );
+    expect(rebuildCalls).toBe(1);
+    expect(repairState).not.toHaveBeenCalled();
+    expect(a.api.queryHistory().viewCursor).toEqual(before);
+    expect(raw.messages.some((message) => message.type === "request-init")).toBe(false);
+    repairState.mockRestore();
+    await raw.close();
+  });
+
+  test("旧根重算为对端根后立即同步派生集合并实际修复漏对象", async () => {
+    server = createRelayServer({ port: 0, requestInitMinIntervalMs: 0 });
+    await server.ready;
+    const a = await connectEnd("a", server.port, "board-1");
+    ends = [a];
+    await createStroke(a.api, "a/1", 5);
+    const firstVersion = a.api.queryHistory().writeParentIds[0];
+    const firstRoot = a.api.queryHistory().viewCursor.operationSetRoot;
+    await createStroke(a.api, "a/2", 20);
+    const expected = {
+      viewOperationSetRoot: a.api.queryHistory().viewCursor.operationSetRoot,
+      derivedStateHash: a.api.queryDerivedStateHash(),
+      derivedLayerHash: a.api.queryDerivedLayerHash(),
+      stateHash: a.api.queryStateHash(),
+      layerHash: a.api.queryLayerHash(),
+    };
+
+    await a.api.previewVersion(firstVersion);
+    a.api.repairStateFromLog();
+    await a.api.returnToCurrent();
+    expect(a.boardCore.getObjectById("a/2")).toBeUndefined();
+    expect(a.api.queryDerivedStateHash()).not.toBe(expected.derivedStateHash);
+    const queryViewDigest = a.api.queryViewDigest.bind(a.api);
+    let reportStaleRoot = true;
+    a.api.queryViewDigest = () => {
+      const current = queryViewDigest();
+      if (!reportStaleRoot) return current;
+      reportStaleRoot = false;
+      return { ...current, viewOperationSetRoot: firstRoot };
+    };
+
+    const raw = await connectRawClient(server.port, "board-1", "watcher");
+    raw.messages.length = 0;
+    raw.send({
+      type: "digest",
+      digest: {
+        logSize: a.boardCore.operationLog.size,
+        logHash: a.api.queryLogHash(),
+        historyHash: a.api.queryHistoryHash(),
+        openMols: 0,
+        groupId: "main",
+        ...expected,
+      },
+    });
+
+    await until(() => a.boardCore.getObjectById("a/2") != null, "重算后实际补回漏对象");
+    expect(a.api.queryViewDigest().viewOperationSetRoot).toBe(expected.viewOperationSetRoot);
+    expect(a.api.queryDerivedStateHash()).toBe(expected.derivedStateHash);
+    expect(a.api.queryDerivedLayerHash()).toBe(expected.derivedLayerHash);
+    expect(a.api.queryStateHash()).toBe(expected.stateHash);
+    expect(a.api.queryLayerHash()).toBe(expected.layerHash);
     await raw.close();
   });
 
@@ -952,7 +1372,7 @@ describe("网络协调器", () => {
       { ...b, coordinator: await reconnectEnd(b, port, "board-1") },
     ];
 
-    // 双向增量补发后收敛：日志 id 集合一致、HEAD 一致、对象状态一致
+    // 双向增量补发后收敛：日志 id、历史 DAG 与对象状态一致
     const idsOf = (end) =>
       new Set(end.boardCore.operationLog.toJSON().map((r) => r.id));
     await until(
@@ -966,8 +1386,7 @@ describe("网络协调器", () => {
       "双端日志收敛",
     );
 
-    const headOf = (end) => end.boardCore.undoTree.head?.shareId ?? null;
-    expect(headOf(a)).toBe(headOf(b));
+    expect(a.api.queryHistoryHash()).toBe(b.api.queryHistoryHash());
     expect(a.boardCore.getObjectById("a/1")?.position.serialize()).toEqual(
       b.boardCore.getObjectById("a/1")?.position.serialize(),
     );
@@ -977,6 +1396,94 @@ describe("网络协调器", () => {
     expect(a.boardCore.getObjectById("b/1")?.position.serialize()).toEqual(
       b.boardCore.getObjectById("b/1")?.position.serialize(),
     );
+  });
+
+  test("同对象竞争与离线历史分支恢复在重连后收敛且记录全保留", async () => {
+    server = createRelayServer({ port: 0 });
+    await server.ready;
+    const a = await connectEnd("a", server.port, "board-history");
+    const b = await connectEnd("b", server.port, "board-history");
+    ends = [a, b];
+    await createStroke(a.api, "a/first", 100);
+    await until(() => b.boardCore.getObjectById("a/first") != null, "B 收到首版对象");
+    await createStroke(b.api, "b/second", 200);
+    await until(
+      () => JSON.stringify(convergenceDigest(a)) === JSON.stringify(convergenceDigest(b)),
+      "竞争修改前双端收敛",
+    );
+
+    await Promise.all([
+      a.api.addActiveObjects(["a/first"]),
+      b.api.addActiveObjects(["a/first"]),
+    ]);
+    a.api.modifyObject("a/first", { position: { x: 120, y: 0 } });
+    b.api.modifyObject("a/first", { position: { x: 220, y: 0 } });
+    await Promise.all([
+      a.api.commitObjects(["a/first"]),
+      b.api.commitObjects(["a/first"]),
+    ]);
+    await until(
+      () => JSON.stringify(convergenceDigest(a)) === JSON.stringify(convergenceDigest(b)),
+      "同对象竞争修改按记录全序收敛",
+    );
+    const winningModify = a.boardCore.operationLog.toArray()
+      .filter((record) => record.type === "modify-object" && record.payload.objectId === "a/first")
+      .sort(compareRecords)
+      .at(-1);
+    for (const end of [a, b]) {
+      expect(end.boardCore.getObjectById("a/first").position.x)
+        .toBe(winningModify.payload.after.position.x);
+    }
+
+    await Promise.all([a.coordinator.close(), b.coordinator.close()]);
+    const firstVersionId = "a/op-1";
+    const historyBeforePreview = b.api.queryHistoryHash();
+    await a.api.previewVersion(firstVersionId);
+    expect(b.api.queryHistoryHash()).toBe(historyBeforePreview);
+    expect(() => a.api.createObject("StrokeObject", {
+      id: "a/forbidden",
+      position: { x: 0, y: 0 },
+      property: { width: 2 },
+      data: { points: [{ x: 0, y: 0 }] },
+    })).toThrow("预览");
+    expect(a.api.queryHistoryHash()).toBe(historyBeforePreview);
+
+    await createStroke(b.api, "b/offline", 300);
+    const branchResult = await a.api.branchFromVersion(firstVersionId);
+    await createStroke(a.api, "a/branch", 400);
+    const branch = a.boardCore.operationLog.toArray().at(-1);
+    expect(branch.parentIds).toEqual([branchResult.branchId]);
+    expect(a.boardCore.historyGraph.getOperationSet(branch.id).has("b/op-1")).toBe(false);
+    const restoreResult = await a.api.restoreVersion(firstVersionId);
+    const restore = a.boardCore.operationLog.get(restoreResult.restoreId);
+    expect(restore.parentIds).toEqual([branch.id]);
+    expect(a.boardCore.getObjectById("a/branch")).toBeUndefined();
+
+    const originalIds = new Set([...logIds(a.boardCore), ...logIds(b.boardCore)]);
+    a.coordinator = await reconnectEnd(a, server.port, "board-history");
+    b.coordinator = await reconnectEnd(b, server.port, "board-history");
+    await until(
+      () => JSON.stringify(convergenceDigest(a)) === JSON.stringify(convergenceDigest(b)),
+      "离线历史操作重连后完整收敛",
+      8000,
+    );
+    for (const id of originalIds) {
+      expect(a.boardCore.operationLog.has(id)).toBe(true);
+      expect(b.boardCore.operationLog.has(id)).toBe(true);
+    }
+    for (const end of [a, b]) {
+      // restore 之前的竞争修改、分支与离线新增被新基线遮盖，但操作仍可独立预览
+      expect(end.boardCore.getObjectById("b/second")).toBeUndefined();
+      expect(end.boardCore.getObjectById("b/offline")).toBeUndefined();
+      expect(end.boardCore.getObjectById("a/branch")).toBeUndefined();
+      expect(end.boardCore.getObjectById("a/first").position.x).toBe(100);
+    }
+    const offlineVersionId = b.boardCore.operationLog.toArray()
+      .find((record) => record.payload?.objectId === "b/offline").id;
+    await a.api.previewVersion(offlineVersionId);
+    expect(a.api.queryObject("b/offline")).toBeDefined();
+    await a.api.returnToCurrent();
+    expect(a.api.queryObject("b/offline")).toBeNull();
   });
 
   test("重连后 AOM 远程选择经重广播重建", async () => {
@@ -1080,7 +1587,12 @@ describe("网络协调器", () => {
     );
     const beginMsg = received.find((m) => m.data?.kind === "mol-begin");
     expect(beginMsg.source).toBe("a");
-    expect(beginMsg.data.molId).toBe(molId);
+    expect(beginMsg.data).toMatchObject({
+      molId,
+      source: "a",
+      groupId: "main",
+      baseParentIds: ["a/op-2"],
+    });
     expect(beginMsg.data.entries).toHaveLength(1);
     expect(beginMsg.data.entries[0].objectId).toBe("a/1");
     expect(beginMsg.data.entries[0].before).not.toBeNull();
@@ -1089,7 +1601,91 @@ describe("网络协调器", () => {
       .flatMap((m) => m.data.mols)
       .filter((frame) => frame.molId === molId);
     expect(amendFrames.map((frame) => frame.seq)).toEqual([1, 2]);
+    expect(amendFrames.every((frame) =>
+      frame.source === "a" &&
+      frame.groupId === "main" &&
+      frame.baseParentIds.length === 1 &&
+      frame.baseParentIds[0] === "a/op-2"
+    )).toBe(true);
     expect(amendFrames[1].entries[0].patch.position).toEqual({ x: 60, y: 0 });
+  });
+
+  test("追加后监听器抛错仍按日志通知且回调异常不影响接入结果", async () => {
+    const receiver = createEnd("receiver");
+    const record = await createRemoteStrokeRecord("remote");
+    receiver.boardCore.operationLog.onAppend(() => {
+      throw new Error("append listener failure");
+    });
+    const notifications = [];
+    const rejections = [];
+    const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+    const ingestor = createRemoteRecordIngestor({
+      boardCore: receiver.boardCore,
+      boardApi: receiver.api,
+      onReject: (error) => rejections.push(error),
+      onApplied: (records) => {
+        notifications.push(records);
+        throw new Error("applied callback failure");
+      },
+    });
+
+    try {
+      await expect(ingestor.ingest([record])).resolves.toEqual({
+        applied: 1,
+        pending: 0,
+        rejected: 0,
+      });
+      expect(receiver.boardCore.operationLog.has(record.id)).toBe(true);
+      expect(notifications.map((records) => records.map((item) => item.id))).toEqual([
+        [record.id],
+      ]);
+      expect(ingestor.pendingCount).toBe(0);
+      expect(rejections).toEqual([]);
+
+      await ingestor.drain();
+      expect(notifications).toHaveLength(1);
+      expect(ingestor.pendingCount).toBe(0);
+    } finally {
+      ingestor.close();
+      consoleError.mockRestore();
+    }
+  });
+
+  test("多父 openMols 与 INIT 重放保留完整真实父集合", async () => {
+    server = createRelayServer({ port: 0, requestInitMinIntervalMs: 0 });
+    await server.ready;
+    const a = await connectEnd("a", server.port, "board-1");
+    ends = [a];
+    const other = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await a.api.addActiveObjects(["a/base"]);
+    await other.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await createStroke(a.api, "a/left");
+    await createStroke(other.api, "b/right");
+    await a.api.applyRemoteOperations(other.boardCore.operationLog.toJSON());
+    const baseParentIds = a.api.queryHistory().writeParentIds;
+    expect(baseParentIds).toHaveLength(2);
+    const molId = a.api.beginMol(["a/base"]);
+    a.api.amendMol(molId, { "a/base": { position: { x: 30, y: 0 } } });
+
+    const raw = await connectRawClient(server.port, "board-1", "watcher");
+    raw.send({ type: "request-init", openMols: [] });
+    await until(
+      () => raw.messages.some((message) => message.data?.kind === "mol-amend") &&
+        raw.messages.some((message) => message.type === "respond-init"),
+      "多父 begin/amend 与 INIT 响应到达",
+    );
+    const begin = raw.messages.find((message) => message.data?.kind === "mol-begin");
+    expect(begin.data).toMatchObject({ molId, source: "a", groupId: "main", baseParentIds });
+    const frames = raw.messages
+      .filter((message) => message.data?.kind === "mol-amend")
+      .flatMap((message) => message.data.mols)
+      .filter((frame) => frame.molId === molId);
+    expect(frames).toHaveLength(1);
+    expect(frames[0].baseParentIds).toEqual(baseParentIds);
+    const respond = raw.messages.find((message) => message.type === "respond-init");
+    expect(respond.openMols.find((mol) => mol.molId === molId).baseParentIds).toEqual(baseParentIds);
+    await raw.close();
   });
 
   test("真实接收端在 INIT 中上报远端分子 seq 水位", async () => {
@@ -1114,14 +1710,260 @@ describe("网络协调器", () => {
         () => watcher.messages.some((message) =>
           message.type === "request-init" &&
           message.source === "b" &&
-          message.openMols?.some((mol) => mol.molId === molId && mol.seq === 1)
+          message.openMols?.some((mol) =>
+            mol.molId === molId &&
+            mol.source === "a" &&
+            mol.groupId === "main" &&
+            mol.baseParentIds?.[0] === "a/op-2" &&
+            mol.seq === 1
+          )
         ),
-        "接收端广告真实远端预览水位",
+        "接收端广告带来源、组与父集合的真实远端预览水位",
       );
       await watcher.close();
     } finally {
       forwarder.close();
     }
+  });
+
+  test("INIT 按 source 隔离相同 molId 的远端水位", async () => {
+    server = createRelayServer({ port: 0, requestInitMinIntervalMs: 0 });
+    await server.ready;
+    const a = await connectEnd("a", server.port, "board-1");
+    const b = await connectEnd("b", server.port, "board-1");
+    const c = await connectEnd("c", server.port, "board-1");
+    ends = [a, b, c];
+    const molId = "shared/mol";
+    for (const [peer, seq] of [[a, 1], [b, 2]]) {
+      peer.coordinator.sendAwareness({
+        kind: "mol-begin",
+        molId,
+        groupId: "main",
+        baseParentIds: [],
+        entries: [],
+      });
+      peer.coordinator.sendAwareness({
+        kind: "mol-amend",
+        mols: [{ molId, seq, groupId: "main", baseParentIds: [], entries: [] }],
+      });
+    }
+    const watcher = await connectRawClient(server.port, "board-1", "watcher");
+    await until(
+      () => watcher.messages.some((message) =>
+        message.type === "request-init" &&
+        message.source === "c" &&
+        message.openMols?.filter((mol) => mol.molId === molId).length === 2
+      ),
+      "C 广告两个来源各自的水位",
+    );
+    const request = watcher.messages.find((message) =>
+      message.type === "request-init" &&
+      message.source === "c" &&
+      message.openMols?.filter((mol) => mol.molId === molId).length === 2
+    );
+    expect(request.openMols).toEqual(expect.arrayContaining([
+      expect.objectContaining({ molId, source: "a", seq: 1 }),
+      expect.objectContaining({ molId, source: "b", seq: 2 }),
+    ]));
+    await watcher.close();
+  });
+
+  test.each(["toString", "__proto__"])("真实 BoardApi 首次提交保留 %s 自有水位", async (source) => {
+    const end = createEnd(source);
+    await createStroke(end.api, `${source}/1`);
+    const record = end.boardCore.operationLog.get(`${source}/op-1`);
+
+    expect(record.sourceWatermark[source]).toBe(1);
+    expect(Object.prototype.hasOwnProperty.call(record.sourceWatermark, source)).toBe(true);
+    expect(Object.entries(record.sourceWatermark)).toEqual([[source, 1]]);
+  });
+
+  test("多父 merge 保留继承属性同名 source 的实际水位", async () => {
+    const left = await createRemoteStrokeRecord("toString", { time: 1 });
+    const right = await createRemoteStrokeRecord("__proto__", { time: 2 });
+    const merger = createEnd("merger");
+    await merger.api.applyRemoteOperations([left, right]);
+
+    const merge = merger.boardCore.hitCommitter.commitMerge({
+      parentIds: [left.id, right.id],
+    });
+
+    expect(merge.sourceWatermark.toString).toBe(1);
+    expect(merge.sourceWatermark.__proto__).toBe(1);
+    expect(merge.sourceWatermark.merger).toBe(1);
+    expect(Object.keys(merge.sourceWatermark).sort()).toEqual([
+      "__proto__",
+      "merger",
+      "toString",
+    ]);
+  });
+
+  test("显式 merge 求全部父版本的操作集并集并合并 sourceWatermark", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/1");
+    const first = a.boardCore.operationLog.get("a/op-1");
+    await b.api.applyRemoteOperations([first]);
+    await createStroke(b.api, "b/1");
+    const second = b.boardCore.operationLog.get("b/op-1");
+    await a.api.applyRemoteOperations([second]);
+    await a.api.branchFromVersion(first.id);
+    await createStroke(a.api, "a/2");
+
+    const merge = a.boardCore.hitCommitter.commitMerge({
+      parentIds: [second.id, "a/op-2"],
+    });
+
+    expect(merge).toMatchObject({
+      id: "a/op-4",
+      type: "merge-version",
+      groupId: "group:a/op-2",
+      parentIds: [second.id, "a/op-2"],
+      sourceWatermark: { a: 4, b: 1 },
+    });
+    expect(merge.operationSetRoot).toBe(
+      a.boardCore.historyGraph.getOperationSet(merge.id).rootHash,
+    );
+    expect(a.boardCore.historyGraph.getOperationSet(merge.id).ids().sort()).toEqual([
+      "a/op-1",
+      "a/op-2",
+      "a/op-4",
+      "b/op-1",
+    ]);
+
+    const branch = a.boardCore.hitCommitter.commitBranchGroup({
+      targetVersionId: first.id,
+      originGroupId: "main",
+    });
+    expect(branch).toMatchObject({
+      id: "a/op-5",
+      groupId: "group:a/op-5",
+      parentIds: [first.id],
+    });
+    expect(a.boardCore.historyGraph.getOperationSet(branch.id).ids().sort()).toEqual([
+      "a/op-1",
+      "a/op-5",
+    ]);
+  });
+
+  test("同批父版本通过预检，错误操作集根使整批不入日志", async () => {
+    const remote = createEnd("x");
+    await createStroke(remote.api, "x/1");
+    const target = remote.boardCore.operationLog.get("x/op-1");
+    const branch = remote.boardCore.hitCommitter.commitBranchGroup({
+      targetVersionId: target.id,
+      originGroupId: "main",
+    });
+    const receiver = createEnd("receiver");
+
+    await expect(receiver.api.applyRemoteOperations([target, branch])).resolves.toEqual({
+      applied: 2,
+    });
+    expect(receiver.boardCore.historyGraph.getVersion(branch.id).parentIds).toEqual([
+      target.id,
+    ]);
+
+    const rejectedReceiver = createEnd("rejected");
+    const corrupted = { ...branch, operationSetRoot: "bad-root" };
+    await expect(
+      rejectedReceiver.api.applyRemoteOperations([target, corrupted]),
+    ).rejects.toThrow("操作集根不匹配");
+    expect(rejectedReceiver.boardCore.operationLog.size).toBe(0);
+    expect(rejectedReceiver.boardCore.historyGraph.listVersions()).toEqual([]);
+  });
+
+  test("targetVersionId 因错误根被拒绝后级联拒绝 branch-group", async () => {
+    const receiver = createEnd("receiver");
+    const target = await createRemoteStrokeRecord("target", {
+      time: 1,
+      operationSetRoot: "bad-root",
+    });
+    const branch = createBranchGroupOperation({
+      id: "branch/op-1",
+      source: "branch",
+      time: 2,
+      parentIds: [],
+      operationSetRoot: null,
+      sourceWatermark: { branch: 1 },
+      groupId: "group:branch/op-1",
+      originGroupId: "main",
+      targetVersionId: target.id,
+    });
+    const rejections = [];
+    const ingestor = createRemoteRecordIngestor({
+      boardCore: receiver.boardCore,
+      boardApi: receiver.api,
+      onReject: (error, record) => rejections.push({ error, record }),
+    });
+
+    try {
+      await expect(ingestor.ingest([branch])).resolves.toEqual({
+        applied: 0,
+        pending: 1,
+        rejected: 0,
+      });
+      expect(receiver.boardCore.operationLog.size).toBe(0);
+
+      await expect(ingestor.ingest([target])).resolves.toEqual({
+        applied: 0,
+        pending: 0,
+        rejected: 2,
+      });
+      expect(ingestor.pendingCount).toBe(0);
+      expect(rejections.map(({ record }) => record.id).sort()).toEqual([
+        branch.id,
+        target.id,
+      ]);
+      const rejectionById = new Map(
+        rejections.map((rejection) => [rejection.record.id, rejection.error]),
+      );
+      expect(rejectionById.get(target.id).message).toContain("操作集根不匹配");
+      expect(rejectionById.get(branch.id).message).toContain(target.id);
+      expect(receiver.boardCore.operationLog.has(target.id)).toBe(false);
+      expect(receiver.boardCore.operationLog.has(branch.id)).toBe(false);
+      expect(receiver.boardCore.operationLog.size).toBe(0);
+    } finally {
+      ingestor.close();
+    }
+  });
+
+  test("branch-group 缺 targetVersionId 时缓冲，目标到达后接入且无对象效果", async () => {
+    server = createRelayServer({ port: 0 });
+    await server.ready;
+    const a = await connectEnd("a", server.port, "board-1");
+    ends = [a];
+    const targetEnd = createEnd("target");
+    await createStroke(targetEnd.api, "target/1");
+    const target = targetEnd.boardCore.operationLog.get("target/op-1");
+    const branch = createBranchGroupOperation({
+      id: "x/op-1",
+      source: "x",
+      time: target.time + 1,
+      parentIds: [target.id],
+      operationSetRoot: null,
+      sourceWatermark: { x: 1 },
+      groupId: "group:x/op-1",
+      originGroupId: "main",
+      targetVersionId: target.id,
+    });
+    const raw = await connectRawClient(server.port, "board-1", "x");
+
+    raw.send({ type: "records", records: [branch] });
+    await until(
+      () => a.coordinator.pendingCount === 1 || a.boardCore.operationLog.has(branch.id),
+      "branch 完成依赖预检",
+    );
+    expect(a.coordinator.pendingCount).toBe(1);
+    expect(a.boardCore.operationLog.has(branch.id)).toBe(false);
+
+    raw.send({ type: "records", records: [target] });
+    await until(
+      () => a.boardCore.operationLog.has(target.id) && a.boardCore.operationLog.has(branch.id),
+      "目标到达后接入 branch",
+    );
+    expect(a.coordinator.pendingCount).toBe(0);
+    expect(a.boardCore.getAllObjects().map((object) => object.id)).toEqual(["target/1"]);
+    await raw.close();
   });
 
   test("对账只补对端 seq 之后的 amend 段（已持 begin 不重发）", async () => {
@@ -1141,10 +1983,12 @@ describe("网络协调器", () => {
     const raw = await connectRawClient(server.port, "board-1", "watcher");
     raw.send({
       type: "request-init",
-      lastSeen: { a: 1 },
       openMols: [
         {
           molId,
+          source: "a",
+          groupId: "main",
+          baseParentIds: ["a/op-2"],
           supraKey: null,
           create: false,
           seq: 1,
@@ -1156,14 +2000,30 @@ describe("网络协调器", () => {
       () =>
         raw.messages.some(
           (m) => m.type === "awareness" && m.data?.kind === "mol-amend",
-        ),
-      "watcher 收到缺失 amend 段",
+        ) && raw.messages.some((message) => message.type === "respond-init"),
+      "watcher 收到缺失 amend 段与 INIT 响应",
     );
     const amendMsg = raw.messages.find(
       (m) => m.type === "awareness" && m.data?.kind === "mol-amend",
     );
     const frames = amendMsg.data.mols.filter((frame) => frame.molId === molId);
     expect(frames.map((frame) => frame.seq)).toEqual([2, 3]);
+    expect(frames.every((frame) =>
+      frame.source === "a" &&
+      frame.groupId === "main" &&
+      frame.baseParentIds.length === 1 &&
+      frame.baseParentIds[0] === "a/op-2"
+    )).toBe(true);
+    const respond = raw.messages.find((message) => message.type === "respond-init");
+    expect(respond.openMols).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        molId,
+        source: "a",
+        groupId: "main",
+        baseParentIds: ["a/op-2"],
+        seq: 3,
+      }),
+    ]));
     expect(
       raw.messages.some(
         (m) => m.type === "awareness" && m.data?.kind === "mol-begin",

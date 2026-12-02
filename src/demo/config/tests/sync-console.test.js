@@ -144,9 +144,25 @@ function makeFakeBoard() {
     redo: jest.fn(async () => ({ redone: true, targetNodeId: "core/op-2" })),
     destroyBoard: jest.fn(async () => ({ ok: true })),
     queryStateHash: jest.fn(async () => "hash-content"),
-    queryChainHash: jest.fn(async () => "hash-chain"),
+    queryHistoryHash: jest.fn(async () => "hash-history"),
     queryOpenMols: jest.fn(async () => []),
-    queryUndoTree: jest.fn(async () => ({ head: "core/op-2" })),
+    queryHistory: jest.fn(async () => ({ writeParentIds: ["core/op-2"], nodes: [] })),
+    previewVersion: jest.fn(async (id) => ({ versionId: id })),
+    branchFromVersion: jest.fn(async (id) => ({
+      branchId: "core/op-3",
+      groupId: "group:core/op-3",
+      targetVersionId: id,
+    })),
+    mergeVersions: jest.fn(async (ids) => ({
+      mergeId: "core/op-4",
+      parentIds: ids,
+      groupId: "main",
+    })),
+    followGroup: jest.fn(async (groupId) => ({ groupId, viewCursor: { key: "core/op-4" } })),
+    unfollowGroup: jest.fn(async () => ({ groupId: null, viewCursor: { key: "core/op-4" } })),
+    refollowGroup: jest.fn(async (groupId) => ({ groupId, viewCursor: { key: "core/op-4" } })),
+    restoreVersion: jest.fn(async (id) => ({ restoreId: "core/op-9", targetVersionId: id })),
+    returnToCurrent: jest.fn(async () => {}),
     repairStateFromLog: jest.fn(async () => ({ repaired: true, fixedIds: ["a/1"] })),
     requestDebug: jest.fn(),
   };
@@ -193,7 +209,16 @@ describe("hwb 调试与操作命令", () => {
     globalThis.hwb.help();
     expect(reload).not.toHaveBeenCalled();
     const text = consoleLog.mock.calls.map((args) => String(args[0])).join("\n");
-    for (const cmd of ["hwb.undo()", "hwb.digest()", "hwb.reconnect()", "hwb.devices(mode?)"]) {
+    for (const cmd of [
+      "hwb.undo()",
+      "hwb.merge(ids)",
+      "hwb.follow(groupId)",
+      "hwb.unfollow()",
+      "hwb.refollow(groupId)",
+      "hwb.digest()",
+      "hwb.reconnect()",
+      "hwb.devices(mode?)",
+    ]) {
       expect(text).toContain(cmd);
     }
   });
@@ -221,20 +246,36 @@ describe("hwb 调试与操作命令", () => {
     globalThis.hwb.digest();
     await settle();
     expect(api.queryStateHash).toHaveBeenCalledTimes(1);
-    expect(api.queryChainHash).toHaveBeenCalledTimes(1);
+    expect(api.queryHistoryHash).toHaveBeenCalledTimes(1);
     expect(api.queryOpenMols).toHaveBeenCalledTimes(1);
     const printed = JSON.stringify(consoleLog.mock.calls);
     expect(printed).toContain("hash-content");
-    expect(printed).toContain("hash-chain");
+    expect(printed).toContain("hash-history");
   });
 
-  test("tree 与 repair 调用对应 BoardApi 方法", async () => {
+  test("history 与版本/组命令调用对应 BoardApi 方法", async () => {
     const { board, api } = makeFakeBoard();
     setupEnv({ getBoard: () => board });
-    globalThis.hwb.tree();
+    globalThis.hwb.history();
+    globalThis.hwb.preview("core/op-1");
+    globalThis.hwb.branch("core/op-1");
+    globalThis.hwb.merge(["core/op-1", "core/op-2"]);
+    globalThis.hwb.follow("group:core/op-3");
+    globalThis.hwb.unfollow();
+    globalThis.hwb.refollow("group:core/op-3");
+    globalThis.hwb.restore("core/op-1");
+    globalThis.hwb.current();
     globalThis.hwb.repair();
     await settle();
-    expect(api.queryUndoTree).toHaveBeenCalledTimes(1);
+    expect(api.queryHistory).toHaveBeenCalledTimes(1);
+    expect(api.previewVersion).toHaveBeenCalledWith("core/op-1");
+    expect(api.branchFromVersion).toHaveBeenCalledWith("core/op-1");
+    expect(api.mergeVersions).toHaveBeenCalledWith(["core/op-1", "core/op-2"]);
+    expect(api.followGroup).toHaveBeenCalledWith("group:core/op-3");
+    expect(api.unfollowGroup).toHaveBeenCalledTimes(1);
+    expect(api.refollowGroup).toHaveBeenCalledWith("group:core/op-3");
+    expect(api.restoreVersion).toHaveBeenCalledWith("core/op-1");
+    expect(api.returnToCurrent).toHaveBeenCalledTimes(1);
     expect(api.repairStateFromLog).toHaveBeenCalledTimes(1);
   });
 

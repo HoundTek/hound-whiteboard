@@ -94,6 +94,13 @@ class ViewportCore {
   #height;
 
   /**
+   * 设备像素倍率
+   * @type {number}
+   * @private
+   */
+  #devicePixelRatio;
+
+  /**
    * 已输出帧序号
    * @type {number}
    * @private
@@ -177,7 +184,8 @@ class ViewportCore {
     // 否则会出现渲染器开 tile 而原点未量化的错配，
     // 导致合成退化为小数目标坐标，描边相位偏移回归
     // 位图按设备像素分配，绘制坐标仍保持 CSS 像素
-    const devicePixelRatio = options.devicePixelRatio ?? 1;
+    this.#devicePixelRatio = options.devicePixelRatio ?? 1;
+    const devicePixelRatio = this.#devicePixelRatio;
     this.#tilesEnabled = options.tiles !== false;
     this.#renderer = new ViewportRenderer(
       this,
@@ -257,6 +265,14 @@ class ViewportCore {
    */
   get height() {
     return this.#height;
+  }
+
+  /**
+   * 设备像素倍率
+   * @type {number}
+   */
+  get devicePixelRatio() {
+    return this.#devicePixelRatio;
   }
 
   /**
@@ -675,6 +691,7 @@ class ViewportCore {
    * @returns {void}
    */
   setDevicePixelRatio(devicePixelRatio) {
+    this.#devicePixelRatio = devicePixelRatio;
     this.#renderer?.setDevicePixelRatio?.(devicePixelRatio);
   }
 

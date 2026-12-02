@@ -23,7 +23,15 @@ function createBus() {
       return () => listeners.get(name)?.delete(cb);
     },
     emit(name, payload) {
-      for (const cb of listeners.get(name) ?? []) cb(payload);
+      const message = name === "amend"
+        ? {
+          source: "a",
+          groupId: "main",
+          baseParentIds: ["a/op-1"],
+          ...payload,
+        }
+        : payload;
+      for (const cb of listeners.get(name) ?? []) cb(message);
     },
   };
 }
@@ -51,7 +59,14 @@ describe("amend 转发器", () => {
     bus.emit("amend", { kind: "begin-mol", molId: "m/1", entries });
 
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toEqual({ kind: "mol-begin", molId: "m/1", entries });
+    expect(sent[0]).toEqual({
+      kind: "mol-begin",
+      molId: "m/1",
+      source: "a",
+      groupId: "main",
+      baseParentIds: ["a/op-1"],
+      entries,
+    });
     expect(forwarder.pendingCount).toBe(0);
     forwarder.close();
   });
@@ -87,7 +102,12 @@ describe("amend 转发器", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].kind).toBe("mol-amend");
     expect(sent[0].mols).toHaveLength(1);
-    expect(sent[0].mols[0].molId).toBe("m/1");
+    expect(sent[0].mols[0]).toMatchObject({
+      molId: "m/1",
+      source: "a",
+      groupId: "main",
+      baseParentIds: ["a/op-1"],
+    });
     expect(sent[0].mols[0].entries).toHaveLength(2);
     const entry1 = sent[0].mols[0].entries.find((e) => e.objectId === "a/1");
     expect(entry1.patch.position).toEqual({ x: 5, y: 0 });
@@ -192,7 +212,13 @@ describe("amend 转发器", () => {
     expect(sent[0].kind).toBe("mol-amend");
     expect(sent[0].mols[0].molId).toBe("m/1");
     expect(sent[0].mols[0].seq).toBe(4);
-    expect(sent[1]).toEqual({ kind: "mol-end", molId: "m/1" });
+    expect(sent[1]).toEqual({
+      kind: "mol-end",
+      molId: "m/1",
+      source: "a",
+      groupId: "main",
+      baseParentIds: ["a/op-1"],
+    });
     expect(forwarder.pendingCount).toBe(0);
 
     // 缓冲已冲出：到期间隔不再重发
@@ -219,7 +245,13 @@ describe("amend 转发器", () => {
     bus.emit("amend", { kind: "abort-mol", molId: "m/1" });
 
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toEqual({ kind: "mol-abort", molId: "m/1" });
+    expect(sent[0]).toEqual({
+      kind: "mol-abort",
+      molId: "m/1",
+      source: "a",
+      groupId: "main",
+      baseParentIds: ["a/op-1"],
+    });
     expect(forwarder.pendingCount).toBe(0);
 
     // 缓冲已丢弃：到期间隔不再发出

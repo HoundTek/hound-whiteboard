@@ -38,7 +38,7 @@ function createAmendForwarder(options) {
 
   /**
    * 待转发缓冲表（molId → 合批中的分子帧）
-   * @type {Map<string, { seq: number, entries: Map<string, { overwrites: Object, appendGroups: Map<string, Array<*> > }> }>}
+   * @type {Map<string, { seq: number, source: string, groupId: ?string, baseParentIds: string[], entries: Map<string, { overwrites: Object, appendGroups: Map<string, Array<*> > }> }>}
    */
   const pending = new Map();
 
@@ -50,13 +50,19 @@ function createAmendForwarder(options) {
 
   /**
    * 合批一条 amend 消息
-   * @param {Object} message - amend 消息（{molId, seq, entries}）
+   * @param {Object} message - amend 消息（{molId, seq, source, groupId, baseParentIds, entries}）
    * @returns {void}
    */
   const merge = (message) => {
     let buffered = pending.get(message.molId);
     if (!buffered) {
-      buffered = { seq: 0, entries: new Map() };
+      buffered = {
+        seq: 0,
+        entries: new Map(),
+        source: message.source,
+        groupId: message.groupId,
+        baseParentIds: [...message.baseParentIds],
+      };
       pending.set(message.molId, buffered);
     }
     buffered.seq = Math.max(buffered.seq, message.seq);
@@ -119,6 +125,9 @@ function createAmendForwarder(options) {
     const mols = [...pending.entries()].map(([molId, buffered]) => ({
       molId,
       seq: buffered.seq,
+      source: buffered.source,
+      groupId: buffered.groupId,
+      baseParentIds: [...buffered.baseParentIds],
       entries: buildEntries(buffered.entries),
     }));
     pending.clear();
@@ -133,6 +142,9 @@ function createAmendForwarder(options) {
         sendAwareness({
           kind: "mol-begin",
           molId: message.molId,
+          source: message.source,
+          groupId: message.groupId,
+          baseParentIds: [...message.baseParentIds],
           entries: message.entries,
         });
         break;
@@ -145,7 +157,13 @@ function createAmendForwarder(options) {
       case "end-mol":
         // 残余缓冲先冲出（全表 flush），再发 mol-end 定格
         if (pending.has(message.molId)) flush();
-        sendAwareness({ kind: "mol-end", molId: message.molId });
+        sendAwareness({
+          kind: "mol-end",
+          molId: message.molId,
+          source: message.source,
+          groupId: message.groupId,
+          baseParentIds: [...message.baseParentIds],
+        });
         break;
       case "abort-mol":
         // 中止分子：缓冲丢弃不冲出
@@ -154,7 +172,13 @@ function createAmendForwarder(options) {
           clearTimeout(timer);
           timer = null;
         }
-        sendAwareness({ kind: "mol-abort", molId: message.molId });
+        sendAwareness({
+          kind: "mol-abort",
+          molId: message.molId,
+          source: message.source,
+          groupId: message.groupId,
+          baseParentIds: [...message.baseParentIds],
+        });
         break;
       default:
         break;

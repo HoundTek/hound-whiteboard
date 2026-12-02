@@ -13,7 +13,10 @@ import { createDefaultAomRenderHooks } from "../../kernel/board/aom-render-hooks
 import { createDefaultPersistenceAdapter } from "../../kernel/board/persistence-adapter.js";
 import { createRelayServer } from "../sync/relay-server.js";
 import { createNetworkCoordinator } from "../sync/network-coordinator.js";
+import { createAmendForwarder } from "../sync/amend-forwarder.js";
 import { installNoopOffscreenCanvas } from "../../test-support/noop-canvas.js";
+import { ViewportRenderer } from "../../renderers/canvas/viewport-renderer.js";
+import { ViewportCore } from "../../renderers/canvas/viewport-core.js";
 
 /**
  * 测试用假 Worker 宿主
@@ -63,7 +66,7 @@ async function rpc(host, method, params) {
       (m) => m.type === "rpc-response" && m.msgId === msgId,
     );
     if (response) {
-      if (response.error) throw new Error(response.error);
+      if (response.error) throw new Error(response.error?.message ?? response.error);
       return response.result;
     }
   }
@@ -110,6 +113,23 @@ async function connectPeer(source, port) {
 }
 
 /**
+ * 用既有对等端内核重新连接中继
+ * @param {{boardCore: BoardCore, api: BoardApi}} peer - 既有对等端
+ * @param {number} port - 中继端口
+ * @returns {Promise<Object>} 新协调器
+ */
+async function reconnectPeer(peer, port) {
+  const coordinator = createNetworkCoordinator({
+    boardCore: peer.boardCore,
+    boardApi: peer.api,
+    url: `ws://127.0.0.1:${port}`,
+    boardId: "test-room",
+  });
+  await coordinator.connect();
+  return coordinator;
+}
+
+/**
  * 经 RPC 在 worker 内创建并提交一笔笔画
  * @param {FakeWorkerHost} host - 假宿主
  * @param {string} id - 对象 id
@@ -126,6 +146,22 @@ async function createStrokeViaRpc(host, id) {
     },
   });
   await rpc(host, "commitObjects", { objectIds: [id] });
+}
+
+/**
+ * 在对等端直接创建并提交一笔笔画
+ * @param {{api: BoardApi}} peer - 对等端
+ * @param {string} id - 对象 id
+ * @returns {Promise<void>}
+ */
+async function createPeerStroke(peer, id) {
+  peer.api.createObject("StrokeObject", {
+    id,
+    position: { x: 10, y: 10 },
+    property: { width: 2 },
+    data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+  });
+  await peer.api.commitObjects([id]);
 }
 
 describe("CoreWorker 同步接线", () => {
@@ -288,10 +324,12 @@ describe("CoreWorker 同步接线", () => {
 
   test("远程分子消息驱动渲染器预览坐标，mol-end 后清除", async () => {
     const restoreCanvas = installNoopOffscreenCanvas();
+    const previewSpy = jest.spyOn(ViewportRenderer.prototype, "setPreviewPosition");
+    const clearPreviewSpy = jest.spyOn(ViewportRenderer.prototype, "clearPreviewPosition");
+    const host = new FakeWorkerHost();
     try {
       server = createRelayServer({ port: 0 });
       await server.ready;
-      const host = new FakeWorkerHost();
       const runtime = new CoreWorkerRuntime(host);
       runtime.start();
 
@@ -330,6 +368,8 @@ describe("CoreWorker 同步接线", () => {
       peer.coordinator.sendAwareness({
         kind: "mol-begin",
         molId: "peer/mol-1",
+        groupId: "main",
+        baseParentIds: ["peer/op-1"],
         entries: [
           { objectId: "peer/1", before: { position: { x: 10, y: 10 } } },
         ],
@@ -353,6 +393,8 @@ describe("CoreWorker 同步接线", () => {
           {
             molId: "peer/mol-1",
             seq: 1,
+            groupId: "main",
+            baseParentIds: ["peer/op-1"],
             entries: [
               { objectId: "peer/1", patch: { position: { x: 60, y: 0 } } },
             ],
@@ -376,9 +418,18 @@ describe("CoreWorker 同步接线", () => {
           ),
         "worker 收到并转发 mol-amend 中间帧",
       );
+      await until(
+        () => previewSpy.mock.calls.some(([id, position]) => id === "peer/1" && position.x === 60),
+        "根版本兼容的预览坐标应用到渲染器",
+      );
 
       // 分子物化完成：mol-end 到达 worker（预览清理的触发信号）
-      peer.coordinator.sendAwareness({ kind: "mol-end", molId: "peer/mol-1" });
+      peer.coordinator.sendAwareness({
+        kind: "mol-end",
+        molId: "peer/mol-1",
+        groupId: "main",
+        baseParentIds: ["peer/op-1"],
+      });
       await until(
         () =>
           host.postedMessages.some(
@@ -389,8 +440,579 @@ describe("CoreWorker 同步接线", () => {
           ),
         "worker 收到 mol-end",
       );
-      await rpc(host, "destroyBoard");
+      await until(
+        () => clearPreviewSpy.mock.calls.some(([id]) => id === "peer/1"),
+        "mol-end 清除渲染预览",
+      );
     } finally {
+      await rpc(host, "destroyBoard").catch(() => {});
+      previewSpy.mockRestore();
+      clearPreviewSpy.mockRestore();
+      restoreCanvas();
+    }
+  });
+
+  test("相同 molId 的不同来源预览独立保存并分别归位", async () => {
+    const restoreCanvas = installNoopOffscreenCanvas();
+    const previewSpy = jest.spyOn(ViewportRenderer.prototype, "setPreviewPosition");
+    const clearPreviewSpy = jest.spyOn(ViewportRenderer.prototype, "clearPreviewPosition");
+    const host = new FakeWorkerHost();
+    try {
+      server = createRelayServer({ port: 0 });
+      await server.ready;
+      const runtime = new CoreWorkerRuntime(host);
+      runtime.start();
+      await rpc(host, "createBoard", {
+        width: 800,
+        height: 600,
+        source: "worker",
+        syncUrl: `ws://127.0.0.1:${server.port}`,
+        boardId: "test-room",
+      });
+      await rpc(host, "createViewport", {
+        options: { viewportId: "v1", width: 800, height: 600 },
+      });
+      const a = await connectPeer("a", server.port);
+      const b = await connectPeer("b", server.port);
+      peers = [a, b];
+      const molId = "shared/mol";
+      for (const [peer, objectId, x] of [[a, "a/live", 10], [b, "b/live", 20]]) {
+        peer.coordinator.sendAwareness({
+          kind: "mol-begin",
+          molId,
+          groupId: "main",
+          baseParentIds: [],
+          entries: [{ objectId, create: { position: { x, y: 0 } } }],
+        });
+      }
+      await until(
+        () => host.postedMessages.filter((message) =>
+          message.type === "awareness" && message.awarenessType === "mol-begin"
+        ).length === 2,
+        "两个来源的 begin 均已送达",
+      );
+      expect(previewSpy.mock.calls).toEqual(expect.arrayContaining([
+        ["a/live", { x: 10, y: 0 }],
+        ["b/live", { x: 20, y: 0 }],
+      ]));
+
+      a.coordinator.sendAwareness({
+        kind: "mol-end",
+        molId,
+        groupId: "main",
+        baseParentIds: [],
+      });
+      b.coordinator.sendAwareness({
+        kind: "mol-amend",
+        mols: [{
+          molId,
+          seq: 1,
+          groupId: "main",
+          baseParentIds: [],
+          entries: [{ objectId: "b/live", patch: { position: { x: 30, y: 0 } } }],
+        }],
+      });
+      await until(
+        () => host.postedMessages.some((message) =>
+          message.type === "awareness" && message.awarenessType === "mol-amend"
+        ),
+        "A 结束后 B 的 amend 已送达",
+      );
+      expect(clearPreviewSpy.mock.calls).toContainEqual(["a/live"]);
+      expect(clearPreviewSpy.mock.calls).not.toContainEqual(["b/live"]);
+      expect(previewSpy.mock.calls).toContainEqual(["b/live", { x: 30, y: 0 }]);
+    } finally {
+      await rpc(host, "destroyBoard").catch(() => {});
+      previewSpy.mockRestore();
+      clearPreviewSpy.mockRestore();
+      restoreCanvas();
+    }
+  });
+
+  test("切到未分组视图后拒绝旧组预览并接受显式 null 组预览", async () => {
+    const restoreCanvas = installNoopOffscreenCanvas();
+    const previewSpy = jest.spyOn(ViewportRenderer.prototype, "setPreviewPosition");
+    const host = new FakeWorkerHost();
+    try {
+      server = createRelayServer({ port: 0 });
+      await server.ready;
+      const runtime = new CoreWorkerRuntime(host);
+      runtime.start();
+      await rpc(host, "createBoard", {
+        width: 800,
+        height: 600,
+        source: "worker",
+        syncUrl: `ws://127.0.0.1:${server.port}`,
+        boardId: "test-room",
+      });
+      await rpc(host, "createViewport", {
+        options: { viewportId: "v1", width: 800, height: 600 },
+      });
+      const peer = await connectPeer("peer", server.port);
+      peers = [peer];
+      await rpc(host, "unfollowGroup", {});
+      const unfollowed = await rpc(host, "queryHistory", {});
+      expect(unfollowed.groupId).toBeNull();
+      expect(unfollowed.viewCursor.groupId).toBe("main");
+
+      peer.coordinator.sendAwareness({
+        kind: "mol-begin",
+        molId: "peer/main-mol",
+        groupId: "main",
+        baseParentIds: [],
+        entries: [{ objectId: "peer/main", create: { position: { x: 10, y: 0 } } }],
+      });
+      await until(
+        () => host.postedMessages.some((message) =>
+          message.awarenessType === "mol-begin" && message.source === "peer"
+        ),
+        "旧组 begin 已送达",
+      );
+      expect(previewSpy.mock.calls).not.toContainEqual(["peer/main", { x: 10, y: 0 }]);
+
+      peer.coordinator.sendAwareness({
+        kind: "mol-begin",
+        molId: "peer/free-mol",
+        groupId: null,
+        baseParentIds: [],
+        entries: [{ objectId: "peer/free", create: { position: { x: 20, y: 0 } } }],
+      });
+      await until(
+        () => previewSpy.mock.calls.some(([id, position]) =>
+          id === "peer/free" && position.x === 20
+        ),
+        "显式 null 组预览进入未分组视图",
+      );
+    } finally {
+      await rpc(host, "destroyBoard").catch(() => {});
+      previewSpy.mockRestore();
+      restoreCanvas();
+    }
+  });
+
+  test("屏蔽 mol-end 时正式记录仍只归位对应来源的预览", async () => {
+    const restoreCanvas = installNoopOffscreenCanvas();
+    const previewSpy = jest.spyOn(ViewportRenderer.prototype, "setPreviewPosition");
+    const clearPreviewSpy = jest.spyOn(ViewportRenderer.prototype, "clearPreviewPosition");
+    const host = new FakeWorkerHost();
+    const forwarders = [];
+    try {
+      server = createRelayServer({ port: 0, requestInitMinIntervalMs: 0 });
+      await server.ready;
+      const runtime = new CoreWorkerRuntime(host);
+      runtime.start();
+      await rpc(host, "createBoard", {
+        width: 800,
+        height: 600,
+        source: "worker",
+        syncUrl: `ws://127.0.0.1:${server.port}`,
+        boardId: "test-room",
+      });
+      await rpc(host, "createViewport", {
+        options: { viewportId: "v1", width: 800, height: 600 },
+      });
+      const a = await connectPeer("a", server.port);
+      const b = await connectPeer("b", server.port);
+      peers = [a, b];
+      const mols = new Map();
+      for (const [peer, objectId, x] of [[a, "a/live", 10], [b, "b/live", 20]]) {
+        forwarders.push(createAmendForwarder({
+          boardCore: peer.boardCore,
+          sendAwareness: (data) => peer.coordinator.sendAwareness(data),
+          intervalMs: 10,
+        }));
+        peer.api.createObject("StrokeObject", {
+          id: objectId,
+          position: { x, y: 0 },
+          property: { width: 2 },
+          data: { points: [{ x: 0, y: 0 }] },
+        });
+        const molId = peer.api.beginMol([objectId], { create: true });
+        mols.set(peer, molId);
+        peer.api.amendMol(molId, {
+          [objectId]: { position: { x: x + 5, y: 0 } },
+        });
+      }
+      await until(
+        () => previewSpy.mock.calls.some(([id, position]) => id === "a/live" && position.x === 15) &&
+          previewSpy.mock.calls.some(([id, position]) => id === "b/live" && position.x === 25),
+        "A/B 在途预览均已显示",
+      );
+
+      const sendAwareness = a.coordinator.sendAwareness;
+      a.coordinator.sendAwareness = (data) => {
+        if (data?.kind !== "mol-end") sendAwareness(data);
+      };
+      a.api.endMol(mols.get(a));
+      await until(
+        () => rpc(host, "queryObjects", { ids: ["a/live"] }).then((items) => items.length === 1),
+        "A 正式记录已接入 Worker",
+      );
+      expect(clearPreviewSpy.mock.calls).toContainEqual(["a/live"]);
+      expect(host.postedMessages.some((message) =>
+        message.awarenessType === "mol-end" && message.source === "a"
+      )).toBe(false);
+      expect(clearPreviewSpy.mock.calls).not.toContainEqual(["b/live"]);
+
+      b.api.amendMol(mols.get(b), {
+        "b/live": { position: { x: 35, y: 0 } },
+      });
+      await until(
+        () => previewSpy.mock.calls.some(([id, position]) => id === "b/live" && position.x === 35),
+        "A 归位后 B 的 amend 继续显示",
+      );
+      expect(clearPreviewSpy.mock.calls).not.toContainEqual(["b/live"]);
+    } finally {
+      for (const forwarder of forwarders) forwarder.close();
+      await rpc(host, "destroyBoard").catch(() => {});
+      previewSpy.mockRestore();
+      clearPreviewSpy.mockRestore();
+      restoreCanvas();
+    }
+  });
+
+  test("默认 INIT 限流下不兼容 begin 在远端 branch 后恢复渲染", async () => {
+    const restoreCanvas = installNoopOffscreenCanvas();
+    const previewSpy = jest.spyOn(ViewportRenderer.prototype, "setPreviewPosition");
+    const host = new FakeWorkerHost();
+    let forwarder = null;
+    try {
+      server = createRelayServer({ port: 0 });
+      await server.ready;
+      const runtime = new CoreWorkerRuntime(host);
+      runtime.start();
+      await rpc(host, "createBoard", {
+        width: 800,
+        height: 600,
+        source: "worker",
+        syncUrl: `ws://127.0.0.1:${server.port}`,
+        boardId: "test-room",
+      });
+      await rpc(host, "createViewport", {
+        options: { viewportId: "v1", width: 800, height: 600 },
+      });
+      const peer = await connectPeer("peer", server.port);
+      peers = [peer];
+      forwarder = createAmendForwarder({
+        boardCore: peer.boardCore,
+        sendAwareness: (data) => peer.coordinator.sendAwareness(data),
+        intervalMs: 10,
+      });
+      peer.api.createObject("StrokeObject", {
+        id: "peer/base",
+        position: { x: 0, y: 0 },
+        property: { width: 2 },
+        data: { points: [{ x: 0, y: 0 }] },
+      });
+      await peer.api.commitObjects(["peer/base"]);
+      await until(
+        () => rpc(host, "queryObjects", { ids: ["peer/base"] }).then((items) => items.length === 1),
+        "Worker 与 peer 共享基线",
+      );
+      const targetVersionId = peer.api.queryHistory().writeParentIds[0];
+
+      const branch = peer.boardCore.hitCommitter.commitBranchGroup({
+        targetVersionId,
+        originGroupId: "main",
+      });
+      peer.api.createObject("StrokeObject", {
+        id: "peer/live",
+        position: { x: 100, y: 0 },
+        property: { width: 2 },
+        data: { points: [{ x: 0, y: 0 }] },
+      });
+      const molId = peer.api.beginMol(["peer/live"], { create: true });
+      peer.api.amendMol(molId, {
+        "peer/live": { position: { x: 120, y: 0 } },
+      });
+
+      await until(
+        () => previewSpy.mock.calls.some(([id, position]) => id === "peer/live" && position.x === 120),
+        "远端 branch 触发切换后经 INIT 恢复 begin/amend",
+      );
+      expect(host.postedMessages.filter((message) =>
+        message.awarenessType === "mol-begin" && message.data?.molId === molId
+      ).length).toBeGreaterThanOrEqual(2);
+
+      const beginCount = host.postedMessages.filter((message) =>
+        message.awarenessType === "mol-begin" && message.data?.molId === molId
+      ).length;
+      peer.api.createObject("StrokeObject", {
+        id: "peer/ordinary",
+        position: { x: 200, y: 0 },
+        property: { width: 2 },
+        data: { points: [{ x: 0, y: 0 }] },
+      });
+      await peer.api.commitObjects(["peer/ordinary"]);
+      await until(
+        () => rpc(host, "queryObjects", { ids: ["peer/ordinary"] }).then((items) => items.length === 1),
+        "普通同组记录到达",
+      );
+      expect(host.postedMessages.filter((message) =>
+        message.awarenessType === "mol-begin" && message.data?.molId === molId
+      ).length).toBe(beginCount);
+    } finally {
+      forwarder?.close();
+      await rpc(host, "destroyBoard").catch(() => {});
+      previewSpy.mockRestore();
+      restoreCanvas();
+    }
+  });
+
+  test("双 Worker 同时创建时预览互不中断，提交后正式记录收敛", async () => {
+    const restoreCanvas = installNoopOffscreenCanvas();
+    const previewSpy = jest.spyOn(ViewportRenderer.prototype, "setPreviewPosition");
+    const clearPreviewSpy = jest.spyOn(ViewportRenderer.prototype, "clearPreviewPosition");
+    const hostA = new FakeWorkerHost();
+    const hostB = new FakeWorkerHost();
+    try {
+      server = createRelayServer({ port: 0 });
+      await server.ready;
+      for (const [host, source] of [[hostA, "a"], [hostB, "b"]]) {
+        const runtime = new CoreWorkerRuntime(host);
+        runtime.start();
+        await rpc(host, "createBoard", {
+          width: 800,
+          height: 600,
+          source,
+          syncUrl: `ws://127.0.0.1:${server.port}`,
+          boardId: "test-room",
+        });
+        await rpc(host, "createViewport", {
+          options: { viewportId: "v1", width: 800, height: 600 },
+        });
+      }
+
+      await createStrokeViaRpc(hostA, "a/base");
+      await until(
+        () => rpc(hostB, "queryObjects", { ids: ["a/base"] }).then((items) => items.length === 1),
+        "双 Worker 共享创建基线",
+      );
+      for (const [host, id, x] of [[hostA, "a/live", 100], [hostB, "b/live", 300]]) {
+        await rpc(host, "createObject", {
+          type: "StrokeObject",
+          props: {
+            id,
+            position: { x, y: 100 },
+            property: { width: 2 },
+            data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+          },
+        });
+      }
+      const [molA, molB] = await Promise.all([
+        rpc(hostA, "beginMol", { objectIds: ["a/live"], options: { create: true } }),
+        rpc(hostB, "beginMol", { objectIds: ["b/live"], options: { create: true } }),
+      ]);
+      await Promise.all([
+        rpc(hostA, "amendMol", {
+          molId: molA,
+          patchesByObject: { "a/live": { position: { x: 110, y: 100 } } },
+        }),
+        rpc(hostB, "amendMol", {
+          molId: molB,
+          patchesByObject: { "b/live": { position: { x: 300, y: 100 } } },
+        }),
+      ]);
+      await until(
+        () => previewSpy.mock.calls.some(([id, position]) => id === "a/live" && position.x === 110) &&
+          previewSpy.mock.calls.some(([id, position]) => id === "b/live" && position.x === 300),
+        "双方同时看到对方创建预览",
+      );
+
+      expect(await rpc(hostA, "endMol", { molId: molA })).toBe(true);
+      await until(
+        () => rpc(hostB, "queryObjects", { ids: ["a/live"] }).then((items) => items.length === 1),
+        "B 收到 A 的正式创建",
+      );
+      await until(
+        () => clearPreviewSpy.mock.calls.some(([id]) => id === "a/live"),
+        "A 的正式记录只归位 A 的预览",
+      );
+      expect(clearPreviewSpy.mock.calls.some(([id]) => id === "b/live")).toBe(false);
+      await rpc(hostB, "amendMol", {
+        molId: molB,
+        patchesByObject: { "b/live": { position: { x: 310, y: 100 } } },
+      });
+      await until(
+        () => previewSpy.mock.calls.some(([id, position]) => id === "b/live" && position.x === 310),
+        "A 提交后仍接受 B 的共同祖先预览",
+      );
+      await rpc(hostB, "endMol", { molId: molB });
+      await until(async () => {
+        const [historyA, historyB, stateA, stateB] = await Promise.all([
+          rpc(hostA, "queryHistoryHash", {}),
+          rpc(hostB, "queryHistoryHash", {}),
+          rpc(hostA, "queryStateHash", {}),
+          rpc(hostB, "queryStateHash", {}),
+        ]);
+        return historyA === historyB && stateA === stateB;
+      }, "双 Worker 正式历史与对象收敛");
+      for (const host of [hostA, hostB]) {
+        const objects = await rpc(host, "queryObjects", { ids: ["a/live", "b/live"] });
+        expect(objects.map((item) => item.id).sort()).toEqual(["a/live", "b/live"]);
+      }
+    } finally {
+      await Promise.all([
+        rpc(hostA, "destroyBoard").catch(() => {}),
+        rpc(hostB, "destroyBoard").catch(() => {}),
+      ]);
+      previewSpy.mockRestore();
+      clearPreviewSpy.mockRestore();
+      restoreCanvas();
+    }
+  });
+
+  test("Worker 与对等端在 branch 中形成 Join，下一笔使用真实双父而不自动 merge", async () => {
+    server = createRelayServer({ port: 0 });
+    await server.ready;
+    const host = new FakeWorkerHost();
+    const runtime = new CoreWorkerRuntime(host);
+    runtime.start();
+    try {
+      await rpc(host, "createBoard", {
+        width: 800,
+        height: 600,
+        source: "a",
+        syncUrl: `ws://127.0.0.1:${server.port}`,
+        boardId: "test-room",
+      });
+      const b = await connectPeer("b", server.port);
+      peers = [b];
+      await createStrokeViaRpc(host, "a/v");
+      await until(() => b.boardCore.getObjectById("a/v") != null, "B 收到 main 基线 V");
+
+      const branch = await rpc(host, "branchFromVersion", { versionId: "a/op-1" });
+      await until(() => {
+        const history = b.api.queryHistory();
+        return history.groupId === branch.groupId &&
+          history.viewCursor.key === branch.branchId &&
+          b.boardCore.getObjectById("a/v") != null;
+      }, "B 跟随 branch 且只看到 V");
+      expect(await rpc(host, "queryHistory", {})).toMatchObject({
+        following: true,
+        groupId: branch.groupId,
+        writeParentIds: [branch.branchId],
+      });
+
+      await b.coordinator.close();
+      await Promise.all([
+        createStrokeViaRpc(host, "a/a2"),
+        createPeerStroke(b, "b/b2"),
+      ]);
+      expect(b.boardCore.operationLog.get("b/op-1").parentIds).toEqual([branch.branchId]);
+      expect((await rpc(host, "queryOperations", {})).find((record) => record.id === "a/op-3").parentIds)
+        .toEqual([branch.branchId]);
+      b.coordinator = await reconnectPeer(b, server.port);
+      await until(async () => {
+        const historyA = await rpc(host, "queryHistory", {});
+        const historyB = b.api.queryHistory();
+        return historyA.writeParentIds.join("\u0000") === ["a/op-3", "b/op-1"].sort().join("\u0000") &&
+          historyB.writeParentIds.join("\u0000") === historyA.writeParentIds.join("\u0000") &&
+          b.boardCore.getObjectById("a/a2") != null;
+      }, "A/B 的 Join Cursor 收敛到 A2/B2");
+      expect(b.boardCore.getObjectById("b/b2")).toBeDefined();
+      expect((await rpc(host, "queryObject", { objectId: "b/b2" })).id).toBe("b/b2");
+
+      await createStrokeViaRpc(host, "a/joined");
+      await until(() => b.boardCore.operationLog.has("a/op-4"), "B 收到 Join 后的下一笔");
+      const joined = b.boardCore.operationLog.get("a/op-4");
+      expect(joined).toMatchObject({
+        type: "add-object",
+        groupId: branch.groupId,
+        parentIds: ["a/op-3", "b/op-1"].sort(),
+      });
+      const workerRecords = await rpc(host, "queryOperations", {});
+      for (const records of [workerRecords, b.boardCore.operationLog.toJSON()]) {
+        expect(records.some((record) => record.type === "merge-version")).toBe(false);
+      }
+      expect(b.api.queryHistory().writeParentIds).toEqual([joined.id]);
+    } finally {
+      await rpc(host, "destroyBoard").catch(() => {});
+    }
+  });
+
+  test("历史与组命令重建视口并保留视口状态", async () => {
+    const restoreCanvas = installNoopOffscreenCanvas();
+    const viewportStates = [];
+    const onViewportChange = ViewportCore.prototype.onViewportChange;
+    const viewportSpy = jest.spyOn(ViewportCore.prototype, "onViewportChange").mockImplementation(
+      function (state) {
+        const result = onViewportChange.call(this, state);
+        viewportStates.push({
+          viewportId: this.viewportId,
+          width: this.width,
+          height: this.height,
+          origin: { x: this.origin.x, y: this.origin.y },
+          zoom: this.zoom,
+          devicePixelRatio: this.devicePixelRatio,
+        });
+        return result;
+      },
+    );
+    const host = new FakeWorkerHost();
+    try {
+      const runtime = new CoreWorkerRuntime(host);
+      runtime.start();
+      await rpc(host, "createBoard", { width: 800, height: 600, source: "worker" });
+      await rpc(host, "createViewport", {
+        options: { viewportId: "history", width: 800, height: 600, devicePixelRatio: 2 },
+      });
+      host.emit({
+        type: "viewport-change",
+        viewportId: "history",
+        width: 640,
+        height: 480,
+        viewportSize: { width: 640, height: 480 },
+        origin: { x: 40, y: 60 },
+        zoom: 1.5,
+        devicePixelRatio: 1.25,
+      });
+      const expectedViewportState = viewportStates.at(-1);
+      expect(expectedViewportState).toMatchObject({
+        viewportId: "history",
+        width: 640,
+        height: 480,
+        zoom: 1.5,
+        devicePixelRatio: 1.25,
+      });
+      viewportStates.length = 0;
+      await createStrokeViaRpc(host, "worker/1");
+      await createStrokeViaRpc(host, "worker/2");
+
+      await rpc(host, "previewVersion", { versionId: "worker/op-1" });
+      expect(await rpc(host, "queryObject", { objectId: "worker/2" })).toBeNull();
+      expect(await rpc(host, "queryObject", { objectId: "worker/1" })).not.toBeNull();
+      await expect(createStrokeViaRpc(host, "worker/blocked")).rejects.toThrow("只读");
+
+      await rpc(host, "returnToCurrent", {});
+      expect(await rpc(host, "queryObject", { objectId: "worker/2" })).not.toBeNull();
+      const branch = await rpc(host, "branchFromVersion", { versionId: "worker/op-1" });
+      expect(await rpc(host, "queryObject", { objectId: "worker/2" })).toBeNull();
+      await createStrokeViaRpc(host, "worker/3");
+      expect(await rpc(host, "queryObject", { objectId: "worker/3" })).not.toBeNull();
+
+      await rpc(host, "mergeVersions", { versionIds: ["worker/op-2"] });
+      expect(await rpc(host, "queryObject", { objectId: "worker/2" })).not.toBeNull();
+      await rpc(host, "unfollowGroup", {});
+      await createStrokeViaRpc(host, "worker/free");
+      expect((await rpc(host, "queryBoardInfo", {})).groupId).toBeNull();
+      await rpc(host, "previewVersion", { versionId: "worker/op-1" });
+      await rpc(host, "returnToCurrent", {});
+      expect((await rpc(host, "queryBoardInfo", {})).groupId).toBeNull();
+      expect(await rpc(host, "queryObject", { objectId: "worker/free" })).not.toBeNull();
+
+      await rpc(host, "refollowGroup", { groupId: branch.groupId });
+      expect(await rpc(host, "queryObject", { objectId: "worker/free" })).toBeNull();
+      await rpc(host, "followGroup", { groupId: "main" });
+      expect((await rpc(host, "queryBoardInfo", {})).groupId).toBe(branch.groupId);
+
+      expect(viewportStates).toHaveLength(9);
+      for (const state of viewportStates) {
+        expect(state).toEqual(expectedViewportState);
+      }
+    } finally {
+      await rpc(host, "destroyBoard").catch(() => {});
+      viewportSpy.mockRestore();
       restoreCanvas();
     }
   });

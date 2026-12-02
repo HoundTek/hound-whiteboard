@@ -25,8 +25,8 @@ const RELOAD_DESTROY_TIMEOUT_MS = 3000;
  *
  * @description
  * 同步配置命令：setRelay / setSource / setBoard（设置后自动刷新）、status（只读打印）、off（清除配置回离线）。
- * 操作命令：undo / redo。
- * 调试命令：digest / tree / repair / reconnect 与调试工具全套查询
+ * 操作命令：undo / redo；历史命令：history / preview / branch / merge / follow / unfollow / refollow / restore / current。
+ * 调试命令：digest / repair / reconnect 与调试工具全套查询
  * （chunkLoad / chunks / objectLoad / objects / aom / hit / board / viewport / devices）。
  * help 打印全部命令用法。重复安装不覆盖已有 hwb。
  */
@@ -224,10 +224,19 @@ function installSyncConsole({ getBoard } = {}) {
 操作
   hwb.undo()                   撤销
   hwb.redo()                   重做
+历史版本
+  hwb.history()                打印共享历史 DAG、活动操作与本地 cursor
+  hwb.preview(id)              在独立只读核心中预览指定版本
+  hwb.branch(id)               从指定版本创建后续写入分支
+  hwb.merge(ids)               将当前 frontier 与指定版本合并为一条 merge-version
+  hwb.follow(groupId)          跟随指定组及其确定性 successor 链
+  hwb.unfollow()               退出分组并冻结当前写入视图
+  hwb.refollow(groupId)        精确跟随指定组，不重放既有 successor
+  hwb.restore(id)              在当前写入位置追加恢复版本记录
+  hwb.current()                退出预览并返回当前写入视图（不改变 follow 状态）
 同步调试
-  hwb.digest()                 打印本端同步摘要（stateHash / chainHash / openMols）
-  hwb.tree()                   打印时间回溯树结构（queryUndoTree）
-  hwb.repair()                 手动触发日志重放自愈（repairStateFromLog）
+  hwb.digest()                 打印本端同步摘要（stateHash / historyHash / openMols）
+  hwb.repair()                 手动触发局部投影自愈（repairStateFromLog）
   hwb.reconnect()              关闭并重建全部同步通道（relay / daemon）
 调试查询
   hwb.chunkLoad()              区块加载状态
@@ -236,7 +245,7 @@ function installSyncConsole({ getBoard } = {}) {
   hwb.objects(ids?, chunks?)   对象详情（按对象 id 或区块 id，缺省全部已载）
   await hwb.inspect(ids)       对象诊断详情（返回数据，可在代码里继续处理）
   hwb.aom()                    AOM 分层状态
-  hwb.hit()                    hit 全景（回溯树 / 日志 / 对象状态 / 操作数据）
+  hwb.hit()                    hit 全景（历史 DAG / 日志 / 对象状态 / 操作数据）
   hwb.board()                  白板摘要
   hwb.viewport(ids?)           视口信息（缺省全部视口）
   hwb.devices(mode?)           设备图（mode "mermaid" 输出 Mermaid，缺省树形文本）`);
@@ -267,34 +276,136 @@ function installSyncConsole({ getBoard } = {}) {
     },
 
     /**
-     * 打印本端同步摘要（内容校验和 / 链校验和 / 未闭合分子数）
+     * 打印本端同步摘要（内容校验和 / 历史校验和 / 未闭合分子数）
      * @returns {void}
      */
     digest() {
       invoke("digest", async (api) => {
-        const [stateHash, chainHash, openMols] = await Promise.all([
+        const [stateHash, historyHash, openMols] = await Promise.all([
           api.queryStateHash(),
-          api.queryChainHash(),
+          api.queryHistoryHash(),
           api.queryOpenMols(),
         ]);
         return {
           stateHash,
-          chainHash,
+          historyHash,
           openMols: Array.isArray(openMols) ? openMols.length : openMols,
         };
       });
     },
 
     /**
-     * 打印时间回溯树结构（活动链 / HEAD / 可重做栈 / 节点视图）
+     * 打印共享历史 DAG、活动操作与本地 cursor
      * @returns {void}
      */
-    tree() {
-      invoke("tree", (api) => api.queryUndoTree());
+    history() {
+      invoke("history", (api) => api.queryHistory());
     },
 
     /**
-     * 手动触发日志重放自愈（效果层分歧修复）
+     * 在独立只读核心中预览指定历史版本
+     * @param {string} versionId - 目标版本 id
+     * @returns {void}
+     */
+    preview(versionId) {
+      invoke("preview", async (api) => {
+        const result = await api.previewVersion(versionId);
+        notifyHitChanged(boardOf());
+        return result;
+      });
+    },
+
+    /**
+     * 从指定历史版本创建后续写入分支
+     * @param {string} versionId - 目标版本 id
+     * @returns {void}
+     */
+    branch(versionId) {
+      invoke("branch", async (api) => {
+        const result = await api.branchFromVersion(versionId);
+        notifyHitChanged(boardOf());
+        return result;
+      });
+    },
+
+    /**
+     * 将当前 frontier 与显式版本合并为一条历史版本
+     * @param {string|string[]} versionIds - 显式合并的版本 id 或 id 数组
+     * @returns {void}
+     */
+    merge(versionIds) {
+      invoke("merge", async (api) => {
+        const result = await api.mergeVersions(idsOf(versionIds) ?? []);
+        notifyHitChanged(boardOf());
+        return result;
+      });
+    },
+
+    /**
+     * 跟随指定组及其确定性 successor 链
+     * @param {string} groupId - 起始组 id
+     * @returns {void}
+     */
+    follow(groupId) {
+      invoke("follow", async (api) => {
+        const result = await api.followGroup(groupId);
+        notifyHitChanged(boardOf());
+        return result;
+      });
+    },
+
+    /**
+     * 退出分组并冻结当前写入视图
+     * @returns {void}
+     */
+    unfollow() {
+      invoke("unfollow", async (api) => {
+        const result = await api.unfollowGroup();
+        notifyHitChanged(boardOf());
+        return result;
+      });
+    },
+
+    /**
+     * 精确跟随指定组而不重放既有 successor
+     * @param {string} groupId - 目标组 id
+     * @returns {void}
+     */
+    refollow(groupId) {
+      invoke("refollow", async (api) => {
+        const result = await api.refollowGroup(groupId);
+        notifyHitChanged(boardOf());
+        return result;
+      });
+    },
+
+    /**
+     * 在当前写入位置追加恢复历史版本记录
+     * @param {string} versionId - 目标版本 id
+     * @returns {void}
+     */
+    restore(versionId) {
+      invoke("restore", async (api) => {
+        const result = await api.restoreVersion(versionId);
+        notifyHitChanged(boardOf());
+        return result;
+      });
+    },
+
+    /**
+     * 退出预览并返回当前写入视图
+     * @returns {void}
+     */
+    current() {
+      invoke("current", async (api) => {
+        const result = await api.returnToCurrent();
+        notifyHitChanged(boardOf());
+        return result;
+      });
+    },
+
+    /**
+     * 手动触发局部投影自愈（效果层分歧修复）
      * @returns {void}
      */
     repair() {
@@ -373,7 +484,7 @@ function installSyncConsole({ getBoard } = {}) {
     },
 
     /**
-     * hit 全景：回溯树 / 日志 / 对象状态 / 操作数据（Worker 侧输出）
+     * hit 全景：历史 DAG / 日志 / 对象状态 / 操作数据（Worker 侧输出）
      * @returns {void}
      */
     hit() {

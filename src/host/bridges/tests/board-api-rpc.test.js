@@ -122,6 +122,59 @@ describe("BoardApiRpc", () => {
     boardApi.destroy();
   });
 
+  test("历史版本与 follow group 方法应发送对应 RPC 并返回结果", async () => {
+    const endpoint = new FakeRpcEndpoint();
+    const boardApi = new BoardApiRpc(endpoint);
+    const cases = [
+      {
+        invoke: () => boardApi.branchFromVersion("a/op-1"),
+        method: "branchFromVersion",
+        params: { versionId: "a/op-1" },
+        result: { branchId: "a/op-2", groupId: "group:a/op-2", targetVersionId: "a/op-1" },
+      },
+      {
+        invoke: () => boardApi.mergeVersions(["a/op-1", "b/op-1"]),
+        method: "mergeVersions",
+        params: { versionIds: ["a/op-1", "b/op-1"] },
+        result: { mergeId: "a/op-3", parentIds: ["a/op-1", "b/op-1"], groupId: "main" },
+      },
+      {
+        invoke: () => boardApi.followGroup("group:a/op-2"),
+        method: "followGroup",
+        params: { groupId: "group:a/op-2" },
+        result: { groupId: "group:a/op-2", viewCursor: { key: "a/op-2" } },
+      },
+      {
+        invoke: () => boardApi.unfollowGroup(),
+        method: "unfollowGroup",
+        params: {},
+        result: { groupId: null, viewCursor: { key: "a/op-2" } },
+      },
+      {
+        invoke: () => boardApi.refollowGroup("group:a/op-2"),
+        method: "refollowGroup",
+        params: { groupId: "group:a/op-2" },
+        result: { groupId: "group:a/op-2", viewCursor: { key: "a/op-2" } },
+      },
+      {
+        invoke: () => boardApi.returnToCurrent(),
+        method: "returnToCurrent",
+        params: {},
+        result: undefined,
+      },
+    ];
+
+    for (const item of cases) {
+      const pending = item.invoke();
+      const message = endpoint.postedMessages.at(-1);
+      expect(message).toMatchObject({ type: "rpc", method: item.method, params: item.params });
+      endpoint.emit({ type: "rpc-response", msgId: message.msgId, result: item.result });
+      await expect(pending).resolves.toEqual(item.result);
+    }
+
+    boardApi.destroy();
+  });
+
   test("eraseData 应发送 rpc 请求并在收到 rpc-response 后 resolve", async () => {
     const endpoint = new FakeRpcEndpoint();
     const boardApi = new BoardApiRpc(endpoint);

@@ -123,22 +123,41 @@ Worker 侧分发由路由表 [board-api-routes.js](../../../kernel/api/board-api
 | `queryRemoteChoices()`        | 列出全部远程命名选择（awareness 查询面）           |
 | `queryLogHash()`              | 规范化操作日志的增量根哈希                       |
 | `queryStateHash()`            | 物化对象状态的增量校验和（驻留无关）             |
-| `queryDerivedStateHash()`     | 活动链派生的应然对象状态根哈希                   |
+| `queryDerivedStateHash()`     | 操作集派生的应然对象状态根哈希                   |
 | `queryLayerHash()`            | 物化静态图的层序根哈希                           |
-| `queryDerivedLayerHash()`     | 活动链派生的应然层序根哈希                       |
-| `queryChainHash()`            | 活动链的确定性校验和（驻留无关，同步 digest 用）   |
-| `queryUndoTree()`             | 时间回溯树结构（活动链 / HEAD / 可重做栈 / 节点视图） |
+| `queryDerivedLayerHash()`     | 操作集派生的应然层序根哈希                       |
+| `queryHistory()`              | 共享历史 DAG、活动操作、可重做栈与本地 cursor    |
+| `queryHistoryHash()`          | 按 id 排序的历史元数据校验和（cursor 无关）      |
 | `refreshMaterializedProjection(options?)` | 全量或定点重捕实际物化状态               |
 | `flushProjection()`           | 等待已排定的物化重捕完成                         |
-| `rebuildDerivedProjection()`  | 从当前活动链重建应然投影（索引失效兜底）         |
-| `repairStateFromLog()`        | 从活动链派生投影局部修复物化对象与静态图         |
+| `rebuildDerivedProjection()`  | 从当前操作集重建应然投影（索引失效兜底）         |
+| `repairHistoryFromLog()`      | 从最近检查点恢复历史投影并调和物化状态           |
+| `repairStateFromLog()`        | 从操作集派生投影局部修复物化对象与静态图         |
+
+### 历史版本与 Follow Group
+
+| 方法                            | 说明                                                       |
+| ------------------------------- | ---------------------------------------------------------- |
+| `previewVersion(versionId)`     | 以独立只读 BoardCore 预览指定版本，权威核心继续接收远端记录 |
+| `returnToCurrent()`             | 只关闭 preview 并恢复底层当前 JoinCursor，不执行 refollow  |
+| `branchFromVersion(versionId)`  | 写入 branch-group，创建并追随新组，返回 branchId/groupId/targetVersionId |
+| `mergeVersions(versionIds)`     | 合并当前 frontier 与显式版本，写一条 merge-version，不改变 following |
+| `followGroup(groupId)`          | 沿确定性 successor 链追随组并物化当前 JoinCursor           |
+| `unfollowGroup()`               | 退出 group、冻结视图；后续本端未分组写入推进本地视图       |
+| `refollowGroup(groupId)`        | 精确加入指定组，不重放旧 successor，不自动合并未分组工作   |
+| `restoreVersion(versionId)`     | 在当前写入位置追加完整快照基线，保留其他分支与离线操作     |
+| `hasOperationInView(operationId)` | 判断操作是否属于当前视图的历史操作集                     |
+| `queryViewDigest()`             | 返回当前 groupId 与 viewOperationSetRoot                   |
+| `rebuildHistoryCursorFromLog()` | 按本端日志重算 registry/cursor 并同步派生投影              |
+
+`queryHistory()` 返回真实 `versions/nodes/activeOperationIds/redoStack` 以及 `following/groupId/viewCursor/writeParentIds/previewing`。JoinCursor 多父 key 是派生值，不是操作 id；writeParentIds 才是下一次写入的真实父集合。
 
 ### 撤销 / 重做
 
-| 方法     | 说明                               |
-| -------- | ---------------------------------- |
-| `undo()` | 撤销（目标节点语义，含截断形态）   |
-| `redo()` | 重做（携带 targetUndoId，生效撤销登记册为派生投影，发射即生效） |
+| 方法                   | 说明                                                       |
+| ---------------------- | ---------------------------------------------------------- |
+| `undo(targetNodeId?)` | 撤销本端最近活动操作，或显式指定的活动操作；supraId 聚合撤销 |
+| `redo()`              | 重做本端最近一条生效且未被新工作洗刷的 Undo                |
 
 ### 增量式分子
 
@@ -155,7 +174,7 @@ Worker 侧分发由路由表 [board-api-routes.js](../../../kernel/api/board-api
 | 方法              | 说明                                                                                            |
 | ----------------- | ----------------------------------------------------------------------------------------------- |
 | `beginSupra(key)` | 按 key 开启超分子：成员记录即时物化上链（携带 supraId），不缓冲草稿                             |
-| `endSupra(key)`   | 先强制闭合在途分子，再追加 close-supra 记录；活动链上同 supraId 连续段（≥2 成员）折叠为聚合节点 |
+| `endSupra(key)`   | 先强制闭合在途分子，再追加 close-supra 记录；聚合撤销按 supraId 展开全部成员 |
 | `abortSupra(key)` | 丢弃未闭合分子，并逐个撤销已物化成员                                                            |
 
 ### 会话元数据

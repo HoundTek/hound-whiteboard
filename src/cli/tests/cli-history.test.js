@@ -20,7 +20,7 @@ setupCliTestEnv();
 describe("CLI 历史命令", () => {
   jest.setTimeout(60000);
 
-  test("undo 带显式操作 id：撤销指定节点，info 输出 chain", async () => {
+  test("undo 带显式操作 id：撤销指定操作，info 输出历史 cursor", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;
     try {
@@ -47,9 +47,21 @@ describe("CLI 历史命令", () => {
       expect(id1.trim()).toBe("cli/1");
       expect(id2.trim()).toBe("cli/2");
 
-      // info 输出活动链节点列表
+      // info 输出历史摘要与本端写入 cursor
       const info = await runCliJson(["info", "--path", dir]);
-      expect(info.chain).toEqual(["cli/op-1", "cli/op-2"]);
+      expect(info.viewCursor.key).toBe("cli/op-2");
+      expect(info.writeParentIds).toEqual(["cli/op-2"]);
+      expect(info.groupId).toBe("main");
+      expect(info.following).toBe(true);
+      expect(typeof info.historyHash).toBe("string");
+      const { stdout: infoText } = await runCli(["info", "--path", dir]);
+      expect(infoText).toContain("分组：main");
+      expect(infoText).toContain("JoinCursor：cli/op-2");
+      expect(infoText).toContain("writeParentIds：cli/op-2");
+      const { stdout: treeText } = await runCli(["tree", "--path", dir]);
+      expect(treeText).toContain("分组：main");
+      expect(treeText).toContain("JoinCursor：cli/op-2");
+      expect(treeText).toContain("writeParentIds：cli/op-2");
 
       // 显式撤销 op-1（非本端最近节点也支持）
       const { stdout: undoOut } = await runCli(["undo", "cli/op-1", "--daemon", "hist-test"]);
@@ -57,7 +69,7 @@ describe("CLI 历史命令", () => {
       const listed = await runCliJson(["list", "--path", dir]);
       expect(listed.objects.map((o) => o.id)).toEqual(["cli/2"]);
 
-      // 显式撤销不在活动链上的 id 报无可撤销
+      // 显式撤销非活动操作的 id 报无可撤销
       const { stdout: badOut } = await runCli(["undo", "cli/op-999", "--daemon", "hist-test"]);
       expect(badOut).toContain("无可撤销目标");
     } finally {

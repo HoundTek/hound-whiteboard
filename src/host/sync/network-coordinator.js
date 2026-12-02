@@ -18,6 +18,22 @@ import {
 } from "./remote-activity-channels.js";
 
 /**
+ * 生成分子消息的内部复合键
+ * @param {string} source - 来源标识
+ * @param {string} molId - 分子 id
+ * @returns {string} 来源与分子无歧义组合的键
+ */
+function molMessageKey(source, molId) {
+  return JSON.stringify([source, molId]);
+}
+
+/**
+ * INIT trailing 的 relay 接收与处理宽限（毫秒）
+ * @type {number}
+ */
+const REQUEST_INIT_TRAILING_GRACE_MS = 50;
+
+/**
  * 创建网络协调器
  * @param {Object} options - 协调器选项
  * @param {import("../../kernel/board/board-core.js").BoardCore} options.boardCore - 白板核心
@@ -27,9 +43,12 @@ import {
  * @param {number} [options.windowMs=500] - 延迟容忍窗长（毫秒）
  * @param {number} [options.maxWindows=3] - 连续容忍窗上限（到期后按 lastSeen 请求缺口）
  * @param {number} [options.digestIntervalMs=30000] - 状态摘要周期（毫秒）
+ * @param {number} [options.requestInitMinIntervalMs=1000] - request-init 最小发送间隔，与 relay 默认限流一致
  * @param {number} [options.connectTimeoutMs=3000] - 连接超时（毫秒）；地址无响应（无 error 事件的挂起）时按超时拒绝
  * @param {Function} [options.WebSocketImpl] - WebSocket 实现（默认全局实现）
  * @param {Function} [options.onAwareness] - awareness 消息回调（{source, data}；peer-left 时 data 为 {kind:"peer-left"}）
+ * @param {Function} [options.onRecordsApplied] - 远端记录实际接入权威日志后的回调
+ * @param {Function} [options.onHistoryViewChange] - 实际历史视图切换后的回调
  * @param {Function} [options.onDisconnect] - 非主动断开回调（宿主据此自动重连；主动 close 不触发）
  * @returns {Object} 协调器句柄
  *
@@ -48,9 +67,12 @@ function createNetworkCoordinator(options) {
     windowMs = 500,
     maxWindows = 3,
     digestIntervalMs = 30000,
+    requestInitMinIntervalMs = 1000,
     connectTimeoutMs = 3000,
     WebSocketImpl = globalThis.WebSocket,
     onAwareness,
+    onRecordsApplied,
+    onHistoryViewChange,
     onDisconnect,
   } = options;
   const source = boardCore.hitCommitter.source;
@@ -62,14 +84,46 @@ function createNetworkCoordinator(options) {
   const activityChannel = {};
   /**
    * 本通道已消费的远端分子预览水位
-   * @type {Map<string, {seq: number, closed: boolean}>}
+   * @type {Map<string, {source: string, molId: string, seq: number, closed: boolean, groupId: ?string, baseParentIds: string[]}>}
    */
   const remoteMolStates = new Map();
+
+  /**
+   * 关闭一个远端分子水位并保留既有基线
+   * @param {string} source - 分子来源
+   * @param {string} molId - 分子 id
+   * @param {Object} [baseline={}] - 可选的结束消息基线
+   * @returns {void}
+   */
+  const closeRemoteMol = (source, molId, baseline = {}) => {
+    const key = molMessageKey(source, molId);
+    const previous = remoteMolStates.get(key);
+    remoteMolStates.set(key, {
+      source,
+      molId,
+      seq: Infinity,
+      closed: true,
+      groupId: baseline.groupId !== undefined ? baseline.groupId : previous?.groupId,
+      baseParentIds: Array.isArray(baseline.baseParentIds)
+        ? [...baseline.baseParentIds]
+        : [...(previous?.baseParentIds ?? [])],
+    });
+    if (remoteMolStates.size > 1000) {
+      remoteMolStates.delete(remoteMolStates.keys().next().value);
+    }
+  };
+
   const ingestor = createRemoteRecordIngestor({
     boardCore,
     boardApi,
     onReject: (error, record) => {
       console.warn(`[sync] 隔离无法接入的记录 ${record.id}：${error.message}`);
+    },
+    onApplied: (records) => {
+      for (const record of records) {
+        if (typeof record.molId === "string") closeRemoteMol(record.source, record.molId);
+      }
+      onRecordsApplied?.(records);
     },
   });
 
@@ -83,10 +137,20 @@ function createNetworkCoordinator(options) {
   let windowTimer = null;
   /** @type {ReturnType<typeof setInterval>|null} */
   let digestTimer = null;
+  /** @type {ReturnType<typeof setTimeout>|null} request-init trailing 定时器 */
+  let requestInitTimer = null;
+  /** @type {number} 最近一次实际发送 request-init 的时间 */
+  let lastRequestInitAt = -Infinity;
+  /** @type {boolean} 是否存在待发送的合并请求 */
+  let requestInitQueued = false;
+  /** @type {Object<string, number>|undefined} 待发送请求的合并水位；undefined 表示全量 */
+  let queuedRequestInitLastSeen;
   /** @type {Function|null} */
   let unsubscribeAppend = null;
   /** @type {Function|null} */
   let unsubscribeActivity = null;
+  /** @type {Function|null} */
+  let unsubscribeHistoryView = null;
   /** @type {Object[]} 待发送记录缓冲（微任务合批） */
   const outbox = [];
   /** @type {boolean} 发送微任务是否已排队 */
@@ -107,10 +171,19 @@ function createNetworkCoordinator(options) {
       clearTimeout(windowTimer);
       windowTimer = null;
     }
+    if (requestInitTimer !== null) {
+      clearTimeout(requestInitTimer);
+      requestInitTimer = null;
+    }
+    requestInitQueued = false;
+    queuedRequestInitLastSeen = undefined;
+    lastRequestInitAt = -Infinity;
     unsubscribeAppend?.();
     unsubscribeAppend = null;
     unsubscribeActivity?.();
     unsubscribeActivity = null;
+    unsubscribeHistoryView?.();
+    unsubscribeHistoryView = null;
     ingestor.close();
   };
 
@@ -232,24 +305,28 @@ function createNetworkCoordinator(options) {
 
   /**
    * 计算本端状态摘要
-   * @returns {{logSize: number, logHash: string, head: ?string, objects: number, chainHash: string, stateHash: string, derivedStateHash: string, layerHash: string, derivedLayerHash: string, fullResidency: boolean, openMols: number}} 摘要
+   * @returns {{logSize: number, logHash: string, historyHash: string, objects: number, stateHash: string, derivedStateHash: string, layerHash: string, derivedLayerHash: string, fullResidency: boolean, openMols: number, groupId: ?string, viewOperationSetRoot: string}} 摘要
    */
-  const localDigest = () => ({
-    logSize: log.size,
-    logHash: boardApi.queryLogHash(),
-    head: boardCore.undoTree.head?.shareId ?? null,
-    objects: boardCore.getAllObjects().length,
-    chainHash: boardApi.queryChainHash(),
-    stateHash: boardApi.queryStateHash(),
-    derivedStateHash: boardApi.queryDerivedStateHash(),
-    layerHash: boardApi.queryLayerHash(),
-    derivedLayerHash: boardApi.queryDerivedLayerHash(),
-    fullResidency: boardCore.isFullResidency(),
-    openMols: boardApi.queryOpenMols().length,
-  });
+  const localDigest = () => {
+    const view = boardApi.queryViewDigest();
+    return {
+      logSize: log.size,
+      logHash: boardApi.queryLogHash(),
+      historyHash: boardApi.queryHistoryHash(),
+      objects: boardCore.getAllObjects().length,
+      stateHash: boardApi.queryStateHash(),
+      derivedStateHash: boardApi.queryDerivedStateHash(),
+      layerHash: boardApi.queryLayerHash(),
+      derivedLayerHash: boardApi.queryDerivedLayerHash(),
+      fullResidency: boardCore.isFullResidency(),
+      openMols: boardApi.queryOpenMols().length,
+      groupId: view.groupId,
+      viewOperationSetRoot: view.viewOperationSetRoot,
+    };
+  };
 
   /**
-   * 处理远程摘要：先补日志，再修派生链，最后局部调和物化对象与静态图
+   * 处理远程摘要：先补共享日志与 DAG，再按当前组和视图根门禁派生及物化修复
    * @param {Object} digest - 远程摘要
    * @returns {void}
    */
@@ -260,27 +337,38 @@ function createNetworkCoordinator(options) {
       sendRequestInit(localLastSeen());
       return;
     }
-    if (digest.logSize === local.logSize && digest.head !== local.head) {
-      sendRequestInit(localLastSeen());
-      return;
-    }
     if (typeof digest.logHash === "string" && digest.logHash !== local.logHash) {
       sendRequestInit(localLastSeen());
       return;
     }
     if (
-      typeof digest.chainHash === "string" &&
+      typeof digest.historyHash === "string" &&
       digest.logSize === local.logSize &&
-      digest.head === local.head &&
-      digest.chainHash !== local.chainHash
+      digest.historyHash !== local.historyHash
     ) {
-      const result = boardApi.repairChainFromLog();
+      const result = boardApi.repairHistoryFromLog();
       if (result.repaired) {
-        console.warn("[sync] 检测到派生链分歧，已从权威日志重建");
+        console.warn("[sync] 检测到历史 DAG 分歧，已从检查点恢复");
       }
       return;
     }
     if (digest.openMols !== 0 || boardApi.queryOpenMols().length > 0) return;
+    if (
+      typeof digest.viewOperationSetRoot !== "string" ||
+      digest.groupId !== local.groupId
+    ) {
+      return;
+    }
+    if (digest.viewOperationSetRoot !== local.viewOperationSetRoot) {
+      boardApi.rebuildHistoryCursorFromLog();
+      local = localDigest();
+      if (
+        digest.groupId !== local.groupId ||
+        digest.viewOperationSetRoot !== local.viewOperationSetRoot
+      ) {
+        return;
+      }
+    }
     const hasDerivedState = typeof digest.derivedStateHash === "string";
     const hasDerivedLayer = typeof digest.derivedLayerHash === "string";
     const derivedMismatch =
@@ -320,19 +408,29 @@ function createNetworkCoordinator(options) {
 
   /**
    * 记录远端分子消息的实际消费水位
+   * @param {string} source - 消息来源
    * @param {Object} data - awareness 负载
    * @returns {void}
    */
-  const trackRemoteMols = (data) => {
+  const trackRemoteMols = (source, data) => {
     if (data?.kind === "mol-begin" && typeof data.molId === "string") {
-      if (!remoteMolStates.has(data.molId)) {
-        remoteMolStates.set(data.molId, { seq: 0, closed: false });
+      const key = molMessageKey(source, data.molId);
+      if (!remoteMolStates.has(key)) {
+        remoteMolStates.set(key, {
+          source,
+          molId: data.molId,
+          seq: 0,
+          closed: false,
+          groupId: data.groupId,
+          baseParentIds: Array.isArray(data.baseParentIds) ? [...data.baseParentIds] : [],
+        });
       }
       return;
     }
     if (data?.kind === "mol-amend" && Array.isArray(data.mols)) {
       for (const mol of data.mols) {
-        const state = remoteMolStates.get(mol?.molId);
+        if (typeof mol?.molId !== "string") continue;
+        const state = remoteMolStates.get(molMessageKey(source, mol.molId));
         if (!state || state.closed || typeof mol.seq !== "number") continue;
         state.seq = Math.max(state.seq, mol.seq);
       }
@@ -342,10 +440,7 @@ function createNetworkCoordinator(options) {
       (data?.kind === "mol-end" || data?.kind === "mol-abort") &&
       typeof data.molId === "string"
     ) {
-      remoteMolStates.set(data.molId, { seq: Infinity, closed: true });
-      if (remoteMolStates.size > 1000) {
-        remoteMolStates.delete(remoteMolStates.keys().next().value);
-      }
+      closeRemoteMol(source, data.molId, data);
     }
   };
 
@@ -354,19 +449,47 @@ function createNetworkCoordinator(options) {
    * @returns {Object[]} INIT 对账清单
    */
   const openMolsWithPreviews = () => {
-    const open = new Map(boardApi.queryOpenMols().map((mol) => [mol.molId, mol]));
-    for (const [molId, state] of remoteMolStates) {
-      if (!state.closed && !open.has(molId)) open.set(molId, { molId, seq: state.seq });
+    const open = new Map(boardApi.queryOpenMols().map((mol) => [
+      molMessageKey(mol.source, mol.molId),
+      mol,
+    ]));
+    for (const state of remoteMolStates.values()) {
+      const key = molMessageKey(state.source, state.molId);
+      if (!state.closed && !open.has(key)) {
+        open.set(key, {
+          molId: state.molId,
+          source: state.source,
+          groupId: state.groupId,
+          baseParentIds: [...state.baseParentIds],
+          seq: state.seq,
+        });
+      }
     }
     return [...open.values()];
   };
 
   /**
-   * 发送 request-init：携带 lastSeen 增量摘要与本端未闭合分子清单（供对端对账重放）
-   * @param {Object<string, number>} [lastSeen] - 本端各来源最大序号（缺省为全量请求）
+   * 合并两次 INIT 水位，任一全量请求优先，其余按来源取较早水位
+   * @param {Object<string, number>|undefined} left - 已排队水位
+   * @param {Object<string, number>|undefined} right - 新请求水位
+   * @returns {Object<string, number>|undefined} 合并后的请求水位
+   */
+  const mergeRequestInitLastSeen = (left, right) => {
+    if (left === undefined || right === undefined) return undefined;
+    const merged = new Map(Object.entries(left));
+    for (const [source, seq] of Object.entries(right)) {
+      merged.set(source, merged.has(source) ? Math.min(merged.get(source), seq) : seq);
+    }
+    return Object.fromEntries(merged);
+  };
+
+  /**
+   * 立即发送 request-init 并记录本端发送时间
+   * @param {Object<string, number>|undefined} lastSeen - 增量水位；undefined 表示全量
    * @returns {void}
    */
-  const sendRequestInit = (lastSeen) => {
+  const sendRequestInitNow = (lastSeen) => {
+    lastRequestInitAt = Date.now();
     send({
       type: "request-init",
       ...(lastSeen === undefined ? {} : { lastSeen }),
@@ -375,8 +498,57 @@ function createNetworkCoordinator(options) {
   };
 
   /**
+   * 发送窗口后的合并 INIT 请求
+   * @returns {void}
+   */
+  const flushRequestInit = () => {
+    requestInitTimer = null;
+    if (!requestInitQueued) return;
+    const lastSeen = queuedRequestInitLastSeen;
+    requestInitQueued = false;
+    queuedRequestInitLastSeen = undefined;
+    if (state === "joined") sendRequestInitNow(lastSeen);
+  };
+
+  /**
+   * 按 relay 限流合并发送 request-init，窗口内请求保留 trailing 重发
+   * @param {Object<string, number>} [lastSeen] - 本端各来源最大序号（缺省为全量请求）
+   * @returns {void}
+   */
+  const sendRequestInit = (lastSeen) => {
+    if (state !== "joined") return;
+    const elapsed = Date.now() - lastRequestInitAt;
+    if (requestInitTimer === null && elapsed >= requestInitMinIntervalMs) {
+      sendRequestInitNow(lastSeen);
+      return;
+    }
+    queuedRequestInitLastSeen = requestInitQueued
+      ? mergeRequestInitLastSeen(queuedRequestInitLastSeen, lastSeen)
+      : lastSeen;
+    requestInitQueued = true;
+    if (requestInitTimer === null) {
+      const remaining = Math.max(0, requestInitMinIntervalMs - elapsed);
+      requestInitTimer = setTimeout(
+        flushRequestInit,
+        remaining + REQUEST_INIT_TRAILING_GRACE_MS,
+      );
+    }
+  };
+
+  /**
+   * 历史视图切换后失效旧预览并重新对账在途分子
+   * @returns {void}
+   */
+  const resetHistoryView = () => {
+    remoteMolStates.clear();
+    onHistoryViewChange?.();
+    if (state === "joined") sendRequestInit(localLastSeen());
+  };
+
+  /**
    * 按对端未闭合分子清单对账：经 awareness 重放对端缺失的在途分子 begin/amend 段
    * @param {Object[]} [peerMols] - 对端未闭合分子清单（queryOpenMols 形态）
+   * @param {string} peerSource - 请求方来源，供旧清单缺省 source 时回退
    * @returns {void}
    *
    * @description
@@ -384,22 +556,26 @@ function createNetworkCoordinator(options) {
    * 与全部 amend 段；对端 seq 落后：只补 seq 之后的 amend 段（对端已持 begin，不重发）。
    * 重放经 sendAwareness（与 forwarder 同一发送面），对端走正常 mol-begin/mol-amend 路径消费。
    */
-  const reconcileOpenMols = (peerMols) => {
+  const reconcileOpenMols = (peerMols, peerSource) => {
     if (!Array.isArray(peerMols)) return;
     const peerSeqByMol = new Map();
     for (const item of peerMols) {
       if (typeof item?.molId === "string" && typeof item?.seq === "number") {
-        peerSeqByMol.set(item.molId, item.seq);
+        const itemSource = item.source !== undefined ? item.source : peerSource;
+        peerSeqByMol.set(molMessageKey(itemSource, item.molId), item.seq);
       }
     }
     for (const local of boardApi.queryOpenMols()) {
-      const peerSeq = peerSeqByMol.get(local.molId);
+      const peerSeq = peerSeqByMol.get(molMessageKey(local.source, local.molId));
       const payload = boardApi.queryMolAmendSince(local.molId, peerSeq ?? 0);
       if (payload === null) continue;
       if (peerSeq === undefined) {
         sendAwareness({
           kind: "mol-begin",
           molId: payload.molId,
+          source: payload.source,
+          groupId: payload.groupId,
+          baseParentIds: [...payload.baseParentIds],
           entries: payload.entries,
         });
       }
@@ -408,6 +584,9 @@ function createNetworkCoordinator(options) {
           kind: "mol-amend",
           mols: payload.amends.map((frame) => ({
             molId: payload.molId,
+            source: payload.source,
+            groupId: payload.groupId,
+            baseParentIds: [...payload.baseParentIds],
             seq: frame.seq,
             entries: frame.entries,
           })),
@@ -490,14 +669,14 @@ function createNetworkCoordinator(options) {
         return;
       case "awareness":
         // volatile 通道：转发给宿主，不进日志不参与收敛
-        trackRemoteMols(message.data);
+        trackRemoteMols(message.source, message.data);
         onAwareness?.({ source: message.source, data: message.data });
         return;
       case "request-init": {
         // 对账先于缺口响应：增量请求无缺口时的降噪早退不能跳过 amend 重放。
         // 只在 request-init 上对账：握手双方都会发 request-init（joined/peer-joined），
         // 单向覆盖已完备；respond-init 的 openMols 仅供协议完备，不再对账（避免同一清单触发重复重放）。
-        reconcileOpenMols(message.openMols);
+        reconcileOpenMols(message.openMols, message.source);
         const records = filterGapRecords(message.lastSeen);
         // 增量请求无缺口时不回应（降噪）；全量请求（无 lastSeen）总是回应
         if (message.lastSeen && records.length === 0) return;
@@ -505,7 +684,7 @@ function createNetworkCoordinator(options) {
           type: "respond-init",
           to: message.source,
           records,
-          openMols: boardApi.queryOpenMols(),
+          openMols: openMolsWithPreviews(),
         });
         return;
       }
@@ -555,6 +734,10 @@ function createNetworkCoordinator(options) {
       unsubscribeActivity = boardCore.activityEventBus.on("activity", (event) => {
         send({ type: "aom", event });
       });
+      unsubscribeHistoryView = boardCore.activityEventBus.on(
+        "history-view-changed",
+        resetHistoryView,
+      );
 
       return new Promise((resolve, reject) => {
         let settled = false;

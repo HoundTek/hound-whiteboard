@@ -81,10 +81,12 @@ describe("CLI choice/modify 命令", () => {
       // add ×2 + 超分子链（choose/modify/unchoose 简并为一个节点）
       expect(opsAfterSingle.filter((r) => r.type === "modify-object")).toHaveLength(1);
 
-      // 超分子合并：树只多一个聚合节点（花括号包裹），成员类型拼接展示
+      // 逻辑成员保留为独立版本节点，闭合记录标记本端 cursor
       const { stdout: treeOut } = await runCli(["tree", "--path", dir]);
-      expect(treeOut).toContain("cli/op-3  {choose+modify+unchoose}  [HEAD]");
-      expect(treeOut).not.toContain("choose-object");
+      expect(treeOut).toContain("cli/op-3  choose-object");
+      expect(treeOut).toContain("cli/op-4  modify-object");
+      expect(treeOut).toContain("cli/op-5  unchoose-object");
+      expect(treeOut).toContain("cli/op-6  close-supra  [视图, 写入]");
 
       // choice 增量：两对象各自平移（daemon 模式驻留 AOM，提交前静态图不变）
       await runCli(["choose", id1.trim(), id2.trim(), "--choice", "mv", "--daemon", "choice-test"]);

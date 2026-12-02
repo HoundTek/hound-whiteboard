@@ -72,15 +72,28 @@ function groupPending(pending) {
 /**
  * 取记录应用前必须已经进入日志的语义目标
  * @param {Object} record - 操作记录
- * @returns {string[]} 目标记录 id 列表
+ * @param {import("../../kernel/hit/operation-log.js").OperationLog} log - 当前操作日志
+ * @returns {string[]|null} 目标记录 id 列表；目标超分子尚未闭合时为 null
  */
-function semanticDependencies(record) {
+function semanticDependencies(record, log) {
   switch (record.type) {
-    case OPERATION_TYPES.UNDO:
-    case OPERATION_TYPES.MOVE_HEAD:
-      return [record.payload.targetNodeId];
+    case OPERATION_TYPES.UNDO: {
+      const dependencies = [
+        ...(record.payload.targetOperationIds ?? []),
+        ...(typeof record.payload.targetNodeId === "string" ? [record.payload.targetNodeId] : []),
+      ];
+      if (typeof record.payload.targetSupraId === "string") {
+        const close = log.getSupraClose(record.payload.targetSupraId);
+        if (close === null) return null;
+        dependencies.push(close.id);
+      }
+      return dependencies;
+    }
     case OPERATION_TYPES.REDO:
       return [record.payload.targetUndoId];
+    case OPERATION_TYPES.BRANCH_GROUP:
+    case OPERATION_TYPES.RESTORE_VERSION:
+      return [record.payload.targetVersionId];
     default:
       return [];
   }
@@ -92,6 +105,7 @@ function semanticDependencies(record) {
  * @param {import("../../kernel/board/board-core.js").BoardCore} options.boardCore - 白板核心
  * @param {import("../../kernel/api/board-api.js").BoardApi} options.boardApi - 内核 API
  * @param {(error: Error, record: Object) => void} [options.onReject] - 确定无法接入的记录回调
+ * @param {(records: Object[]) => void} [options.onApplied] - 实际写入权威日志的记录回调
  * @returns {{ingest: Function, drain: Function, close: Function, pendingCount: number, rejectedCount: number}} 接入器句柄
  *
  * @description
@@ -99,7 +113,7 @@ function semanticDependencies(record) {
  * 确定非法或应用失败的记录会移出 pending 并上报，缺序号或缺依赖的合法记录继续等待。
  */
 function createRemoteRecordIngestor(options) {
-  const { boardCore, boardApi, onReject } = options;
+  const { boardCore, boardApi, onReject, onApplied } = options;
   const log = boardCore.operationLog;
 
   /**
@@ -140,6 +154,22 @@ function createRemoteRecordIngestor(options) {
   };
 
   /**
+   * 级联隔离目标版本已被拒绝的 branch-group
+   * @returns {void}
+   */
+  const rejectBranchesWithRejectedTarget = () => {
+    for (const record of [...pending.values()]) {
+      if (record.type !== OPERATION_TYPES.BRANCH_GROUP) continue;
+      const targetVersionId = record.payload.targetVersionId;
+      if (!rejected.has(targetVersionId)) continue;
+      reject(
+        record,
+        new Error(`branch-group 的目标版本已被隔离：${targetVersionId}`),
+      );
+    }
+  };
+
+  /**
    * 判定分组是否可接入
    * @param {Object[]} group - 记录分组
    * @param {Map<string, number>} nextSeq - 当前日志连续前缀的下一序号
@@ -158,9 +188,11 @@ function createRemoteRecordIngestor(options) {
       if (parsed === null || parsed.source !== record.source || parsed.n !== expected) {
         return false;
       }
+      const semantic = semanticDependencies(record, log);
+      if (semantic === null) return false;
       const dependencies = [
-        ...(record.parentId === null ? [] : [record.parentId]),
-        ...semanticDependencies(record),
+        ...(record.parentIds ?? (record.parentId === null ? [] : [record.parentId])),
+        ...semantic,
       ];
       for (const id of dependencies) {
         if (!log.has(id) && !sorted.some((member) => member.id === id)) {
@@ -184,6 +216,7 @@ function createRemoteRecordIngestor(options) {
     draining = true;
     try {
       for (;;) {
+        rejectBranchesWithRejectedTarget();
         const nextSeq = new Map(
           [...maxSeqBySource(log.toJSON())].map(([source, n]) => [source, n + 1]),
         );
@@ -197,18 +230,29 @@ function createRemoteRecordIngestor(options) {
             if (log.has(record.id)) pending.delete(record.id);
           }
           if (fresh.length === 0) continue;
+          let failure = null;
           try {
-            const result = await boardApi.applyRemoteOperations(fresh);
-            applied += result.applied;
-            for (const record of fresh) pending.delete(record.id);
+            await boardApi.applyRemoteOperations(fresh);
           } catch (error) {
-            const reason = error instanceof Error ? error : new Error(String(error));
-            for (const record of fresh) {
-              if (log.has(record.id)) {
-                pending.delete(record.id);
-              } else {
-                reject(record, reason);
-              }
+            failure = error instanceof Error ? error : new Error(String(error));
+          }
+          const appliedRecords = [];
+          for (const record of fresh) {
+            if (log.has(record.id)) {
+              appliedRecords.push(record);
+              pending.delete(record.id);
+            } else if (failure !== null) {
+              reject(record, failure);
+            }
+          }
+          applied += appliedRecords.length;
+          if (appliedRecords.length > 0) {
+            try {
+              onApplied?.(appliedRecords);
+            } catch (error) {
+              console.error(
+                `[remote-record-ingestor] 接入回调失败：${error?.message ?? error}`,
+              );
             }
           }
         }

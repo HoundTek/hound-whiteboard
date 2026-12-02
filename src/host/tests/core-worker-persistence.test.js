@@ -407,6 +407,84 @@ describe("CoreWorker 持久化接线", () => {
     }
   });
 
+  test("rootPath 重开按默认 main 清理 committed unfollow 快照且保持懒加载", async () => {
+    const first = await setup();
+    await createStroke(first.host, first.handler, "demo/main");
+    await rpcCall(first.host, first.handler, "unfollowGroup");
+    await createStroke(first.host, first.handler, "demo/free");
+    await drainIo(first.host, first.handler);
+    await destroyRuntime(first.runtime, first.host, first.handler);
+
+    const host = new FakeWorkerHost();
+    const runtime = new CoreWorkerRuntime(host);
+    runtime.start();
+    try {
+      first.reads.length = 0;
+      await rpcCall(host, first.handler, "createBoard", {
+        width: 800,
+        height: 600,
+        rootPath: "/boards/demo",
+        source: "demo",
+      });
+      const info = await rpcCall(host, first.handler, "queryBoardInfo");
+      expect(info).toMatchObject({ groupId: "main", objects: 1, trash: 0 });
+      const list = await rpcCall(host, first.handler, "queryObjectList");
+      expect(list.objects.map((object) => object.id)).toEqual(["demo/main"]);
+      expect(first.reads.filter((path) => path.startsWith("objects/"))).toEqual([]);
+
+      const restored = await rpcCall(host, first.handler, "queryObject", {
+        objectId: "demo/main",
+      });
+      expect(restored.id).toBe("demo/main");
+      expect(first.reads).toContain("objects/demo%2Fmain.json");
+    } finally {
+      await destroyRuntime(runtime, host, first.handler);
+    }
+  });
+
+  test("rootPath 重开保留未提交创建和修改", async () => {
+    const first = await setup();
+    await createStroke(first.host, first.handler, "demo/committed");
+    await rpcCall(first.host, first.handler, "createObject", {
+      type: "StrokeObject",
+      props: {
+        id: "demo/draft",
+        position: { x: 0, y: 0 },
+        property: { width: 2 },
+        data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+      },
+    });
+    await rpcCall(first.host, first.handler, "addActiveObjects", {
+      objectIds: ["demo/committed"],
+    });
+    await rpcCall(first.host, first.handler, "modifyObject", {
+      objectId: "demo/committed",
+      patch: { position: { x: 99, y: 0 } },
+    });
+    await drainIo(first.host, first.handler);
+    await destroyRuntime(first.runtime, first.host, first.handler);
+
+    const host = new FakeWorkerHost();
+    const runtime = new CoreWorkerRuntime(host);
+    runtime.start();
+    try {
+      await rpcCall(host, first.handler, "createBoard", {
+        width: 800,
+        height: 600,
+        rootPath: "/boards/demo",
+        source: "demo",
+      });
+      expect((await rpcCall(host, first.handler, "queryObject", {
+        objectId: "demo/draft",
+      })).id).toBe("demo/draft");
+      expect((await rpcCall(host, first.handler, "queryObject", {
+        objectId: "demo/committed",
+      })).position.x).toBe(99);
+    } finally {
+      await destroyRuntime(runtime, host, first.handler);
+    }
+  });
+
   test("创建视口后按可视区块加载对象文件", async () => {
     const first = await setup();
     await createStroke(first.host, first.handler, "demo/1");

@@ -12,7 +12,7 @@ UI 侧的 `Viewport` 通过 `viewport-change` / `request-render-flush` 消息驱
 | -------------- | ------ | ------------------------------------------------ |
 | `ViewportCore` | Worker | 视口状态副本、chunk buffer、ViewportRenderer     |
 | `Viewport`     | UI     | 视口 facade、DOM canvas、ui overlay、Worker 同步 |
-| `BoardCore`    | Worker | 对象与区块管理、AOM、UndoTree、持久化协调        |
+| `BoardCore`    | Worker | 对象与区块管理、AOM、HistoryGraph、持久化协调        |
 
 ## 核心字段
 
