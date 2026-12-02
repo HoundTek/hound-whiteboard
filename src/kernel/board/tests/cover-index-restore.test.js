@@ -83,6 +83,28 @@ describe("恢复后覆盖索引与区块卸载", () => {
     release?.();
   });
 
+  test("区块已 FULL 但对象条目缺失时按静态图补齐", async () => {
+    const { session, options } = await setupPersistedBoard();
+    const boardCore = new BoardCore({
+      ...options,
+      hitRecords: session.records,
+    });
+    boardCore.restoreSession(session);
+    expect(boardCore.getObjectById("test/obj-1")).toBeDefined();
+    boardCore.objectLoaded.delete("test/obj-1");
+    expect(boardCore.getObjectById("test/obj-1")).toBeUndefined();
+
+    const release = await boardCore.ensureObjectsResident(
+      ["test/obj-1"],
+      "missing-entry-test",
+    );
+
+    expect(boardCore.getObjectById("test/obj-1")?.serialize()).toEqual(
+      session.objects[0],
+    );
+    release?.();
+  });
+
   test("覆盖索引为空集合时仍按静态图重新驻留", async () => {
     const { session, options } = await setupPersistedBoard();
     const boardCore = new BoardCore({

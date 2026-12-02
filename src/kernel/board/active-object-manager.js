@@ -1470,19 +1470,28 @@ class ActiveObjectManager {
         }
       }
       if (boardRootPath && preloadChunkIds.size > 0) {
-        const chunksToLoad = [];
-        for (const chunkId of preloadChunkIds) {
-          const chunk = this.board.getChunkById(chunkId);
-          if (!chunk || (chunk.isLoad && !chunk.isTempLoad)) continue;
-          chunksToLoad.push(chunk);
-        }
-        if (chunksToLoad.length > 0) {
-          const loader = await this.board.loadChunksAndWaitComplete(
-            chunksToLoad,
+        if (this.board.getResidencyManager?.()) {
+          // owner 驻留缓存已接管区块生命周期：交给缓存持有，避免临时 loader
+          // 延时销毁在落盘前把对象随区块卸载，导致对象文件与区块静态图缺项
+          await this.board.ensureChunksResident(
+            [...preloadChunkIds],
             `aom-${this.chunkLoaderIdPool.generate()}`,
           );
-          // 延时销毁：保留已预加载区块，短时间内后续 apply 可复用缓存
-          loader.destroy(300);
+        } else {
+          const chunksToLoad = [];
+          for (const chunkId of preloadChunkIds) {
+            const chunk = this.board.getChunkById(chunkId);
+            if (!chunk || (chunk.isLoad && !chunk.isTempLoad)) continue;
+            chunksToLoad.push(chunk);
+          }
+          if (chunksToLoad.length > 0) {
+            const loader = await this.board.loadChunksAndWaitComplete(
+              chunksToLoad,
+              `aom-${this.chunkLoaderIdPool.generate()}`,
+            );
+            // 延时销毁：保留已预加载区块，短时间内后续 apply 可复用缓存
+            loader.destroy(300);
+          }
         }
       }
     }

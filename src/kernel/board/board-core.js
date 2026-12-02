@@ -828,17 +828,48 @@ class BoardCore {
     }
 
     const release = await this.ensureChunksResident([...chunkIds], reason);
-    const missing = ids.filter(
+    let missing = ids.filter(
       (objectId) =>
         this.isObjectKnown(objectId) &&
         !this.objectLoaded.has(objectId) &&
         !this.trash.has(objectId),
     );
     if (missing.length > 0) {
+      // 区块可能已是 FULL，但对象条目被其它 loader 的卸载路径顺带清掉；
+      // 按区块静态图补齐后再判定，避免把「仅对象条目缺失」误报为驻留失败
+      await this.#reconcileMissingObjectEntries(missing);
+      missing = ids.filter(
+        (objectId) =>
+          this.isObjectKnown(objectId) &&
+          !this.objectLoaded.has(objectId) &&
+          !this.trash.has(objectId),
+      );
+    }
+    if (missing.length > 0) {
       release?.();
       throw new Error(`对象驻留失败：${missing.join(", ")}`);
     }
     return release;
+  }
+
+  /**
+   * 按区块静态图补齐缺失的对象条目
+   * @param {string[]} objectIds - 缺失对象 id
+   * @returns {Promise<void>}
+   * @private
+   */
+  async #reconcileMissingObjectEntries(objectIds) {
+    for (const objectId of objectIds) {
+      const chunkIds = new Set(this.getObjectCoverChunks(objectId) ?? []);
+      for (const { chunk } of this.chunkLoaded.values()) {
+        if (chunk?.objectManager?.staticGraph?.hasNode?.(objectId)) {
+          chunkIds.add(chunk.id);
+        }
+      }
+      if (chunkIds.size > 0) {
+        await this.#ensureObjectInstanceLoaded(objectId, chunkIds);
+      }
+    }
   }
 
   /**
