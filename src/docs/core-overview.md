@@ -54,11 +54,12 @@ UI 线程负责：
 Worker 层负责真正的数据与渲染权威：
 
 - `CoreWorkerRuntime`：`src/host/core-worker.js` 中的消息入口与 RPC 调度器
-- `BoardCore`：对象、区块、AOM、时间回溯树、持久化协调
+- `BoardCore`：对象、区块、AOM、HistoryGraph、持久化协调
 - `ViewportCore`：Worker 视口状态、区块缓冲、`ViewportRenderer` 渲染输出
 - `ActiveObjectManager`：交互态对象与动态层关系
 - `kernel/chunk/`：区块、加载器、区块对象管理
-- `kernel/hit/`：操作日志与时间回溯树（撤销/重做权威）
+- `kernel/hit/`：操作记录、只增日志与提交边界
+- `kernel/history/`：共享操作 DAG、Follow Group、Join Cursor 与版本投影
 - `kernel/store/`：会话存储（日志跟随者增量落盘与会话恢复）
 - `renderers/canvas/`：`ViewportRenderer` 与 Worker 侧脏区绘制
 - `host/sync/`：协作同步（`network-coordinator` 协调器、`relay-server` 无状态中继、`amend-forwarder` amend 转发）与周期 digest 对账
@@ -128,7 +129,7 @@ web 模式以 `yarn relay`（启动 WebSocket 中继）+ `yarn demo:web`（静�
 - 命中查询与对象摘要查询
 - AOM 动态层与静态图提交
 - 视口区块缓冲与位图渲染
-- 操作日志与时间回溯树（撤销/重做/远端应用）
+- 操作日志、共享历史 DAG 与本地历史 cursor（撤销/重做/预览/分支/恢复/远端应用）
 - 会话落盘与恢复（日志跟随者）
 
 ### Kernel 层职责
@@ -149,15 +150,19 @@ sequenceDiagram
     A->>R: 本地 commit → 操作记录广播
     R->>B: 转发记录
     B->>B: 500ms 延迟容忍窗内接入 applyRemoteOperations
-    A->>R: 30s 周期 digest（{logSize, head, objects, chainHash, stateHash, fullResidency, openMols}）
+    A->>R: 30s 周期 digest（{logSize, logHash, historyHash, stateHash, layerHash, openMols, groupId, viewOperationSetRoot}）
     R->>B: 转发 digest
-    B->>B: stateHash 比对
-    alt 分歧
-        B->>B: repairStateFromLog 效果层自愈
+    B->>B: historyHash 比对共享 DAG
+    alt 历史分歧
+        B->>B: 从权威日志重建 DAG、registry/cursor 与检查点
+    else 同组同视图根的物化分歧
+        B->>B: repairStateFromLog 局部修复对象或区块
+    else 不同组或不同视图根
+        B->>B: 按本端日志重算 cursor，跳过跨视图修复
     end
 ```
 
-本地操作 commit 后经中继广播；对端在 500ms 延迟容忍窗内把远程记录接入 `applyRemoteOperations`（窗内乱序按确定性定序吸收）。每 30s 周期交换 digest 对账，`chainHash`（活动链校验和，驻留无关）分歧时请求全量重建；物化 `stateHash` / `layerHash` 分歧时经 `repairStateFromLog` 只修不同对象或区块（不改写日志，不回放全日志）。
+本地操作 commit 后经中继广播；对端在 500ms 延迟容忍窗内把远程记录接入 `applyRemoteOperations`（窗内乱序按确定性定序吸收）。每 30s 周期交换 digest 对账。`historyHash` 按版本 id 排序聚合 `parentIds` 与 `operationSetRoot`，不依赖本地 cursor；历史分歧经 `repairHistoryFromLog` 从权威日志重建真实 DAG，再从当前 JoinCursor 检查点恢复。仅当 groupId 与 viewOperationSetRoot 一致时才比较 `stateHash` / `layerHash`，物化分歧经 `repairStateFromLog` 只修不同对象或区块，不改写日志。不同 group 的合法视图差异不做跨组修复。
 
 ## 当前状态
 
@@ -180,7 +185,7 @@ sequenceDiagram
 - **choice（命名选择）**：活动对象的命名分组，跨端以 `"{source}/{choice}"` 区分同名 choice
 - **分子 / 超分子**：手势高频写的记录单位（`beginMol` / `amendMol` / `endMol` / `abortMol`）与会话归组单位（`supraId`，`close-supra` 折叠）
 - **层位边**：对象操作记录与 trash 条目携带的 `below` / `above` 前驱后继，回图与回放的层位依据
-- **digest / 自愈**：协作对账摘要 `{logSize, logHash, head, objects, chainHash, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols}`，chainHash 分歧请求全量重建，物化对象与层序分歧经 `repairStateFromLog` 局部自愈
+- **digest / 自愈**：协作对账摘要 `{logSize, logHash, historyHash, objects, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols, groupId, viewOperationSetRoot}`；历史分歧从权威日志重建真实 DAG，只有同组同视图根才经 `repairStateFromLog` 局部自愈
 
 ## 相关文档
 

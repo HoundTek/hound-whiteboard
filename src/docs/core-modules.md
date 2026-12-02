@@ -130,7 +130,7 @@ flowchart BT
 
 ### `host/sync/`
 
-- `network-coordinator.js`：BoardApi 的同步宿主薄包装——本地操作经中继广播，远程记录经延迟容忍窗接入 `applyRemoteOperations`；周期 digest（`{logSize, logHash, head, objects, chainHash, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols}`）比对、openMols 对账，chainHash 分歧请求全量重建，物化对象与层序分歧经 `repairStateFromLog` 局部自愈
+- `network-coordinator.js`：BoardApi 的同步宿主薄包装——本地操作经中继广播，远程记录经延迟容忍窗接入 `applyRemoteOperations`；周期 digest（`{logSize, logHash, historyHash, objects, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols}`）比对、openMols 对账，历史分歧经 `repairHistoryFromLog` 从检查点恢复，物化对象与层序分歧经 `repairStateFromLog` 局部自愈
 - `relay-server.js`：按板房间组织的 WebSocket 无状态中继（成员管理、消息转发、INIT 定向），不缓存任何记录
 - `amend-forwarder.js`：订阅内核分子生命周期 amend 事件，begin/end/abort 即时转发，中间帧节流合批后经协调器 volatile 通道广播
 - `remote-record-ingestor.js`：为各同步通道提供共享的记录去重、依赖预检、乱序缓冲与权威日志水位驱动接入
@@ -153,7 +153,7 @@ flowchart BT
 
 | 文件                       | 职责                                                         |
 | -------------------------- | ------------------------------------------------------------ |
-| `board-core.js`            | Worker 侧白板权威状态，对象、区块、AOM、UndoTree、持久化协调 |
+| `board-core.js`            | Worker 侧白板权威状态，对象、区块、AOM、HistoryGraph、持久化协调 |
 | `active-object-manager.js` | 动态图与活动对象生命周期                                     |
 | `aom-render-hooks.js`      | 渲染 hook 协议（kernel 调渲染的注入缝）与默认空实现          |
 | `persistence-adapter.js`   | 持久化适配器契约与默认无操作实现                             |
@@ -166,19 +166,28 @@ flowchart BT
 
 ### `kernel/hit/`
 
-- `operation.js`：八类分子操作 + 闭合超分子记录 `close-supra`（载荷、校验、id 构造、时钟环比较；`close-supra` 触发超分子折叠）
+- `operation.js`：对象分子、Undo/Redo、恢复版本与闭合超分子记录的载荷、校验和 id 构造
 - `operation-log.js`：append-only 操作日志（序号连续与时间单调把关、追加事件订阅、序列化往返）
-- `undo-tree-core.js`：时间回溯树（f(日志) 派生、统一撤销三形态与截断、重做登记册派生投影、超分子节点）
-- `hit-committer.js`：commit 边界单管线（记录构造、时间标记、指定式超分子与简并）
+- `hit-committer.js`：commit 边界单管线（记录构造、时间标记、parentIds 与 sourceWatermark、指定式超分子与简并）
 
-详见 `kernel/hit/docs/` 四篇文档。
+### `kernel/history/`
+
+- `operation-set.js` / `version-node.js`：不可变持久化操作集合与版本节点；`sourceWatermark` 仅用于日志同步，版本投影由操作集合决定。
+- `history-graph.js`：共享操作 DAG，普通版本继承父集合，合并版本求多父集合并集。
+- `operation-activation.js`：按目标事件流求值 Undo/Redo，聚合撤销直接展开 supraId 成员。
+- `history-projection.js`：以操作集计算纯数据板面；增量合并只处理对象及其层序依赖闭包。
+- `join-cursor.js`：由真实 frontier 派生单逻辑游标，多父 Join 不占日志记录。
+- `follow-group-registry.js`：按 groupId 维护真实 head frontier、branch successor 与组游标。
+- `history-cursor.js` / `version-checkpoint-store.js`：本端 following/group/view/write cursor 与可淘汰的版本检查点。
+
+详见 [历史 DAG 内核文档](../kernel/history/docs/history-document.md)。
 
 ### `kernel/projection/`
 
 - `derived-board-projection.js` / `derived-layer-projection.js`：以纯序列化快照正放、逆放活动记录，维护应然对象、trash、覆盖索引与静态图。
 - `materialized-board-projection.js`：从 BoardCore 捕获实际物化对象与静态图摘要，合法未驻留内容保留逻辑叶子。
-- `board-projection.js`：订阅 active-chain 过渡，协调应然/物化索引与微任务重捕，提供局部分歧定位。
-- `HashTrie` 与 `ActiveChainIndex` 分别支撑对象/图摘要和链摘要的增量查询；普通自愈不回放全日志。
+- `board-projection.js`：接收当前 JoinCursor.operationSet，按应然投影的影响范围协调物化索引与微任务重捕，提供局部分歧定位；不同 group 不做跨组修复。
+- `HashTrie` 支撑对象、区块和图节点摘要的增量查询；普通自愈不回放全日志。
 
 详见 [白板投影内核文档](../kernel/projection/docs/projection-document.md)。
 

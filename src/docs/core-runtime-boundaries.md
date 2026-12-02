@@ -25,13 +25,14 @@
 | `host/core-worker.js`                                    | Worker   | Worker 入口与 `CoreWorkerRuntime`                               |
 | `host/sync/network-coordinator.js` / `amend-forwarder.js` | Worker   | 同步协调器（digest/openMols 对账与自愈）与 amend 转发           |
 | `host/sync/relay-server.js` / `start-relay.js`           | Host     | 无状态 WebSocket 中继（板即房间），独立 Node 进程               |
-| `kernel/board/board-core.js`                       | Worker   | 对象、区块、AOM、UndoTree、持久化协调                           |
+| `kernel/board/board-core.js`                       | Worker   | 对象、区块、AOM、HistoryGraph、持久化协调                           |
 | `renderers/canvas/viewport-core.js`                    | Worker   | Worker 视口状态、区块缓冲、渲染帧输出                           |
 | `kernel/board/active-object-manager.js`            | Worker   | 动态图与交互态对象生命周期                                      |
 | `kernel/board/aom-render-hooks.js`                 | Worker   | Worker 侧使用的 render hook 协议与默认实现                      |
 | `kernel/chunk/**`                                          | Worker   | 区块、加载器、静态图、覆盖区块索引                              |
 | `renderers/canvas/**` （Worker 端）                         | Worker   | Worker 侧 base/live 渲染器                                      |
-| `kernel/hit/**`                                            | Worker   | UndoTree 与操作结构                                             |
+| `kernel/hit/**`                                            | Worker   | 操作记录、只增日志与提交边界                                        |
+| `kernel/history/**`                                        | Worker   | 共享历史 DAG、持久化操作集合、版本投影与本地 cursor                 |
 | `kernel/objects/**`                                        | Kernel   | 对象模型与反序列化                                              |
 | `kernel/range/**`                                          | Kernel   | 几何范围与碰撞判断                                              |
 | `renderers/canvas/**` （基类）                              | Kernel   | 渲染器基类、调度器、共享脏区策略                                |
@@ -59,7 +60,7 @@ UI 线程不会成为对象与区块的真实权威，只保留交互态镜像�
 
 Worker 是当前 Core 数据与渲染的权威侧：
 
-- `BoardCore` 维护对象、区块、AOM、UndoTree 与持久化协调
+- `BoardCore` 维护对象、区块、AOM、HistoryGraph 与持久化协调
 - `ViewportCore` 维护视口区块缓冲、base/live renderer 与帧输出
 - 运行时仅 Worker 侧持有 AOM 实例，UI 线程不持有
 - `renderers/canvas/` 中的 `ViewportRenderer` 只在 Worker 中绘制 `OffscreenCanvas`

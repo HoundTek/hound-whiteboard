@@ -173,4 +173,4 @@ wrapper 只信信号载荷，不从 store 读路由。`activeTool` 由 button-gr
 - [对象修改工具](../../modifier/docs/object-modifier-document.md)
 - [修饰节点](../../../prefixes/docs/prefix-document.md)
 - [shared-state-store](../../../../../kernel/utils/docs/shared-state-store-document.md)
-- [操作文档 · 超分子操作](../../../../../kernel/hit/docs/operation-document.md#超分子操作)
+- [操作文档 · 增量式分子与超分子生命周期](../../../../../kernel/hit/docs/operation-document.md#增量式分子与超分子生命周期)

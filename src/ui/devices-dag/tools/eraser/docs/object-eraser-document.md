@@ -187,7 +187,7 @@ ctx.globalCompositeOperation = "destination-out"; // 透出背景的效果
 ### FD
 
 - 需要对象配合：每种 `isErasable()` 为 `true` 的类型都要实现"按 Range 切割 `data`"；当前对象族中只有 `StrokeObject` 满足准入
-- 撤销树中的组合记录（一次擦除 = 修改 + 新建 + 删除）需要与 `hit/undo-tree` 对齐
+- 组合记录（一次擦除 = 修改 + 新建 + 删除）通过 supraId 归组，聚合撤销直接展开成员
 
 ### FT
 

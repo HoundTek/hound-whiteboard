@@ -102,9 +102,16 @@ DAG 内经 `services.sharedState` 注入，图外代码持 `Board` 引用直接�
 - `hitTest(range, mode?)`
 - `queryChoices()` / `queryRemoteChoices()`
 - `queryOpenMols()`
-- `queryMolAmendSince(molId, sinceSeq)` — 取指定分子在 seq 水位之后的 amend 段（断线重连对账重发用）
+- `queryMolAmendSince(molId, sinceSeq)` — 取指定分子在 seq 水位之后的 amend 段，返回冻结的 groupId/baseParentIds（断线重连对账重发用）
 - `queryStateHash()` — 对象状态确定性校验和（digest 比对用）
-- `repairStateFromLog()` — 从活动链派生投影局部修复物化对象与静态图（digest 分歧自愈）
+- `repairStateFromLog()` — 从操作集派生投影局部修复物化对象与静态图（digest 分歧自愈）
+- `queryHistory()` / `queryHistoryHash()` — 查询共享历史 DAG、当前 following/group/JoinCursor/writeParentIds 与历史元数据摘要
+- `queryViewDigest()` — 查询当前 groupId 与 viewOperationSetRoot
+- `previewVersion(versionId)` / `returnToCurrent()` — 进入独立只读历史预览 / 关闭预览并恢复底层 cursor
+- `branchFromVersion(versionId)` / `mergeVersions(versionIds)` — 创建 branch group / 写显式 merge-version
+- `followGroup(groupId)` / `unfollowGroup()` / `refollowGroup(groupId)` — 追随、退出、精确重入 group
+- `restoreVersion(versionId)` — 在当前写入位置追加恢复基线
+- `rebuildHistoryCursorFromLog()` — 按本端日志重算 registry/cursor 并同步派生投影
 - `requestDebug(query, extra?)`
 
 ### 撤销/重做与其他

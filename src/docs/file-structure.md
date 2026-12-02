@@ -106,8 +106,8 @@ trash 条目文件，文件名编码规则与活动对象相同。内容为完�
 ```
 
 - `tierGraph`：区块静态层叠图的数组化结果（`DirectedGraph.toArray()`）
-- `objectCoverIndex`：对象覆盖区块索引，`Array<[objectId, number[]]>`（盘上恒为空——覆盖索引权威副本在 BoardCore，重开时由 tierGraph 节点集表达归属）
-- `objectTypes`：该区块静态图节点的类型索引，`Array<[objectId, typeName]>`，可选字段（旧板缺失）；开板时预填 BoardCore 类型索引，避免首次 `queryObjectList` 扫描 `objects/`，旧板回退扫描一次
+- `objectCoverIndex`：对象覆盖区块索引，`Array<[objectId, number[]]>`。静态图成员关系仍是已提交对象的归属权威；journaler 另外为 AOM 成员写入覆盖区块，使未提交创建/修改可在重开后按区块懒加载。索引按 objectId 和 chunkId 排序，重开时逐条写回 BoardCore
+- `objectTypes`：静态图节点与 AOM 成员的类型索引，`Array<[objectId, typeName]>`，可选字段（旧板缺失）；开板时预填 BoardCore 类型索引，避免首次 `queryObjectList` 扫描 `objects/`，旧板回退扫描一次
 
 落盘由日志跟随者按状态调和（见『日志跟随者』）。
 
@@ -123,7 +123,7 @@ trash 条目文件，文件名编码规则与活动对象相同。内容为完�
 
 段内容为 JSONL：一行一条序列化操作记录（分子操作记录结构见 [operation-document.md](../kernel/hit/docs/operation-document.md)）。
 
-打开板时归并全部流：按 record.source 分组、组内按操作序号升序、按 id 去重，组按 source 字典序拼接，经 `OperationLog.fromJSON` 重建日志、`UndoTree.rebuild()` 重建时间回溯树（树按 (时间, author) 确定性定序，与归并顺序无关），撤销历史由此穿越重开。
+打开板时归并全部流：按 record.source 分组、组内按操作序号升序、按 id 去重，组按 source 字典序拼接，经 `OperationLog.fromJSON` 重建日志。`BoardCore` 按确定性记录顺序与 `parentIds` 重建 HistoryGraph 和各版本的 PersistentOperationSet，撤销、重做与历史版本查询由此穿越重开。
 
 ## 落盘语义
 
@@ -154,7 +154,7 @@ trash 条目文件，文件名编码规则与活动对象相同。内容为完�
 
 1. `registerRoot` 注册根目录（`~` 家目录展开；目录不存在且声明写权限时自动创建）
 2. `loadAll` 聚合读取板元数据、日志记录、区块元数据、对象与 trash
-3. 构造 BoardCore：`hitRecords` 重建日志与树、`lastTime` 与 `coreIdCounters` 续号
+3. 构造 BoardCore：`hitRecords` 重建日志与共享历史 DAG，`lastTime` 与 `coreIdCounters` 续号
 4. `restoreSession` 回填层叠图与覆盖索引、注册对象实例、恢复 trash 条目；恢复的区块标记完整加载态
 5. 挂接日志跟随者（以盘上内容为指纹种子，避免首轮重写）
 
@@ -172,7 +172,7 @@ webview 与 worker 只构造受限意图（`rootId` + 相对路径），root 注
 
 - [src/io/README.md](../io/README.md)
 - [operation-document.md](../kernel/hit/docs/operation-document.md)
-- [undo-tree-kernel-document.md](../kernel/hit/docs/undo-tree-kernel-document.md)
+- [history-document.md](../kernel/history/docs/history-document.md)
 - [board-core-document.md](../kernel/board/docs/board-core-document.md)
 - [core-data-model.md](./core-data-model.md)
 - [core-overview.md](./core-overview.md)

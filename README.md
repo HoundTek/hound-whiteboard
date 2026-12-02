@@ -49,7 +49,8 @@ UI Kit 另由 [HoundTek/hound-react-ui-kit](https://github.com/HoundTek/hound-re
 │   │   ├── range/               # 几何
 │   │   ├── chunk/               # 区块（空间分区）
 │   │   ├── board/               # Board 权威状态（BoardCore 静态图 / AOM / render-hooks 缝）
-│   │   ├── hit/                 # 操作日志与时间回溯树
+│   │   ├── hit/                 # 操作记录、只增日志与提交边界
+│   │   ├── history/             # 共享操作 DAG、持久化操作集合与本地历史 cursor
 │   │   ├── store/               # 会话存储（per-source 日志流与 meta 分片、写权仲裁落盘、恢复）
 │   │   ├── projection/          # 应然/物化投影、增量摘要与局部自愈
 │   │   ├── api/                 # BoardApi 契约面
@@ -171,7 +172,7 @@ hwb.off();
 | `yarn relay`    | 启动同步中继服务器（默认 8377 端口，仅绑 127.0.0.1） |
 | `yarn demo:web` | 启动 demo 静态服务（默认 8000 端口）                 |
 
-多端共享同一板目录：各端连上中继后，操作经中继互相广播（新增/修改/删除/擦除/撤销），远程活跃对象不可擦除，迟到端自动全量补齐。
+各端连上中继后，可靠操作记录形成共享历史 DAG。Follow Group 决定当前协作视图，Join Cursor 把并发 frontier 表示为一个逻辑游标；普通多父写入自然汇合，只有显式 merge 才写 merge-version。支持 preview/current、branch、follow/unfollow/refollow 与恢复基线。进行中的 amend 携带 `groupId + baseParentIds` 经 volatile 通道即时预览，断线重连按来源水位补齐日志。不同 group 的合法视图差异不做跨组物化自愈，远程活跃对象不可擦除。
 
 ### 测试与 CI
 
@@ -183,7 +184,7 @@ hwb.off();
 | `yarn check:modules` | 检查文件头 `@module` 路径与实际目录是否一致         |
 | `yarn check:license` | 检查 `src/kernel/` 文件是否带 MIT 许可证头          |
 | `yarn bench`         | 运行全部性能基准                                    |
-| `yarn bench:sync`    | 同步局部自愈、摘要查询与链重建基准                  |
+| `yarn bench:history` | 共享历史 DAG 增量合并、检查点恢复与全量初始化基准  |
 
 CI 流水线定义见 `.github/workflows/ci.yml`，推送到 `master` / `develop` 或向 `master` 提 PR 时自动运行。
 
@@ -256,6 +257,7 @@ CI 流水线定义见 `.github/workflows/ci.yml`，推送到 `master` / `develop
 
 - 核心架构文档（[src/docs/](src/docs/)）：[架构总览](src/docs/core-overview.md)、[核心模块](src/docs/core-modules.md)、[数据模型](src/docs/core-data-model.md)、[输入流](src/docs/core-input-flow.md)、[输入编码](src/docs/core-input-encoding.md)、[运行时边界](src/docs/core-runtime-boundaries.md)、[稳定接口](src/docs/core-stable-interfaces.md)、[文件结构](src/docs/file-structure.md)
 - 渲染：[视口渲染器](src/renderers/canvas/docs/viewport-renderer-document.md)、[视口核心](src/renderers/canvas/docs/viewport-core-document.md)、[渲染调度器](src/renderers/canvas/docs/render-scheduler-document.md)、[Canvas 生命周期](src/renderers/canvas/docs/canvas-lifecycle-document.md)
+- 历史模型：[Follow Group 与 Join Cursor](src/kernel/history/docs/history-document.md)
 - 协作同步：[src/host/sync/docs/sync-document.md](src/host/sync/docs/sync-document.md)
 - CLI：[src/cli/docs/cli-document.md](src/cli/docs/cli-document.md)
 - 模块文档：各核心模块的 `docs/` 目录下有 `*-document.md`（如 `src/kernel/board/docs/`、`src/ui/devices-dag/docs/`）

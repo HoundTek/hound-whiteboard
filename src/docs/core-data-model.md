@@ -26,7 +26,7 @@ Worker 线程持有真正的 Core 数据权威：
 - `ActiveObjectManager`
 - `Chunk` / `ChunkLoader` / `ChunkObjectManager`
 - Worker 侧 base/live 渲染器
-- `UndoTree`
+- `HistoryGraph`
 
 ### Shared 纯模型层
 
@@ -56,7 +56,7 @@ UI 与 Worker 共用：
 
 - 板级参数：`width` / `height`（**区块边长**，存储与载入粒度）、`rootPath`（板目录）。世界无限，板本身没有尺寸
 - 持久化：`persistenceAdapter`（区块元数据与对象的读写契约）、`trash`（已删除对象的内存回收站，撤销删除的回图依据）
-- 日志与撤销：`operationLog`（hit 记录池）、`undoTree`（时间回溯树）、`hitCommitter`（分子操作的 commit 边界单点）
+- 日志与历史：`operationLog`（hit 记录池）、`historyGraph`（共享版本 DAG 与持久化操作集）、`hitCommitter`（分子操作的 commit 边界单点）；view/write cursor 由 BoardApi 本地持有
 - 区块装载：`chunkLoaded`（区块被哪些加载器以何种策略持有）、`objectLoaded`（当前驻留对象）、`chunkLoadEventBus`、`rootChunkLoader`
 - 渲染钩子：`aomRenderHooks`（AOM 到渲染失效的注入式钩子）
 - 动态图：`activeObjectManager`（活动对象动态图）、`activityEventBus`（AOM 活动事件总线）
@@ -198,9 +198,9 @@ AOM 内部关键结构包括：
 
 ## 分子与超分子
 
-分子（mol）是手势高频写的记录单位：一次交互经 `beginMol(objectIds)` 开口，中间帧经 `amendMol(molId, patchesByObject)` 累积增量，`endMol(molId)` 闭合落一条效果记录，`abortMol(molId)` 丢弃。操作记录共八类分子操作，外加闭合超分子记录 `close-supra`（见 [operation-document.md](../kernel/hit/docs/operation-document.md)）。
+分子（mol）是手势高频写的记录单位：一次交互经 `beginMol(objectIds)` 开口，中间帧经 `amendMol(molId, patchesByObject)` 累积增量，`endMol(molId)` 闭合落效果记录，`abortMol(molId)` 丢弃。每个 mol 在 begin 时冻结 `groupId + baseParentIds`，供 volatile 预览和 INIT 对账使用。操作记录还包括 `close-supra`、显式 `merge-version`、`restore-version` 与 `branch-group`（见 [operation-document.md](../kernel/hit/docs/operation-document.md)）。
 
-超分子（supra）以 `supraId` 把同会话的分子记录即时归组：`beginSupra(key)` / `endSupra(key)` 对应工具层一次完整工作流，`endSupra` 在成员不少于 2 条时追加 `close-supra` 记录，时间回溯树据此把连续成员段折叠为聚合节点（撤销/重做的粒度单位）。`discard` 型分子用于取消选择这类无白板效果的会话。
+超分子（supra）以 `supraId` 把同会话的分子记录即时归组：`beginSupra(key)` / `endSupra(key)` 对应工具层一次完整工作流，`endSupra` 在成员不少于 2 条时追加 `close-supra` 记录，Undo 按 supraId 展开逻辑成员，不要求成员连续。`discard` 型 unchoose 用 `restore` 快照表达放弃修改。
 
 对象操作记录携带提交/提取时刻的层位边效果（`below` / `above`），回放与远端直接应用记录边而不做几何重算；`delete-object` 记录的 `chunks` 层位边使跨会话撤销删除能按原层位关系回图。
 
@@ -276,7 +276,7 @@ stateDiagram-v2
 
 ### digest 与自愈
 
-协作端周期交换 digest（`{logSize, logHash, head, objects, chainHash, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols}`）做对账：`logSize` / `logHash` / `head` 比对日志水位与内容，`openMols` 对账未闭合分子，`chainHash` 是活动链的增量校验和，`stateHash` / `layerHash` 是物化对象与静态图摘要，derived 对应字段是活动链应然投影。`chainHash` 分歧时请求全量重建；物化对象或层序分歧时经 `repairStateFromLog` 只修不同叶子，不改写日志、不回放全日志。
+协作端周期交换 digest（`{logSize, logHash, historyHash, objects, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols, groupId, viewOperationSetRoot}`）做对账：`logSize` / `logHash` 比对日志水位与内容，`openMols` 对账未闭合分子及其 `groupId/baseParentIds`，`historyHash` 是按 id 排序的真实历史元数据摘要；`stateHash` / `layerHash` 是当前 JoinCursor 的物化对象与静态图摘要，derived 对应字段是同一操作集的应然投影。只有 groupId 与 viewOperationSetRoot 一致才比较视图哈希；不同 group 的合法视图差异不做跨组物化修复。历史分歧经 `repairHistoryFromLog` 从权威日志重建真实 DAG 并从当前游标检查点恢复；物化对象或层序分歧经 `repairStateFromLog` 只修不同叶子，不改写日志、不回放全日志。
 
 落盘权威属于 owner：每块板由一个 owner 独占落盘（进程内 BoardCore + 日志跟随者）。GUI 作为 owner 时由 Worker 内装配的日志跟随者直接落盘并开本地 owner RPC 端点；CLI 启动的 daemon 作为 owner 时由 daemon 落盘，GUI 退出释放 claim 后 proxy daemon 接管落盘。daemon owner 按区块部分驻留：开板只载日志、trash 与区块元数据，对象实例由查询/写/undo 路由按需 FullLoad，驻留预算由 `--resident-chunks` 控制。非 owner 不直接写目录。
 
@@ -310,10 +310,10 @@ flowchart LR
 - **ObjectSummary**：跨线程查询返回的对象摘要
 - **render hook**：BoardCore / AOM 到 ViewportCore 渲染失效的桥接协议
 - **分子（mol）**：手势高频写的记录单位，`beginMol` / `amendMol` / `endMol` / `abortMol` 驱动
-- **超分子（supra）**：以 `supraId` 归组同会话分子记录，`close-supra` 触发树级折叠
+- **超分子（supra）**：以 `supraId` 归组同会话分子记录，`close-supra` 标记会话闭合，聚合撤销直接展开成员
 - **层位边**：对象操作记录与 trash 条目携带的 `below` / `above` 前驱后继，回图与回放的层位依据
 - **choice（命名选择）**：活动对象的命名分组，跨端以 `"{source}/{choice}"` 区分同名 choice
-- **digest**：协作对账摘要 `{logSize, logHash, head, objects, chainHash, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols}`，chainHash 分歧请求全量重建，物化对象与层序分歧经 `repairStateFromLog` 局部自愈
+- **digest**：协作对账摘要 `{logSize, logHash, historyHash, objects, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols, groupId, viewOperationSetRoot}`，历史分歧从权威日志重建真实 DAG，只有同组同视图根才经 `repairStateFromLog` 局部自愈
 
 ## 相关文档
 
