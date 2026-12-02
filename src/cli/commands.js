@@ -398,12 +398,19 @@ async function cmdList(session, _args, flags) {
  */
 async function cmdShow(session, args, flags) {
   if (args.length === 0) throw usageError(t("err.showNeedId"));
-  const datas = await Promise.all(
-    args.map((id) => session.api.queryObject(id)),
-  );
-  const missing = args.filter((id, index) => !datas[index]);
+  // 先一次性准备全部对象的驻留，避免逐条 RPC 之间发生区块驱逐
+  const summaries = await session.api.queryObjects(args);
+  const missing = args.filter((id, index) => !summaries[index]);
   if (missing.length > 0) {
     throw notFoundError(t("err.objectNotFound", { ids: missing.join(", ") }));
+  }
+  const datas = [];
+  for (const id of args) {
+    const data = await session.api.queryObject(id);
+    if (!data) {
+      throw notFoundError(t("err.objectNotFound", { ids: id }));
+    }
+    datas.push(data);
   }
   if (flags.json === true) {
     console.log(

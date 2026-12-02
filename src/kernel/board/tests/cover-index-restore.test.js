@@ -83,6 +83,31 @@ describe("恢复后覆盖索引与区块卸载", () => {
     release?.();
   });
 
+  test("覆盖索引为空集合时仍按静态图重新驻留", async () => {
+    const { session, options } = await setupPersistedBoard();
+    const boardCore = new BoardCore({
+      ...options,
+      hitRecords: session.records,
+    });
+    boardCore.restoreSession(
+      { ...session, objects: [] },
+      { chunksTemp: true },
+    );
+    boardCore.setObjectCoverChunks("test/obj-1", []);
+    expect(boardCore.getObjectCoverChunks("test/obj-1")).toEqual(new Set());
+    expect(boardCore.getObjectById("test/obj-1")).toBeUndefined();
+
+    const release = await boardCore.ensureObjectsResident(
+      ["test/obj-1"],
+      "empty-cover-test",
+    );
+
+    expect(boardCore.getObjectById("test/obj-1")?.serialize()).toEqual(
+      session.objects[0],
+    );
+    release?.();
+  });
+
   test("恢复后覆盖索引按静态图重建，区块完整卸载后可重载", async () => {
     const { session, options } = await setupPersistedBoard();
     const boardCore = new BoardCore({

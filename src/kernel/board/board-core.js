@@ -815,7 +815,8 @@ class BoardCore {
     const chunkIds = new Set();
     for (const objectId of ids) {
       const covered = this.getObjectCoverChunks(objectId);
-      if (covered !== undefined) {
+      // 空集合不是有效索引：继续按已载区块静态图回退，避免恢复缺项时误报驻留失败
+      if (covered !== undefined && covered.size > 0) {
         for (const chunkId of covered) chunkIds.add(chunkId);
         continue;
       }
