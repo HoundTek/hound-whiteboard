@@ -48,6 +48,7 @@ import {
   cmdImport,
   cmdStatus,
 } from "./commands.js";
+import { cmdRender } from "./render.js";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { access, mkdir, open, readFile, stat } from "node:fs/promises";
@@ -709,6 +710,15 @@ async function main() {
       // 状态总览：只读 board.json、owner claim 与注册表，不打开板会话
       try {
         await cmdStatus(flags);
+      } catch (error) {
+        reportError(error);
+      }
+      return;
+    }
+    if (command === "render") {
+      // 离线渲染：只读板文件，复用 ViewportRenderer 输出图片
+      try {
+        await cmdRender(flags);
       } catch (error) {
         reportError(error);
       }

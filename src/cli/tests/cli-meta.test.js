@@ -23,6 +23,8 @@ describe("CLI 帮助 JSON 与补全", () => {
       "write",
       "misc",
     ]);
+    const offline = tree.groups.find((group) => group.name === "offline");
+    expect(offline.commands.map((command) => command.name)).toContain("render");
     const add = tree.groups
       .find((group) => group.name === "write")
       .commands.find((command) => command.name === "add");
@@ -52,6 +54,7 @@ describe("CLI 帮助 JSON 与补全", () => {
     const { stdout: bash } = await runCli(["completion", "bash"]);
     expect(bash).toContain("_hwb_completions");
     expect(bash).toContain("complete -F _hwb_completions hwb");
+    expect(bash).toContain("render");
 
     const { stdout: zsh } = await runCli(["completion", "zsh"]);
     expect(zsh).toContain("#compdef hwb");

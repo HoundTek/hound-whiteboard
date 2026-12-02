@@ -4,11 +4,11 @@
 
 > [!NOTE]
 >
-> **当前状态**：daemon 管理（start/restart/release/stop/status/logs/stats/prune，按 name 注册表寻址，引用计数模型）、`create` 离线建板、`.hwb` 打包（export/import）、板命令（含 list 过滤分页、show 多对象、inspect --all、find、stats、status）、历史导航（`history preview/current/branch/merge/restore/groups/follow/refollow/unfollow/diff`）、批量输入（`add --file`、`batch`、stdin）与 dry-run、结构化错误（`--json-errors` 与分层退出码）、shell 补全与 `help --json`、daemon 连接与直读双寻址、GUI owner claim 与本地 owner RPC 端点（GUI 自己落盘，relay 只管跨机）、daemon owner/proxy 两态与 GUI 退出后自动接管、daemon owner 按区块部分驻留（`--resident-chunks`）、`--json` 输出契约、并发安全（RPC 串行队列 + 持板侧原子 id 分配）与端到端测试均已落地。
+> **当前状态**：daemon 管理（start/restart/release/stop/status/logs/stats/prune，按 name 注册表寻址，引用计数模型）、`create` 离线建板、`.hwb` 打包（export/import）、离线渲染出图（`render`，PNG/JPEG/WebP）、板命令（含 list 过滤分页、show 多对象、inspect --all、find、stats、status）、历史导航（`history preview/current/branch/merge/restore/groups/follow/refollow/unfollow/diff`）、批量输入（`add --file`、`batch`、stdin）与 dry-run、结构化错误（`--json-errors` 与分层退出码）、shell 补全与 `help --json`、daemon 连接与直读双寻址、GUI owner claim 与本地 owner RPC 端点（GUI 自己落盘，relay 只管跨机）、daemon owner/proxy 两态与 GUI 退出后自动接管、daemon owner 按区块部分驻留（`--resident-chunks`）、`--json` 输出契约、并发安全（RPC 串行队列 + 持板侧原子 id 分配）与端到端测试均已落地。
 
 ## 定位
 
-CLI 是白板的**第二前端**：写命令（add/batch/delete/undo/redo/choose/unchoose/modify）经当前 owner 的 WebSocket RPC 执行（daemon owner 走 daemon RPC；GUI owner 走本地 owner RPC，请求携带 CLI source）；读命令（info/list/show/inspect/find/stats/ops/tree/choices）既可经 daemon 查询，也可 `--path` 直读板文件（零写盘）。`status` 是独立的本地状态总览，不打开板会话。
+CLI 是白板的**第二前端**：写命令（add/batch/delete/undo/redo/choose/unchoose/modify）经当前 owner 的 WebSocket RPC 执行（daemon owner 走 daemon RPC；GUI owner 走本地 owner RPC，请求携带 CLI source）；读命令（info/list/show/inspect/find/stats/ops/tree/choices）既可经 daemon 查询，也可 `--path` 直读板文件（零写盘）。`status` 是独立的本地状态总览，不打开板会话；`render` 离线读取板文件并输出图片。
 
 ## daemon 与注册表
 
@@ -62,7 +62,7 @@ GUI 退出后 proxy daemon 接管板目录，时序如下：
 - **写命令**（add/batch/delete/undo/redo/choose/unchoose/modify）：`--daemon <name>` 经 daemon RPC；`--path` 先探测当前 owner，daemon owner 同走 RPC，GUI owner 走本地 owner RPC（带 token 与 CLI source），无 owner 时自治直写自己分片
 - **读命令**（info/list/show/inspect/find/stats/ops/tree/choices）：`--daemon <name>` 经 daemon 查询，或 `--path <板目录>` 直读板文件（不接 daemon），二选一且互斥
 - **status**：只读 board.json、owner claim 与注册表，不打开板会话；`--daemon` 与 `--path` 二选一
-- **create / export / import / completion / help --json**：离线或纯本地命令，只认各自的位置参数
+- **create / export / import / render / completion / help --json**：离线或纯本地命令；render 用 `--path` 或 `--daemon` 定位板目录后只读板文件
 - `--daemon` 与 `--path` 同时给出时报错
 
 ## 板路径与数据参数
@@ -104,6 +104,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `create --path <板目录> [--chunk-width 800] [--chunk-height 600]`                                     | 离线创建空板；板目录已存在时报错                                                                                                                                         |
 | `export --path <板目录> --out <文件.hwb>`                                                             | 导出板为 .hwb（zip 平铺，board.json 在根；不含 .owner.json 等运行时标记）                                                                                                |
 | `import <文件.hwb> --path <板目录>`                                                                   | 导入 .hwb 建板（校验 zip 内 board.json 与 formatVersion；目标须为空/不存在）                                                                                             |
+| `render (--path <板目录> \| --daemon <名>) --rect x,y,w,h --out <图片文件\|-> [--zoom Z]`             | 离线渲染板面为 PNG/JPEG/WebP；输出尺寸 = ceil(w×zoom) × ceil(h×zoom)                                                                                                    |
 | `info`                                                                                                | 打印板配置、记录数、historyHash、following/groupId、当前 JoinCursor/writeParentIds 与对象/trash 计数                                                                    |
 | `list [--type <类型>] [--limit N] [--offset N] [--trash]`                                             | 列出活动对象（id、类型）与 trash 条目；按类型过滤、分页或只看 trash                                                                                                      |
 | `show <对象id...>`                                                                                    | 打印一个或多个对象的序列化数据；多对象时 `--json` 输出数组                                                                                                               |
@@ -266,12 +267,31 @@ CLI 全部用户可见文本（帮助、错误消息、状态输出）走消息�
 - **导入**：`hwb import foo.hwb --path <板目录>`，校验 zip 内 `board.json` 存在且 `formatVersion` 与当前版本一致，目标目录须为空或不存在；导入后即是一块可被 `daemon start` 持有的新板
 - **格式版本**：随 `board.json` 的 `formatVersion` 字段（当前 1），跨版本导入报错
 
+## 渲染出图
+
+`hwb render` 离线把已提交静态图渲染为图片，不接 daemon RPC：
+
+- `--rect x,y,w,h` 必选，世界坐标；`--zoom Z` 默认 1；输出尺寸为 `ceil(w×Z) × ceil(h×Z)`，单边上限 8192。
+- `--out` 必选；`-` 表示图片二进制写 stdout，且不能与 `--json` 同用。
+- `--background` 默认 `#ffffff`，`transparent` 仅 PNG/WebP；`--format png|jpeg|webp` 省略时按 `--out` 扩展名推断；`--quality 1–100` 用于 JPEG/WebP。
+- 只渲染板上已提交的静态图，不包含 GUI 当前 AOM 选中对象或未提交状态；需要 WYSIWYG 时后续走 GUI owner 渲染 RPC。
+- 复用 `ViewportRenderer`，Node 侧用 `@napi-rs/canvas` 提供画布与 `OffscreenCanvas`/`Path2D` 替身；`@napi-rs/canvas` 已作为运行时依赖。
+
+```bash
+hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.png
+hwb render --daemon board1 --rect 0,0,1000,800 --zoom 2 --out board.png
+hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg --quality 90
+hwb render --path ~/boards/a --rect 0,0,1000,800 --out - > board.png
+```
+
+`--json` 输出 `{out, format, width, height, worldRect, zoom}`；`--out -` 时 stdout 只有图片字节，不输出元数据。
+
 ## 输出契约
 
 所有命令支持 `--json` 标志，输出分两种模式：
 
-- **默认（人类可读）**：`create` 输出 `板已创建：<路径>`；`export`/`import` 输出 `已导出/已导入：<路径>`；`daemon start/restart/stop/status/logs/stats/prune` 输出状态、日志或统计文本；`info` 输出板配置/记录数与 historyHash/本地 cursor/对象计数行；`list` 输出对象与 trash 行列表；`show` 输出 `id 类型` 标题加数据；`inspect` 每个对象一行状态摘要加详情 JSON；`find` 每行 `id 类型`；`stats` 输出对象/操作统计；`status` 输出板/owner/daemon 行；`ops` 每条记录一行；`tree` 输出缩进历史 DAG；`history` 子命令输出对应的 `history xxx ok（...）` 或差异行；`batch` 每个操作一行结果；`undo`/`redo`/`delete`/`choose`/`unchoose`/`modify` 输出 `xxx ok（...）` 文本；`add` 输出单行对象 id（批量时每行一个）。
-- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构（`list` 过滤后仍为 `{objects, trash}`，`show` 多对象输出数组），`find` 输出 `{"ids": [...]}`，`stats` 输出统计对象，`status` 输出 `{board, owner, daemon}`，`tree` 输出共享历史 DAG 原始结构，`history preview` 输出 `{"versionId", "stateHash", "layerHash", "previewing": true}`，`history current` 输出 `{"previewing": false}`，`history branch/restore/merge` 输出对应结果，`history groups` 输出组数组，`history follow/refollow/unfollow` 输出组与视图，`history diff` 输出 `{from, to, added, removed, changed}`，`daemon status/logs/stats/prune` 输出对应结构，`export`/`import` 输出 `{"out"|"root", ...}`，`add` 单对象输出 `{"id": ...}`、批量输出 `{"ids": [...]}`，`add/delete/modify/batch` 的 `--dry-run` 输出 `{dryRun: true, ...}`，`batch` 输出 `{"results": [...]}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`，`help --json` 输出命令树。
+- **默认（人类可读）**：`create` 输出 `板已创建：<路径>`；`export`/`import` 输出 `已导出/已导入：<路径>`；`render` 输出 `已渲染：<文件>（宽×高，格式）`，`--out -` 时只输出图片字节；`daemon start/restart/stop/status/logs/stats/prune` 输出状态、日志或统计文本；`info` 输出板配置/记录数与 historyHash/本地 cursor/对象计数行；`list` 输出对象与 trash 行列表；`show` 输出 `id 类型` 标题加数据；`inspect` 每个对象一行状态摘要加详情 JSON；`find` 每行 `id 类型`；`stats` 输出对象/操作统计；`status` 输出板/owner/daemon 行；`ops` 每条记录一行；`tree` 输出缩进历史 DAG；`history` 子命令输出对应的 `history xxx ok（...）` 或差异行；`batch` 每个操作一行结果；`undo`/`redo`/`delete`/`choose`/`unchoose`/`modify` 输出 `xxx ok（...）` 文本；`add` 输出单行对象 id（批量时每行一个）。
+- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构（`list` 过滤后仍为 `{objects, trash}`，`show` 多对象输出数组），`find` 输出 `{"ids": [...]}`，`stats` 输出统计对象，`status` 输出 `{board, owner, daemon}`，`tree` 输出共享历史 DAG 原始结构，`history preview` 输出 `{"versionId", "stateHash", "layerHash", "previewing": true}`，`history current` 输出 `{"previewing": false}`，`history branch/restore/merge` 输出对应结果，`history groups` 输出组数组，`history follow/refollow/unfollow` 输出组与视图，`history diff` 输出 `{from, to, added, removed, changed}`，`daemon status/logs/stats/prune` 输出对应结构，`export`/`import` 输出 `{"out"|"root", ...}`，`render` 输出 `{out, format, width, height, worldRect, zoom}`（`--out -` 除外），`add` 单对象输出 `{"id": ...}`、批量输出 `{"ids": [...]}`，`add/delete/modify/batch` 的 `--dry-run` 输出 `{dryRun: true, ...}`，`batch` 输出 `{"results": [...]}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`，`help --json` 输出命令树。
 
 错误一律经 stderr 打印并以退出码 1 结束，不混入 stdout。
 
@@ -318,6 +338,7 @@ choice 全量修改（--position/--transform/--property/--data）仅单成员 ch
 
 - [store-document.md](../../kernel/store/docs/store-document.md)
 - [history-navigation-document.md](../../kernel/hit/docs/history-navigation-document.md)
+- [viewport-renderer-document.md](../../renderers/canvas/docs/viewport-renderer-document.md)
 - [file-structure.md](../../docs/file-structure.md)
 - [board-api-rpc-document.md](../../host/bridges/docs/board-api-rpc-document.md)
 - [src/io/README.md](../../io/README.md)

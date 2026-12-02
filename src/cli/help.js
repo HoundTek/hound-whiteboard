@@ -81,6 +81,22 @@ const TOPICS = [
     flags: [f("path", "ph.boardDir"), f("out", "ph.file"), f("json")],
   },
   { name: "import", key: "import", group: "offline", flags: [f("path", "ph.boardDir"), f("json")] },
+  {
+    name: "render",
+    key: "render",
+    group: "offline",
+    flags: [
+      f("path", "ph.boardDir"),
+      f("daemon", "ph.name"),
+      f("rect", "ph.rect"),
+      f("zoom", "ph.zoom"),
+      f("out", "ph.imageFile"),
+      f("background", "ph.color"),
+      f("format", "ph.format"),
+      f("quality", "ph.n"),
+      f("json"),
+    ],
+  },
   { name: "info", key: "info", group: "read", flags: [...TARGETING, f("json")] },
   {
     name: "list",

@@ -104,6 +104,41 @@ export function runCliInput(argv, input, env = {}) {
 }
 
 /**
+ * 运行一次 CLI 命令并以 Buffer 收集 stdout
+ * @param {string[]} argv - 命令参数
+ * @param {Object} [env] - 环境变量覆盖
+ * @returns {Promise<{stdout: Buffer, stderr: string}>} 进程输出
+ *
+ * @description
+ * 用于图片等二进制 stdout；stderr 仍按 UTF-8 解码。
+ */
+export function runCliBuffer(argv, env = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_PATH, ...argv], {
+      env: { ...process.env, ...env },
+    });
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    child.stdout.on("data", (chunk) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk) => stderrChunks.push(chunk));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      const stdout = Buffer.concat(stdoutChunks);
+      const stderr = Buffer.concat(stderrChunks).toString("utf-8");
+      if (code === 0) {
+        resolve({ stdout, stderr });
+        return;
+      }
+      reject(Object.assign(new Error(stderr || `exit ${code}`), {
+        code,
+        stdout,
+        stderr,
+      }));
+    });
+  });
+}
+
+/**
  * 运行一次 CLI 命令并解析 stdout 为 JSON
  * @param {string[]} argv - 命令参数
  * @returns {Promise<Object>} 解析结果
