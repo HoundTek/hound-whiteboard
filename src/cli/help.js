@@ -24,6 +24,111 @@ const TARGETING = [f("daemon", "ph.name"), f("path", "ph.boardDir")];
 const WRITE_TARGETING = [...TARGETING, f("source", "ph.source")];
 
 /**
+ * 位置参数名称与说明的字典 key
+ * @type {Object<string, {name: string, description: string}>}
+ */
+const POSITIONALS = {
+  objectId: { name: "ph.objectId", description: "help.positional.objectId" },
+  objectIds: { name: "ph.objectIds", description: "help.positional.objectIds" },
+  opId: { name: "ph.opId", description: "help.positional.opId" },
+  versionId: { name: "ph.versionId", description: "help.positional.versionId" },
+  versionIds: { name: "ph.versionIds", description: "help.positional.versionIds" },
+  targetVersionId: {
+    name: "ph.targetVersionId",
+    description: "help.positional.targetVersionId",
+  },
+  groupId: { name: "ph.groupId", description: "help.positional.groupId" },
+  choiceName: { name: "ph.choiceName", description: "help.positional.choiceName" },
+  file: { name: "ph.file", description: "help.positional.file" },
+  shell: { name: "ph.shell", description: "help.positional.shell" },
+  topic: { name: "ph.topic", description: "help.positional.topic" },
+};
+
+/**
+ * 各 topic 的位置参数（按出现顺序引用 POSITIONALS）
+ * @type {Object<string, string[]>}
+ */
+const TOPIC_POSITIONALS = {
+  import: ["file"],
+  show: ["objectIds"],
+  inspect: ["objectIds"],
+  "history.preview": ["versionId"],
+  "history.branch": ["versionId"],
+  "history.create-group": ["versionId"],
+  "history.merge": ["versionIds"],
+  "history.restore": ["versionId"],
+  "history.follow": ["groupId"],
+  "history.refollow": ["groupId"],
+  "history.diff": ["versionId", "targetVersionId"],
+  delete: ["objectIds"],
+  undo: ["opId"],
+  choose: ["objectIds"],
+  unchoose: ["choiceName"],
+  modify: ["objectId"],
+  completion: ["shell"],
+  help: ["topic"],
+};
+
+/**
+ * 命令的相关 topic
+ * @type {Object<string, string[]>}
+ */
+const TOPIC_SEE_ALSO = {
+  "daemon.start": ["daemon.status", "daemon.stop"],
+  "daemon.restart": ["daemon.start", "daemon.logs"],
+  "daemon.release": ["daemon.start", "daemon.stop"],
+  "daemon.stop": ["daemon.release", "daemon.status"],
+  "daemon.status": ["daemon.logs", "daemon.stats"],
+  "daemon.logs": ["daemon.status", "daemon.stats"],
+  "daemon.stats": ["daemon.status", "daemon.logs"],
+  "daemon.prune": ["daemon.status"],
+  create: ["add", "daemon.start"],
+  export: ["import", "render"],
+  import: ["export", "create"],
+  render: ["export", "info"],
+  info: ["status", "stats", "tree"],
+  list: ["show", "inspect"],
+  show: ["list", "inspect", "find"],
+  inspect: ["show", "list"],
+  find: ["list", "show"],
+  stats: ["info", "status"],
+  status: ["info", "daemon.status"],
+  ops: ["list", "tree"],
+  tree: ["info", "history"],
+  choices: ["choose", "unchoose"],
+  "history.preview": ["history.current", "tree"],
+  "history.current": ["history.preview", "tree"],
+  "history.branch": ["history.merge", "tree"],
+  "history.create-group": ["history.groups", "history.branch"],
+  "history.merge": ["history.diff", "tree"],
+  "history.restore": ["history.preview", "undo"],
+  "history.groups": ["history.follow", "history.create-group"],
+  "history.follow": ["history.refollow", "history.unfollow"],
+  "history.refollow": ["history.follow", "history.unfollow"],
+  "history.unfollow": ["history.follow", "history.groups"],
+  "history.diff": ["history.preview", "tree"],
+  add: ["list", "show", "delete"],
+  batch: ["add", "delete", "modify"],
+  delete: ["list", "undo"],
+  undo: ["redo", "tree"],
+  redo: ["undo"],
+  choose: ["choices", "unchoose", "modify"],
+  unchoose: ["choose", "choices"],
+  modify: ["choose", "unchoose", "add"],
+  completion: ["help"],
+  help: ["completion"],
+};
+
+/**
+ * 命令组的相关 topic
+ * @type {Object<string, string[]>}
+ */
+const GROUP_SEE_ALSO = {
+  daemon: ["status", "info", "help"],
+  history: ["tree", "info", "help"],
+};
+
+/**
  * 命令帮助 spec（键为 topic 名，渲染文案经 i18n 字典解析）
  * @description group 决定总览分组；key 是字典 help 节下的条目名；flags 为标志表（说明先查命令专属，回退通用/修改标志）。
  * @type {Array<{name: string, key: string, group: string, flags: Array<{flag: string, value: ?string}>}>}
@@ -259,6 +364,7 @@ const TOPICS = [
     ],
   },
   { name: "completion", key: "completion", group: "misc", flags: [] },
+  { name: "help", key: "help", group: "misc", flags: [f("json")] },
 ];
 
 /**
@@ -274,19 +380,154 @@ const GROUP_ORDER = ["daemon", "offline", "read", "history", "write", "misc"];
 const COMMAND_GROUPS = new Set(["daemon", "history"]);
 
 /**
+ * 全局标志（所有命令通用，说明为字典 key）
+ * @type {Array<{flag: string, description: string}>}
+ */
+const GLOBAL_FLAGS = [
+  { flag: "-h, --help", description: "help.globalFlag.help" },
+  { flag: "--version", description: "help.globalFlag.version" },
+  { flag: "--json-errors", description: "help.globalFlag.jsonErrors" },
+  { flag: "--", description: "help.globalFlag.terminator" },
+];
+
+/**
+ * 环境变量（说明为字典 key）
+ * @type {Array<{name: string, key: string}>}
+ */
+const ENVIRONMENT = [
+  { name: "HWB_LANG", key: "lang" },
+  { name: "HWB_DAEMON_DIR", key: "daemonDir" },
+  { name: "HWB_DAEMON_LOG_DIR", key: "daemonLogDir" },
+  { name: "HWB_CLI_IDENTITY_FILE", key: "cliIdentityFile" },
+  { name: "LANG / LC_ALL / LC_MESSAGES", key: "locale" },
+];
+
+/**
+ * 退出状态（与 errors.js 的 EXIT_CODES 对齐）
+ * @type {Array<{code: number, key: string}>}
+ */
+const EXIT_STATUS = [
+  { code: 0, key: "success" },
+  { code: 1, key: "general" },
+  { code: 2, key: "usage" },
+  { code: 3, key: "notFound" },
+  { code: 4, key: "conflict" },
+  { code: 5, key: "rpc" },
+];
+
+/**
  * 把 help 位置参数解析为 topic 名
  * @param {string[]} args - 位置参数（如 ["daemon", "start"] 或 ["add"]）
- * @returns {string} topic 名（如 "daemon.start"）
+ * @returns {?string} topic 名（如 "daemon.start"）；参数形状不合法时返回 null
  */
 function resolveTopicName(args) {
   if (COMMAND_GROUPS.has(args[0])) {
+    if (args.length > 2) return null;
     return args[1] ? `${args[0]}.${args[1]}` : args[0];
   }
-  return args[0];
+  return args.length > 1 ? null : args[0];
 }
 
 /**
- * 渲染命令组帮助（用法、说明与子命令列表）
+ * 将命令 spec 的位置参数解析为可渲染条目
+ * @param {Object} entry - TOPICS 条目
+ * @returns {Array<{name: string, description: string}>} 位置参数条目
+ */
+function positionalsOf(entry) {
+  return (TOPIC_POSITIONALS[entry.name] ?? []).map((key) => {
+    const spec = POSITIONALS[key];
+    return { name: t(spec.name), description: t(spec.description) };
+  });
+}
+
+/**
+ * 全局标志的可序列化条目
+ * @returns {Array<{flag: string, value: ?string, description: string}>} 全局标志
+ */
+function globalFlagsJson() {
+  return GLOBAL_FLAGS.map(({ flag, description }) => ({
+    flag,
+    value: null,
+    description: t(description),
+  }));
+}
+
+/**
+ * 环境变量的可序列化条目
+ * @returns {Array<{name: string, description: string}>} 环境变量
+ */
+function environmentJson() {
+  return ENVIRONMENT.map(({ name, key }) => ({
+    name,
+    description: t(`help.environment.${key}`),
+  }));
+}
+
+/**
+ * 退出状态的可序列化条目
+ * @returns {Array<{code: number, description: string}>} 退出状态
+ */
+function exitStatusJson() {
+  return EXIT_STATUS.map(({ code, key }) => ({
+    code,
+    description: t(`help.exitStatus.${key}`),
+  }));
+}
+
+/**
+ * 追加环境变量段落
+ * @param {string[]} lines - 行缓冲
+ * @returns {void}
+ */
+function pushEnvironmentSection(lines) {
+  lines.push("", t("help.label.environment"));
+  for (const { name, key } of ENVIRONMENT) {
+    lines.push(`  ${name}  ${t(`help.environment.${key}`)}`);
+  }
+}
+
+/**
+ * 追加退出状态段落
+ * @param {string[]} lines - 行缓冲
+ * @returns {void}
+ */
+function pushExitStatusSection(lines) {
+  lines.push("", t("help.label.exitStatus"));
+  for (const { code, key } of EXIT_STATUS) {
+    lines.push(`  ${code}  ${t(`help.exitStatus.${key}`)}`);
+  }
+}
+
+/**
+ * 追加全局标志、环境变量与退出状态段落
+ * @param {string[]} lines - 行缓冲
+ * @returns {void}
+ */
+function pushGlobalSections(lines) {
+  lines.push("", t("help.label.globalFlags"));
+  for (const { flag, description } of GLOBAL_FLAGS) {
+    lines.push(`  ${flag}  ${t(description)}`);
+  }
+  pushEnvironmentSection(lines);
+  pushExitStatusSection(lines);
+}
+
+/**
+ * 追加相关命令段落
+ * @param {string[]} lines - 行缓冲
+ * @param {string[]} topics - 相关 topic 名
+ * @returns {void}
+ */
+function pushSeeAlso(lines, topics) {
+  if (topics.length === 0) return;
+  lines.push("", t("help.label.seeAlso"));
+  for (const topic of topics) {
+    lines.push(`  hwb ${topic.replace(/\./g, " ")}`);
+  }
+}
+
+/**
+ * 渲染命令组帮助（用法、说明、子命令列表与通用段落）
  * @param {string} group - 组名（同时是字典 key 与 topic 名）
  * @returns {string} 帮助文本
  */
@@ -303,6 +544,8 @@ function formatGroupHelp(group) {
     lines.push(`      ${t(`help.${entry.key}.summary`)}`);
   }
   lines.push("", t(`help.${group}.subcommands`));
+  pushGlobalSections(lines);
+  pushSeeAlso(lines, GROUP_SEE_ALSO[group] ?? []);
   return lines.join("\n");
 }
 
@@ -331,21 +574,35 @@ function formatCommandHelp(topic) {
   }
   const entry = TOPICS.find((topicEntry) => topicEntry.name === topic);
   if (!entry) return null;
+  const positionals = positionalsOf(entry);
   const lines = [
     `${t("help.label.usage")}hwb ${t(`help.${entry.key}.usage`)}`,
     "",
     t(`help.${entry.key}.description`),
-    "",
-    t("help.label.flags"),
   ];
-  for (const { flag, value } of entry.flags) {
-    const rendered = value ? `--${flag} ${t(value)}` : `--${flag}`;
-    lines.push(`  ${rendered}  ${flagDescription(entry.key, flag)}`);
+  if (positionals.length > 0) {
+    lines.push("", t("help.label.positionals"));
+    for (const { name, description } of positionals) {
+      lines.push(`  ${name}  ${description}`);
+    }
   }
-  lines.push("", t("help.label.examples"));
-  for (const line of t(`help.${entry.key}.examples`).split("\n")) {
-    lines.push(`  ${line}`);
+  lines.push("", t("help.label.flags"));
+  if (entry.flags.length === 0) {
+    lines.push(`  ${t("help.label.noFlags")}`);
+  } else {
+    for (const { flag, value } of entry.flags) {
+      const rendered = value ? `--${flag} ${t(value)}` : `--${flag}`;
+      lines.push(`  ${rendered}  ${flagDescription(entry.key, flag)}`);
+    }
   }
+  pushGlobalSections(lines);
+  if (hasKey(`help.${entry.key}.examples`)) {
+    lines.push("", t("help.label.examples"));
+    for (const line of t(`help.${entry.key}.examples`).split("\n")) {
+      lines.push(`  ${line}`);
+    }
+  }
+  pushSeeAlso(lines, TOPIC_SEE_ALSO[entry.name] ?? []);
   return lines.join("\n");
 }
 
@@ -361,12 +618,19 @@ function commandHelpEntry(entry) {
     summary: t(`help.${entry.key}.summary`),
     usage: t(`help.${entry.key}.usage`),
     description: t(`help.${entry.key}.description`),
+    positionals: positionalsOf(entry),
     flags: entry.flags.map(({ flag, value }) => ({
       flag,
       value: value ? t(value) : null,
       description: flagDescription(entry.key, flag),
     })),
-    examples: t(`help.${entry.key}.examples`).split("\n"),
+    globalFlags: globalFlagsJson(),
+    environment: environmentJson(),
+    exitStatus: exitStatusJson(),
+    examples: hasKey(`help.${entry.key}.examples`)
+      ? t(`help.${entry.key}.examples`).split("\n")
+      : [],
+    seeAlso: TOPIC_SEE_ALSO[entry.name] ?? [],
   };
 }
 
@@ -378,6 +642,7 @@ function commandHelpEntry(entry) {
 function formatHelpJson(topic) {
   if (topic === undefined) {
     return {
+      schemaVersion: 1,
       synopsis: t("usage.synopsis"),
       groups: GROUP_ORDER.map((group) => ({
         name: group,
@@ -388,10 +653,14 @@ function formatHelpJson(topic) {
       })),
       commonFlags: t("usage.commonFlags"),
       modifyFlags: t("usage.modifyFlags"),
+      globalFlags: globalFlagsJson(),
+      environment: environmentJson(),
+      exitStatus: exitStatusJson(),
     };
   }
   if (COMMAND_GROUPS.has(topic)) {
     return {
+      schemaVersion: 1,
       name: topic,
       group: topic,
       usage: t(`help.${topic}.usage`),
@@ -400,6 +669,10 @@ function formatHelpJson(topic) {
       subcommands: TOPICS.filter((entry) => entry.group === topic).map(
         commandHelpEntry,
       ),
+      globalFlags: globalFlagsJson(),
+      environment: environmentJson(),
+      exitStatus: exitStatusJson(),
+      seeAlso: GROUP_SEE_ALSO[topic] ?? [],
     };
   }
   const entry = TOPICS.find((topicEntry) => topicEntry.name === topic);
@@ -419,7 +692,10 @@ function formatOverview() {
       lines.push(`      ${t(`help.${entry.key}.summary`)}`);
     }
   }
-  lines.push("", t("usage.modifyFlags"), "", t("usage.commonFlags"), "", t("usage.collab"));
+  lines.push("", t("usage.modifyFlags"), "", t("usage.commonFlags"));
+  pushEnvironmentSection(lines);
+  pushExitStatusSection(lines);
+  lines.push("", t("usage.collab"));
   return lines.join("\n");
 }
 

@@ -39,23 +39,22 @@ function parseBooleanFlagValue(value) {
  * @returns {{command: ?string, args: string[], flags: Object}} 解析结果
  *
  * @description
- * 首个非 `--` 前缀的 token 为命令，全部 token 均为标志时命令为空（如 daemon 进程入口）；
- * `--` 之后全部按位置参数处理；布尔标志不消费后续 token，`--key=true/false` 可显式开关；
+ * 首个位置参数 token 为命令，命令前后的标志都按标志解析，全部 token 均为标志时命令为空（如 daemon 进程入口）；
+ * `--` 之后全部按位置参数处理，若此时尚无命令则首个位置参数作为命令；
+ * 布尔标志不消费后续 token，`--key=true/false` 可显式开关；
  * 其余标志支持 `--key value` 与 `--key=value` 两种写法，无值标志解析为 true。
  */
 function parseArgv(argv) {
-  let [command, ...rest] = argv;
-  if (command !== undefined && command.startsWith("--")) {
-    // 首个 token 是标志：无命令形态（纯标志入口），全部按标志解析
-    rest = [command, ...rest];
-    command = undefined;
-  }
+  let command;
   const args = [];
   const flags = {};
-  for (let i = 0; i < rest.length; i++) {
-    const token = rest[i];
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
     if (token === "--") {
-      args.push(...rest.slice(i + 1));
+      for (const positional of argv.slice(i + 1)) {
+        if (command === undefined) command = positional;
+        else args.push(positional);
+      }
       break;
     }
     if (token === "-h") {
@@ -78,13 +77,15 @@ function parseArgv(argv) {
         flags[key] = true;
         continue;
       }
-      const next = rest[i + 1];
+      const next = argv[i + 1];
       if (next === undefined || next === "--" || next.startsWith("--")) {
         flags[key] = true;
       } else {
         flags[key] = next;
         i++;
       }
+    } else if (command === undefined) {
+      command = token;
     } else {
       args.push(token);
     }

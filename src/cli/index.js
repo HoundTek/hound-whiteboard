@@ -607,64 +607,50 @@ async function main() {
   const parsed = parseArgv(process.argv.slice(2));
   const { command, args, flags } = parsed;
   errorAsJson = flags["json-errors"] === true;
-  if (command === "--version" || flags.version === true) {
+  if (flags.version === true) {
     console.log(VERSION);
     process.exit(0);
   }
-  // help 路由：help <主题> / <命令> --help 打单命令帮助；无命令打总览
-  if (command === "help") {
-    const topic = args.length === 0 ? undefined : resolveTopicName(args);
+  // help 路由：--help/-h 与 help 命令统一入口；无主题打总览
+  if (command === "help" || flags.help === true) {
+    let topic;
+    let topicLabel;
+    if (command === undefined) {
+      topic = undefined;
+    } else if (command === "help" && args.length === 0) {
+      // hwb help --help / -h 展示 help 自身；裸 help 打总览
+      topic = flags.help === true ? "help" : undefined;
+      topicLabel = "help";
+    } else {
+      const topicArgs = command === "help" ? args : [command, ...args];
+      topicLabel = topicArgs.join(" ");
+      topic = resolveTopicName(topicArgs);
+      if (topic === null) {
+        reportError(
+          usageError(t("err.unknownHelpTopic", { topic: topicLabel })),
+        );
+      }
+    }
     if (flags.json === true) {
       const data = formatHelpJson(topic);
       if (data === null) {
         reportError(
-          usageError(t("err.unknownHelpTopic", { topic: args.join(" ") })),
+          usageError(t("err.unknownHelpTopic", { topic: topicLabel })),
         );
       }
       console.log(JSON.stringify(data, null, 2));
-      process.exit(0);
+      return;
     }
     if (topic === undefined) {
       console.log(formatOverview());
-      process.exit(0);
+      return;
     }
     const text = formatCommandHelp(topic);
     if (text === null) {
-      reportError(
-        usageError(t("err.unknownHelpTopic", { topic: args.join(" ") })),
-      );
+      reportError(usageError(t("err.unknownHelpTopic", { topic: topicLabel })));
     }
     console.log(text);
-    process.exit(0);
-  }
-  if (command === "-h" || command === "--help" || (flags.help === true && !command)) {
-    if (flags.json === true) {
-      console.log(JSON.stringify(formatHelpJson(), null, 2));
-      process.exit(0);
-    }
-    console.log(formatOverview());
-    process.exit(0);
-  }
-  if (flags.help === true) {
-    const topic = resolveTopicName([command, ...args]);
-    if (flags.json === true) {
-      const data = formatHelpJson(topic);
-      if (data === null) {
-        reportError(
-          usageError(t("err.unknownHelpTopic", { topic: command })),
-        );
-      }
-      console.log(JSON.stringify(data, null, 2));
-      process.exit(0);
-    }
-    const text = formatCommandHelp(topic);
-    if (text === null) {
-      reportError(
-        usageError(t("err.unknownHelpTopic", { topic: command })),
-      );
-    }
-    console.log(text);
-    process.exit(0);
+    return;
   }
   if (command === "completion") {
     const shell = args[0];

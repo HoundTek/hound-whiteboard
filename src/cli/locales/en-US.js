@@ -14,7 +14,15 @@ export default {
     name: "<name>",
     boardDir: "<board-dir>",
     objectId: "<object-id>",
+    objectIds: "<object-id...>",
     opId: "<op-id>",
+    versionId: "<version-id>",
+    versionIds: "<version-id...>",
+    targetVersionId: "<target-version-id>",
+    groupId: "<group-id>",
+    choiceName: "<name>",
+    shell: "<bash|zsh|fish>",
+    topic: "[<topic>]",
     type: "<type>",
     json: "'<json>'",
     xy: "x,y",
@@ -62,7 +70,8 @@ export default {
   --json              Output pure JSON (default is human-readable text)
   --json-errors       Output errors as JSON ({ok:false,error:{code,message}})
   -h, --help          Print help (use "hwb help <command>" for per-command details)
-  --version           Print version`,
+  --version           Print version (takes precedence over --help)
+  --                  Stop parsing flags; every following token is positional`,
     collab: `Collaboration:
   When the daemon is connected to a relay (--relay), CLI operations and the GUI see each other in real time.`,
   },
@@ -71,9 +80,49 @@ export default {
   help: {
     label: {
       usage: "Usage: ",
+      positionals: "Positionals:",
       flags: "Flags:",
+      noFlags: "This command has no dedicated flags.",
+      globalFlags: "Global flags:",
+      environment: "Environment:",
+      exitStatus: "Exit status:",
       examples: "Examples:",
+      seeAlso: "See also:",
       subcommands: "Subcommands:",
+    },
+    globalFlag: {
+      help: "Print help; use \"hwb help <topic>\" for per-command details",
+      version: "Print version (takes precedence over --help)",
+      jsonErrors: "Output errors as JSON ({ok:false,error:{code,message}}) and enable layered exit codes",
+      terminator: "Stop parsing flags; every following token is positional",
+    },
+    positional: {
+      objectId: "Object id (<source>/<n>)",
+      objectIds: "One or more object ids (<source>/<n>)",
+      opId: "Operation id (see chain in info output); omit to target this side's latest operation",
+      versionId: "Version id (see tree or tree --json)",
+      versionIds: "One or more version ids",
+      targetVersionId: "Target version id; omit to use the current write frontier",
+      groupId: "Follow group id (see history groups)",
+      choiceName: "Choice name",
+      file: "Input file path; - means stdin",
+      shell: "Target shell",
+      topic: "Help topic: a command name, or a daemon/history subcommand",
+    },
+    environment: {
+      lang: "UI language (zh / en; takes precedence over LC_ALL/LANG)",
+      daemonDir: "Daemon registry directory (default ~/.hound-whiteboard/daemons)",
+      daemonLogDir: "Daemon log directory (default ~/.hound-whiteboard/logs)",
+      cliIdentityFile: "Persisted CLI collaboration identity file",
+      locale: "System locale; used to pick Chinese/English when HWB_LANG is unset",
+    },
+    exitStatus: {
+      success: "Success",
+      general: "Unclassified error",
+      usage: "Usage error (unknown command, argument, or help topic)",
+      notFound: "Target not found (object, daemon, version, etc.)",
+      conflict: "State conflict (concurrent write, write during preview, etc.)",
+      rpc: "Daemon RPC, connection, or timeout error",
     },
     commonFlag: {
       daemon: "Target daemon name; write commands prefer the daemon, read commands choose either this or --path",
@@ -373,6 +422,16 @@ hwb history current --daemon board1`,
       description:
         "Generates a completion script from the command spec, covering top-level commands, daemon/history subcommands, and common flags.",
       examples: "hwb completion bash > ~/.hwb-completion.bash\nhwb completion fish > ~/.config/fish/completions/hwb.fish",
+    },
+    help: {
+      summary: "Print the overview or detailed help for a topic",
+      usage: "help [<topic>] [--json]",
+      description:
+        "Without a topic, prints the command overview. With a topic, prints that command's usage, positionals, flags, global flags, environment variables, exit status, examples, and related commands. Equivalent forms: hwb help <topic>, hwb <command> --help, and hwb --help <command>; --json prints structured help.",
+      examples: `hwb help
+hwb help add
+hwb --help history merge
+hwb help --json daemon start`,
     },
     historyRestore: {
       summary: "Append a restore baseline at the current write position (original operations are kept)",

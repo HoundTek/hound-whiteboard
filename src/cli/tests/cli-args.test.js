@@ -13,6 +13,7 @@ import {
   STROKE_DATA,
   tempBoardDir,
 } from "./cli-test-helper.js";
+import { parseArgv } from "../args.js";
 
 setupCliTestEnv();
 
@@ -94,5 +95,62 @@ describe("CLI 通用标志", () => {
       if (daemon) await daemon.close();
       cleanup();
     }
+  });
+
+  test("前置全局标志不吞命令", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    try {
+      await runCli(["create", "--path", dir]);
+      const { stdout } = await runCli(["--json", "info", "--path", dir]);
+      expect(JSON.parse(stdout).objects).toBe(0);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("parseArgv", () => {
+  test("首个位置参数为命令，标志可出现在命令前后", () => {
+    expect(parseArgv(["--help", "add"])).toEqual({
+      command: "add",
+      args: [],
+      flags: { help: true },
+    });
+    expect(parseArgv(["-h", "add"])).toEqual({
+      command: "add",
+      args: [],
+      flags: { help: true },
+    });
+    expect(parseArgv(["--json", "list", "--path", "/tmp/x"])).toEqual({
+      command: "list",
+      args: [],
+      flags: { json: true, path: "/tmp/x" },
+    });
+    expect(parseArgv(["daemon", "start", "-h"])).toEqual({
+      command: "daemon",
+      args: ["start"],
+      flags: { help: true },
+    });
+  });
+
+  test("纯标志入口命令为空", () => {
+    expect(parseArgv(["--name", "board1", "--path", "/tmp/x"])).toEqual({
+      command: undefined,
+      args: [],
+      flags: { name: "board1", path: "/tmp/x" },
+    });
+  });
+
+  test("-- 之后全部按位置参数处理，首个位置参数作为命令", () => {
+    expect(parseArgv(["--help", "--", "add"])).toEqual({
+      command: "add",
+      args: [],
+      flags: { help: true },
+    });
+    expect(parseArgv(["--", "add", "cli/1"])).toEqual({
+      command: "add",
+      args: ["cli/1"],
+      flags: {},
+    });
   });
 });

@@ -67,6 +67,74 @@ describe("CLI 帮助", () => {
     expect(branchHelp).toContain("--source");
   });
 
+  test("前置 --help / -h 与 help <命令> 输出一致", async () => {
+    const { stdout: viaHelp } = await runCli(["help", "add"]);
+    const { stdout: viaPrefix } = await runCli(["--help", "add"]);
+    expect(viaPrefix).toBe(viaHelp);
+    const { stdout: viaShortPrefix } = await runCli(["-h", "add"]);
+    expect(viaShortPrefix).toBe(viaHelp);
+    const { stdout: group } = await runCli(["--help", "daemon", "start"]);
+    expect(group).toContain("用法：hwb daemon start");
+  });
+
+  test("help 自身也是帮助主题", async () => {
+    const { stdout: viaTopic } = await runCli(["help", "help"]);
+    expect(viaTopic).toContain("用法：hwb help");
+    expect(viaTopic).toContain("帮助主题");
+    const { stdout: viaFlag } = await runCli(["help", "--help"]);
+    expect(viaFlag).toBe(viaTopic);
+    const { stdout: viaShort } = await runCli(["help", "-h"]);
+    expect(viaShort).toBe(viaTopic);
+  });
+
+  test("单命令帮助含参数、全局标志、环境变量、退出状态与相关命令", async () => {
+    const { stdout } = await runCli(["help", "show"]);
+    expect(stdout).toContain("参数：");
+    expect(stdout).toContain("<对象id...>");
+    expect(stdout).toContain("全局标志：");
+    expect(stdout).toContain("--json-errors");
+    expect(stdout).toContain("环境变量：");
+    expect(stdout).toContain("HWB_LANG");
+    expect(stdout).toContain("退出状态：");
+    expect(stdout).toContain("2  用法错误");
+    expect(stdout).toContain("相关命令：");
+    expect(stdout).toContain("hwb list");
+    const { stdout: group } = await runCli(["help", "history"]);
+    expect(group).toContain("全局标志：");
+    expect(group).toContain("环境变量：");
+    expect(group).toContain("退出状态：");
+    expect(group).toContain("相关命令：");
+  });
+
+  test("help --json 输出结构化段落且保留旧字段", async () => {
+    const { stdout: commandOut } = await runCli(["--json", "help", "show"]);
+    const commandHelp = JSON.parse(commandOut);
+    expect(commandHelp.name).toBe("show");
+    expect(commandHelp.usage).toContain("show <对象id...>");
+    expect(commandHelp.flags.length).toBeGreaterThan(0);
+    expect(commandHelp.examples.length).toBeGreaterThan(0);
+    expect(commandHelp.positionals[0].name).toContain("对象id");
+    expect(commandHelp.globalFlags.some((entry) => entry.flag === "--version")).toBe(true);
+    expect(commandHelp.environment.some((entry) => entry.name === "HWB_LANG")).toBe(true);
+    expect(commandHelp.exitStatus.some((entry) => entry.code === 2)).toBe(true);
+    expect(commandHelp.seeAlso).toContain("list");
+
+    const { stdout: treeOut } = await runCli(["--json", "help"]);
+    const tree = JSON.parse(treeOut);
+    expect(tree.schemaVersion).toBe(1);
+    expect(tree.globalFlags.length).toBeGreaterThan(0);
+    expect(tree.environment.length).toBeGreaterThan(0);
+    expect(tree.exitStatus.length).toBeGreaterThan(0);
+    const misc = tree.groups.find((group) => group.name === "misc");
+    expect(misc.commands.some((entry) => entry.name === "help")).toBe(true);
+
+    const { stdout: groupOut } = await runCli(["help", "--json", "history"]);
+    const groupHelp = JSON.parse(groupOut);
+    expect(groupHelp.schemaVersion).toBe(1);
+    expect(groupHelp.subcommands.length).toBeGreaterThan(0);
+    expect(groupHelp.seeAlso).toContain("tree");
+  });
+
   test("未知帮助主题报错退出码 1", async () => {
     await expect(runCli(["help", "nope"])).rejects.toMatchObject({
       code: 2,
@@ -75,6 +143,18 @@ describe("CLI 帮助", () => {
     await expect(runCli(["nope", "--help"])).rejects.toMatchObject({
       code: 2,
       stderr: expect.stringContaining("未知帮助主题：nope"),
+    });
+    await expect(runCli(["help", "daemon", "nope"])).rejects.toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining("未知帮助主题：daemon nope"),
+    });
+    await expect(runCli(["daemon", "nope", "--help"])).rejects.toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining("未知帮助主题：daemon nope"),
+    });
+    await expect(runCli(["help", "add", "extra"])).rejects.toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining("未知帮助主题：add extra"),
     });
   });
 
@@ -105,6 +185,14 @@ describe("CLI 国际化", () => {
     expect(stdout).toContain("Usage: hwb add");
     expect(stdout).toContain("Flags:");
     expect(stdout).toContain("Examples:");
+    const { stdout: showEn } = await runCli(["help", "show"], {
+      HWB_LANG: "en_US",
+    });
+    expect(showEn).toContain("Positionals:");
+    expect(showEn).toContain("Global flags:");
+    expect(showEn).toContain("Environment:");
+    expect(showEn).toContain("Exit status:");
+    expect(showEn).toContain("See also:");
     const { stdout: historyEn } = await runCli(["help", "history"], {
       HWB_LANG: "en_US",
     });

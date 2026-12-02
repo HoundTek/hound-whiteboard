@@ -133,6 +133,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `modify <对象id> <修改标志>`                                                                          | 修改单对象；未选中时自动 choose→modify→commit 超分子会话，闭合折叠为一个聚合节点（写命令）                                                                               |
 | `modify --choice <名> <修改标志>`                                                                     | 修改 choice 成员；增量逐对象换算，全量仅单成员 choice 允许（写命令）                                                                                                     |
 | `completion <bash\|zsh\|fish>`                                                                        | 输出 shell 补全脚本                                                                                                                                                       |
+| `help [<主题>]`                                                                                       | 打印总览或指定主题的详细帮助（用法、参数、标志、环境变量、退出状态与相关命令）                                                                                            |
 | `help --json [<主题>]`                                                                                | 输出结构化命令树或单命令帮助（供脚本/agent 读取）                                                                                                                         |
 
 修改标志：
@@ -149,7 +150,8 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 - `--json`：输出为纯 JSON（见下文输出契约）
 - `--json-errors`：错误也输出为 JSON（`{ok:false,error:{code,message}}`），并启用分层退出码
 - `--dry-run`：`add`/`batch`/`delete`/`modify` 只校验并打印计划，不写入
-- `-h` / `--help`：打印帮助（`hwb help <命令>` 查看单命令详情，见下文"帮助与国际化"）；`--version`：打印版本号
+- `-h` / `--help`：打印帮助（`hwb help <命令>` 查看单命令详情，见下文"帮助与国际化"）；`--version`：打印版本号（优先于 `--help`）
+- `--`：终止标志解析，之后全部 token 按位置参数处理
 - `--chunk-width` / `--chunk-height`：仅 `create` 建板时生效
 
 `--type` 取对象注册表中的类型名：`StrokeObject`、`CircleObject`、`EllipseObject`、`PolygonObject`。
@@ -256,9 +258,11 @@ modify 的目标若属于某个 choice，batch 会拒绝并提示先 `unchoose`�
 
 ## 帮助与国际化
 
-帮助分两层：**总览**（`hwb help` / `hwb --help` / `hwb -h`）按分组列出全部命令；**单命令帮助**（`hwb help <命令>` / `hwb <命令> --help` / `hwb <命令> -h`）给出该命令的用法行、说明、标志表与示例。daemon 与 history 子命令视为帮助主题：`hwb help daemon` / `hwb help history` 列出子命令，`hwb help daemon start`、`hwb help history preview` 或 `hwb history preview --help` 展示子命令细节。
+帮助分两层：**总览**（`hwb help` / `hwb --help` / `hwb -h`）按分组列出全部命令；**单命令帮助**（`hwb help <主题>` / `hwb <命令> --help` / `hwb <命令> -h` / `hwb --help <命令>`）给出该主题的用法行、说明、位置参数、命令标志、全局标志、环境变量、退出状态、示例与相关命令。daemon 与 history 子命令视为帮助主题：`hwb help daemon` / `hwb help history` 列出子命令，`hwb help daemon start`、`hwb help history preview` 或 `hwb history preview --help` 展示子命令细节；`hwb help help` / `hwb help --help` 展示 help 自身。
 
-`hwb help --json [<主题>]` 输出同一份命令树的结构化 JSON（摘要、用法、说明、标志与示例），供脚本与 agent 读取。`hwb completion <bash|zsh|fish>` 从 spec 生成 shell 补全脚本，覆盖顶层命令、daemon/history 子命令与常用标志。
+全局标志（`-h` / `--help`、`--version`、`--json-errors`、`--`）可出现在命令之前或之后：`hwb --help add` 与 `hwb help add` 等价，`hwb --json list --path ...` 会正常执行 `list`。`--version` 优先于 `--help`。帮助主题形状不合法（如 `hwb help add extra`、`hwb help daemon nope`）按用法错误退出 2，错误消息回显完整主题。
+
+`hwb help --json [<主题>]` 输出同一份命令树的结构化 JSON。顶层含 `schemaVersion`、`synopsis`、`groups`、`commonFlags`、`modifyFlags`、`globalFlags`、`environment`、`exitStatus`；单命令条目含 `name` / `group` / `summary` / `usage` / `description` / `positionals` / `flags` / `globalFlags` / `environment` / `exitStatus` / `examples` / `seeAlso`；命令组条目另含 `subcommands`。`hwb completion <bash|zsh|fish>` 从 spec 生成 shell 补全脚本，覆盖顶层命令、daemon/history 子命令与常用标志。
 
 CLI 全部用户可见文本（帮助、错误消息、状态输出）走消息字典，语言跟随系统环境：`HWB_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG`，`zh` 前缀用中文，其余（含未设置）用英文；`HWB_LANG=zh_CN` / `HWB_LANG=en_US` 可显式覆盖。字典在 `src/cli/locales/`（`zh-CN.js` 为权威 key 集，缺 key 回退中文）；命令帮助的结构化 spec 在 `src/cli/help.js`（总览与单命令帮助均由其生成，单一事实来源）。
 

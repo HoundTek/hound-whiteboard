@@ -14,7 +14,15 @@ export default {
     name: "<名>",
     boardDir: "<板目录>",
     objectId: "<对象id>",
+    objectIds: "<对象id...>",
     opId: "<操作id>",
+    versionId: "<版本id>",
+    versionIds: "<版本id...>",
+    targetVersionId: "<目标版本id>",
+    groupId: "<组id>",
+    choiceName: "<名>",
+    shell: "<bash|zsh|fish>",
+    topic: "[<主题>]",
     type: "<类型>",
     json: "'<json>'",
     xy: "x,y",
@@ -62,7 +70,8 @@ export default {
   --json           输出为纯 JSON（默认输出为人类可读文本）
   --json-errors    错误也输出为 JSON（{ok:false,error:{code,message}}）
   -h, --help       打印帮助（hwb help <命令> 查看单命令详情）
-  --version        打印版本号`,
+  --version        打印版本号（优先于 --help）
+  --               终止标志解析，之后全部按位置参数处理`,
     collab: `协作模式：
   daemon 若连了中继（--relay），CLI 操作与 GUI 实时互见。`,
   },
@@ -71,9 +80,49 @@ export default {
   help: {
     label: {
       usage: "用法：",
+      positionals: "参数：",
       flags: "标志：",
+      noFlags: "该命令没有专属标志。",
+      globalFlags: "全局标志：",
+      environment: "环境变量：",
+      exitStatus: "退出状态：",
       examples: "示例：",
+      seeAlso: "相关命令：",
       subcommands: "子命令：",
+    },
+    globalFlag: {
+      help: "打印帮助；hwb help <主题> 查看单命令详情",
+      version: "打印版本号（优先于 --help）",
+      jsonErrors: "错误也输出为 JSON（{ok:false,error:{code,message}}），并启用分层退出码",
+      terminator: "终止标志解析，之后全部按位置参数处理",
+    },
+    positional: {
+      objectId: "对象 id（<来源>/<序号>）",
+      objectIds: "一个或多个对象 id（<来源>/<序号>）",
+      opId: "操作 id（见 info 的 chain）；省略时作用于本端最近操作",
+      versionId: "版本 id（见 tree 或 tree --json）",
+      versionIds: "一个或多个版本 id",
+      targetVersionId: "目标版本 id；省略时使用当前写入 frontier",
+      groupId: "协作组 id（见 history groups）",
+      choiceName: "choice 名",
+      file: "输入文件路径；- 表示 stdin",
+      shell: "目标 shell",
+      topic: "帮助主题：命令名，或 daemon/history 的子命令",
+    },
+    environment: {
+      lang: "界面语言（zh / en；优先于 LC_ALL/LANG）",
+      daemonDir: "daemon 注册表目录（默认 ~/.hound-whiteboard/daemons）",
+      daemonLogDir: "daemon 日志目录（默认 ~/.hound-whiteboard/logs）",
+      cliIdentityFile: "CLI 协作身份持久化文件",
+      locale: "系统语言环境；HWB_LANG 未设置时据此判断中英文",
+    },
+    exitStatus: {
+      success: "成功",
+      general: "未分类错误",
+      usage: "用法错误（未知命令、参数或帮助主题）",
+      notFound: "目标未找到（对象、daemon、版本等）",
+      conflict: "状态冲突（并发写入、预览中写等）",
+      rpc: "daemon RPC、连接或超时错误",
     },
     commonFlag: {
       daemon: "目标 daemon 名；写命令优先经 daemon 执行，读命令与 --path 二选一",
@@ -373,6 +422,16 @@ hwb history current --daemon board1`,
       description:
         "从命令 spec 生成补全脚本，覆盖顶层命令、daemon/history 子命令与常用标志。",
       examples: "hwb completion bash > ~/.hwb-completion.bash\nhwb completion fish > ~/.config/fish/completions/hwb.fish",
+    },
+    help: {
+      summary: "打印总览或指定主题的详细帮助",
+      usage: "help [<主题>] [--json]",
+      description:
+        "不带主题时打印命令总览；带主题时打印该命令的用法、参数、标志、全局标志、环境变量、退出状态、示例与相关命令。等价写法有 hwb help <主题>、hwb <命令> --help 与 hwb --help <命令>；带 --json 输出结构化帮助。",
+      examples: `hwb help
+hwb help add
+hwb --help history merge
+hwb help --json daemon start`,
     },
     historyRestore: {
       summary: "在当前写入位置追加恢复基线（保留原始操作）",
