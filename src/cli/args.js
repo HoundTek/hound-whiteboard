@@ -6,13 +6,30 @@
  */
 
 /**
+ * 已知布尔标志（不带值；`--flag=false` 可显式关闭）
+ * @description 布尔标志不消费后续位置参数；未列出的标志仍按 `--key value` 解析。
+ * @type {Set<string>}
+ */
+const BOOLEAN_FLAGS = new Set(["help", "json", "apply", "discard", "version"]);
+
+/**
+ * 解析布尔标志的显式值
+ * @param {string} value - `--flag=value` 的值部分
+ * @returns {boolean} 布尔值
+ */
+function parseBooleanFlagValue(value) {
+  return String(value).toLowerCase() !== "false";
+}
+
+/**
  * 解析命令行参数
  * @param {string[]} argv - 参数列表（process.argv.slice(2)）
  * @returns {{command: ?string, args: string[], flags: Object}} 解析结果
  *
  * @description
  * 首个非 `--` 前缀的 token 为命令，全部 token 均为标志时命令为空（如 daemon 进程入口）；
- * `--key value` 与 `--key=value` 等价，无值标志解析为 true。
+ * `--` 之后全部按位置参数处理；布尔标志不消费后续 token，`--key=true/false` 可显式开关；
+ * 其余标志支持 `--key value` 与 `--key=value` 两种写法，无值标志解析为 true。
  */
 function parseArgv(argv) {
   let [command, ...rest] = argv;
@@ -25,6 +42,10 @@ function parseArgv(argv) {
   const flags = {};
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
+    if (token === "--") {
+      args.push(...rest.slice(i + 1));
+      break;
+    }
     if (token === "-h") {
       // -h 是 --help 的短形态，任何位置都按 help 标志解析
       flags.help = true;
@@ -33,12 +54,20 @@ function parseArgv(argv) {
     if (token.startsWith("--")) {
       const eq = token.indexOf("=");
       if (eq !== -1) {
-        flags[token.slice(2, eq)] = token.slice(eq + 1);
+        const key = token.slice(2, eq);
+        const value = token.slice(eq + 1);
+        flags[key] = BOOLEAN_FLAGS.has(key)
+          ? parseBooleanFlagValue(value)
+          : value;
         continue;
       }
       const key = token.slice(2);
+      if (BOOLEAN_FLAGS.has(key)) {
+        flags[key] = true;
+        continue;
+      }
       const next = rest[i + 1];
-      if (next === undefined || next.startsWith("--")) {
+      if (next === undefined || next === "--" || next.startsWith("--")) {
         flags[key] = true;
       } else {
         flags[key] = next;

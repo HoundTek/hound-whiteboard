@@ -42,6 +42,38 @@ describe("CLI 通用标志", () => {
     }
   });
 
+  test("布尔标志不吞位置参数，-- 之后全部按位置参数处理", async () => {
+    const { stdout: withJson } = await runCli(["help", "--json", "add"]);
+    expect(withJson).toContain("用法：hwb add");
+    const { stdout: withTerminator } = await runCli(["help", "--", "add"]);
+    expect(withTerminator).toContain("用法：hwb add");
+    const { stdout: version } = await runCli(["--version=true"]);
+    expect(version.trim()).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+
+  test("--json=true 输出 JSON，--json=false 输出人类文本", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    try {
+      await runCli(["create", "--path", dir]);
+      const { stdout: jsonOut } = await runCli([
+        "info",
+        "--path",
+        dir,
+        "--json=true",
+      ]);
+      expect(() => JSON.parse(jsonOut)).not.toThrow();
+      const { stdout: textOut } = await runCli([
+        "info",
+        "--path",
+        dir,
+        "--json=false",
+      ]);
+      expect(textOut).toContain("板配置");
+    } finally {
+      cleanup();
+    }
+  });
+
   test("--key=value 形式与 --key value 等价", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;
