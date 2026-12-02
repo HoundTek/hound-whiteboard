@@ -102,7 +102,7 @@ class CoreWorkerRuntime {
   #boardCore;
 
   /**
-   * Engine 侧 BoardApi 分发器
+   * kernel 侧 BoardApi 分发器
    * @type {BoardApi | null}
    */
   #boardApi;
@@ -1516,7 +1516,7 @@ class CoreWorkerRuntime {
   }
 
   /**
-   * 将 RPC 方法转发到 Engine 侧 BoardApi
+   * 将 RPC 方法转发到 kernel 侧 BoardApi
    * @description
    * 通过 {@link ./api/board-api-routes.js} 的路由表分发，
    * 并按路由条目声明的 flush 时机在调用完成后调度渲染帧 flush。

@@ -109,7 +109,7 @@ describe("DataObjectEraserTool", () => {
     }, { supraKey: expect.any(String) });
   });
 
-  test("端到端：手势轨迹经 Engine BoardApi 真实切割 Core 中的笔画", async () => {
+  test("端到端：手势轨迹经 kernel BoardApi 真实切割 Core 中的笔画", async () => {
     const boardCore = new BoardCore({
       width: 800,
       height: 600,

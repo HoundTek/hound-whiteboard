@@ -1,7 +1,7 @@
 /**
- * @file Engine Board API
+ * @file kernel Board API
  * @description
- * BoardApi 是 Engine 侧的统一领域分发层。
+ * BoardApi 是 kernel 侧的统一领域分发层。
  * 接收 BoardCore 实例，提供对象 CRUD、AOM 操作、查询和命中检测等方法的直接实现。
  * 与 RPC 客户端（bridges/board-api-rpc.js）共享同一契约签名。
  * @module kernel/api/board-api
@@ -140,7 +140,7 @@ function getObjectWorldRect(obj) {
 }
 
 /**
- * Engine 侧 BoardApi
+ * kernel 侧 BoardApi
  * @class
  * @description
  * 直连 BoardCore 的领域 API 实现。所有方法同步执行（除 hitTest 因区块加载需要异步），
@@ -600,7 +600,7 @@ class BoardApi {
   }
 
   /**
-   * 在 Engine 侧创建对象实例，注册到 AOM 动态图
+   * 在 kernel 侧创建对象实例，注册到 AOM 动态图
    * @param {string} type - 对象类型名
    * @param {import("../types/board-api-types.js").CreateObjectProps} props - 创建属性
    * @returns {string} 新对象的 objectId

@@ -89,7 +89,11 @@ function restoreHistoryGraph(operationLog, historyGraph) {
   const indegrees = new Map();
   const ready = [];
   for (const record of records) {
-    const parentIds = [...new Set(record.parentIds ?? (record.parentId ? [record.parentId] : []))];
+    const parentIds = [
+      ...new Set(
+        record.parentIds ?? (record.parentId ? [record.parentId] : []),
+      ),
+    ];
     indegrees.set(record.id, parentIds.length);
     if (parentIds.length === 0) ready.push(record.id);
     for (const parentId of parentIds) {
@@ -107,12 +111,16 @@ function restoreHistoryGraph(operationLog, historyGraph) {
   for (let index = 0; index < ready.length; index += 1) {
     const id = ready[index];
     const record = recordById.get(id);
-    const declaredParents = record.parentIds ?? (record.parentId ? [record.parentId] : []);
-    const parentIds = declaredParents.length > 0
-      ? declaredParents
-      : record.parentId && historyGraph.getVersion(record.parentId)
-        ? [record.parentId]
-        : previousVersionId === null ? [] : [previousVersionId];
+    const declaredParents =
+      record.parentIds ?? (record.parentId ? [record.parentId] : []);
+    const parentIds =
+      declaredParents.length > 0
+        ? declaredParents
+        : record.parentId && historyGraph.getVersion(record.parentId)
+          ? [record.parentId]
+          : previousVersionId === null
+            ? []
+            : [previousVersionId];
     historyGraph.addVersion({
       id,
       parentIds,
@@ -344,10 +352,10 @@ class BoardCore {
    *   now?: () => number,
    *   coreIdCounters?: Object<string, number>,
    *   objectIdCounters?: Object<string, number>,
+   * }} [options={}] - 白板核心初始化选项
    *
    * @description
    * `width` / `height` 是区块边长（决定盘上区块划分），不是板尺寸。
-   * }} [options={}] - 白板核心初始化选项
    */
   constructor(options = {}) {
     this.#log = new Logger("BoardCore", "INFO", logBus);
@@ -630,10 +638,7 @@ class BoardCore {
       const [objectId, type] = entry;
       if (typeof objectId !== "string" || objectId === "") continue;
       if (this.#objectTypes.has(objectId)) continue;
-      this.#objectTypes.set(
-        objectId,
-        typeof type === "string" ? type : null,
-      );
+      this.#objectTypes.set(objectId, typeof type === "string" ? type : null);
     }
   }
 
@@ -689,9 +694,7 @@ class BoardCore {
         }
         this.#objectIndexLoaded = true;
       } catch (error) {
-        this.#log.warn(
-          `对象类型索引加载失败：${error?.message ?? error}`,
-        );
+        this.#log.warn(`对象类型索引加载失败：${error?.message ?? error}`);
       } finally {
         this.#objectIndexPromise = null;
       }
@@ -1160,10 +1163,7 @@ class BoardCore {
       obj,
       loadedCount,
     });
-    this.#objectTypes.set(
-      obj.id,
-      obj.type ?? obj.constructor?.name ?? null,
-    );
+    this.#objectTypes.set(obj.id, obj.type ?? obj.constructor?.name ?? null);
     // 实例回到内存：解除驻留驱逐标记
     this.#evictedObjectIds.delete(obj.id);
 
@@ -1281,9 +1281,7 @@ class BoardCore {
       this.resolvePersistenceRootPath(boardRootPath);
     if (!chunk || !effectiveBoardRootPath) return;
 
-    const objectIds = [
-      ...(chunk.objectManager?.staticGraph.getNodes() ?? []),
-    ];
+    const objectIds = [...(chunk.objectManager?.staticGraph.getNodes() ?? [])];
     const serializedObjects = objectIds
       .map((id) => this.getObjectById(id))
       .filter(Boolean)
@@ -1666,7 +1664,8 @@ class BoardCore {
   #getOrCreateChunkLoadedState(chunkId) {
     if (!this.chunkLoaded.has(chunkId)) {
       const chunk =
-        this.rootChunkLoader?.chunksLoaded.get(chunkId) ?? Chunk.fromId(chunkId);
+        this.rootChunkLoader?.chunksLoaded.get(chunkId) ??
+        Chunk.fromId(chunkId);
       chunk.board = this;
       this.chunkLoaded.set(chunkId, {
         chunk,
