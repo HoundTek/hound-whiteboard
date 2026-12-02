@@ -116,6 +116,13 @@ describe("CLI 帮助", () => {
     });
   });
 
+  test("--source 说明按运行模式描述", async () => {
+    const { stdout } = await runCli(["help", "add"]);
+    expect(stdout).toContain("经 daemon 用 daemon 身份");
+    expect(stdout).toContain("自治写用 CLI 身份");
+    expect(stdout).not.toContain("默认 cli");
+  });
+
   test("单命令帮助含参数、全局标志、环境变量、退出状态与相关命令", async () => {
     const { stdout } = await runCli(["help", "show"]);
     expect(stdout).toContain("参数：");

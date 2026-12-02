@@ -10,6 +10,7 @@ import { jest } from "@jest/globals";
 
 import {
   runCli,
+  runCliInput,
   runCliJson,
   setupCliTestEnv,
   startTestDaemon,
@@ -79,6 +80,32 @@ describe("CLI add 命令", () => {
       expect(id).toBe("cli/1");
       const listed = await runCliJson(["list", "--path", dir]);
       expect(listed.objects).toEqual([{ id: "cli/1", type: "StrokeObject" }]);
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+
+  test("add --file - 从 stdin 读取批量对象", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon(DAEMON, dir, { source: "cli" });
+      const input = JSON.stringify([
+        { type: "CircleObject", data: { radius: 10 } },
+        { type: "CircleObject", data: { radius: 20 } },
+      ]);
+      const { stdout } = await runCliInput(
+        ["add", "--file", "-", "--daemon", DAEMON],
+        input,
+      );
+      expect(stdout.trim().split("\n")).toEqual(["cli/1", "cli/2"]);
+      const listed = await runCliJson(["list", "--path", dir]);
+      expect(listed.objects).toEqual([
+        { id: "cli/1", type: "CircleObject" },
+        { id: "cli/2", type: "CircleObject" },
+      ]);
     } finally {
       if (daemon) await daemon.close();
       cleanup();

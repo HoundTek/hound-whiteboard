@@ -127,6 +127,18 @@ async function readJsonFile(filePath, flagName) {
 }
 
 /**
+ * 读取 JSON 输入：`-` 读 stdin，其余读文件
+ * @param {string} filePath - 文件路径或 `-`（stdin）
+ * @param {string} flagName - 错误提示用的标志名
+ * @returns {Promise<*>} 解析结果
+ */
+async function readJsonInput(filePath, flagName) {
+  return filePath === "-"
+    ? parseLenientJson(await readStdinText(), flagName)
+    : readJsonFile(filePath, flagName);
+}
+
+/**
  * 归一化位置值（对象 / 数组 / "x,y" 文本）
  * @param {*} value - 原始值
  * @param {string} name - 错误提示用名称
@@ -790,7 +802,7 @@ async function cmdAddFile(session, flags) {
   ) {
     throw usageError(t("err.addFileConflict"));
   }
-  const parsed = await readJsonFile(flags.file, "--file");
+  const parsed = await readJsonInput(flags.file, "--file");
   const specs = Array.isArray(parsed)
     ? parsed
     : Array.isArray(parsed?.objects)
@@ -2035,10 +2047,7 @@ async function cmdBatch(session, _args, flags) {
   if (typeof flags.file !== "string" || flags.file === "") {
     throw usageError(t("err.batchNeedFile"));
   }
-  const parsed =
-    flags.file === "-"
-      ? parseLenientJson(await readStdinText(), "--file")
-      : await readJsonFile(flags.file, "--file");
+  const parsed = await readJsonInput(flags.file, "--file");
   const operations = readOperationList(parsed).map((op, index) =>
     normalizeBatchOperation(op, index),
   );

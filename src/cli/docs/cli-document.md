@@ -112,8 +112,8 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `find (--point x,y \| --rect x,y,w,h)`                                                                | 按点或矩形范围查询命中对象（id 与类型）                                                                                                                                  |
 | `stats`                                                                                               | 打印对象类型分布、trash、操作来源/类型与历史统计                                                                                                                         |
 | `status (--daemon <名> \| --path <板目录>)`                                                           | 汇总 board.json、owner claim 与 daemon 注册表状态，不打开板会话                                                                                                          |
-| `add (--type <类型> [--data '<json>' \| "@文件" \| "-"] \| --file <json文件>) [--property '<json>'] [--position x,y] [--dry-run]` | 创建并提交对象；`--file` 批量、`--data -` 读 stdin、`--dry-run` 只打印计划（写命令）                                                                                     |
-| `batch --file <json文件> [--dry-run]`                                                                 | 在同一会话内顺序执行 add/delete/undo/redo/modify 操作列表（写命令）                                                                                                      |
+| `add (--type <类型> [--data '<json>' \| "@文件" \| "-"] \| --file <json文件\|->) [--property '<json>'] [--position x,y] [--dry-run]` | 创建并提交对象；`--file` 批量、`--data -` / `--file -` 读 stdin、`--dry-run` 只打印计划（写命令）                                                                                     |
+| `batch --file <json文件\|-> [--dry-run]`                                                              | 在同一会话内顺序执行 add/delete/undo/redo/modify 操作列表（写命令）                                                                                                      |
 | `delete <对象id...> [--dry-run]`                                                                      | 删除对象（移入 trash，可撤销；写命令）                                                                                                                                   |
 | `undo [<操作id>]` / `redo`                                                                            | 撤销 / 重做一步（写命令）                                                                                                                                                |
 | `ops [--source 来源] [--type 类型] [--limit N]`                                                       | 打印操作记录明细；人类可读输出为 id/type/source/time/parentIds，`--json` 返回完整记录                                                                                 |
@@ -147,7 +147,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 
 - `--daemon <名>`：目标 daemon（写命令优先；读命令与 `--path` 二选一）
 - `--path <板目录>`：读命令直读板文件（零写盘）；写命令链路见下文"会话生命周期"；`create` 与 `daemon start` 指定板位置
-- `--source <来源>`：daemon 启动时的协作身份（省略时按注册表 name→source 映射解析：首启生成 `daemon-*` 并持久化，重启后身份稳定），决定新对象 id 前缀（`<source>/<n>`）与操作记录 source
+- `--source <来源>`：操作作者命名空间；省略时按运行模式取身份（经 daemon 用 `daemon-*`，自治写用持久化 CLI 身份），决定新对象 id 前缀（`<source>/<n>`）与操作记录 source。`daemon start` 的身份按注册表 name→source 映射，首启生成并持久化
 - `--json`：输出为纯 JSON（见下文输出契约）
 - `--json-errors`：错误也输出为 JSON（`{ok:false,error:{code,message}}`），并启用分层退出码
 - `--dry-run`：`add`/`batch`/`delete`/`modify` 只校验并打印计划，不写入
@@ -217,9 +217,9 @@ hwb status --path ~/boards/a --json
 
 ## 批量与 dry-run
 
-- `add --file <json文件>` 读取对象数组或 `{objects:[...]}`，批量创建并输出 id 列表。
-- `add --data -` 从 stdin 读取单个对象数据；`batch --file -` 同样支持 stdin。
-- `batch --file <json文件>` 读取操作数组或 `{operations:[...]}`，在同一会话内顺序执行 `add/delete/undo/redo/modify`，遇错立即停止并报告下标。
+- `add --file <json文件|->` 读取对象数组或 `{objects:[...]}`，批量创建并输出 id 列表；`-` 从 stdin 读取。
+- `add --data -` 从 stdin 读取单个对象数据；`add --file -` 与 `batch --file -` 同样支持 stdin。
+- `batch --file <json文件|->` 读取操作数组或 `{operations:[...]}`，在同一会话内顺序执行 `add/delete/undo/redo/modify`，遇错立即停止并报告下标。
 - `--dry-run` 对 `add`/`batch`/`delete`/`modify` 只校验并打印计划，不写入。
 
 ```json

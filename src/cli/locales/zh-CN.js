@@ -68,7 +68,7 @@ export default {
     commonFlags: `通用标志：
   --daemon <名>    目标 daemon（写命令优先；读命令与 --path 二选一）
   --path <板目录>  读命令直读板文件（零写盘）；写命令无 daemon 时自治直写分片；daemon start 指定板位置
-  --source <来源>  操作作者命名空间（默认 cli），决定新对象 id 前缀
+  --source <来源>  操作作者命名空间；省略时按运行模式取身份（经 daemon 用 daemon 身份，自治写用 CLI 身份），决定新对象 id 前缀
   --json           输出为纯 JSON（默认输出为人类可读文本）
   --json-errors    错误也输出为 JSON（{ok:false,error:{code,message}}）
   -h, --help       打印帮助（hwb help <命令> 查看单命令详情）
@@ -168,7 +168,7 @@ export default {
     commonFlag: {
       daemon: "目标 daemon 名；写命令优先经 daemon 执行，读命令与 --path 二选一",
       path: "板目录（支持 ~ 展开）；读命令直读板文件（零写盘），写命令无 daemon 时自治直写分片",
-      source: "操作作者命名空间（默认 cli），决定新对象 id 前缀与操作记录来源",
+      source: "操作作者命名空间；省略时按运行模式取身份（经 daemon 用 daemon 身份，自治写用 CLI 身份），决定新对象 id 前缀与操作记录来源",
       json: "输出为纯 JSON（默认为人类可读文本）",
     },
     modifyFlag: {
@@ -522,25 +522,26 @@ hwb help --json daemon start`,
     add: {
       summary: "创建并提交对象（支持批量文件与 dry-run）",
       usage:
-        "add (--type <类型> [--data '<json>'|\"@文件\"|\"-\"] | --file <json文件>) [--property '<json>'] [--position x,y] [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+        "add (--type <类型> [--data '<json>'|\"@文件\"|\"-\"] | --file <json文件|->) [--property '<json>'] [--position x,y] [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
       description:
-        "创建并提交对象，打印新对象 id（单行，脚本捕获用）。--type 取对象注册表类型名（StrokeObject/CircleObject/EllipseObject/PolygonObject）。--data 支持宽松 JSON、@文件 或 - 从 stdin 读取；--file 读取对象数组（或 {objects:[...]}）批量创建；--dry-run 只校验并打印计划。",
+        "创建并提交对象，打印新对象 id（单行，脚本捕获用）。--type 取对象注册表类型名（StrokeObject/CircleObject/EllipseObject/PolygonObject）。--data 支持宽松 JSON、@文件 或 - 从 stdin 读取；--file 读取对象数组（或 {objects:[...]}）批量创建，- 从 stdin 读取；--dry-run 只校验并打印计划。",
       flag: {
         type: "对象类型名（如 StrokeObject）",
         data: "几何数据 JSON、@文件 或 - 从 stdin 读取",
-        file: "批量对象文件：数组或 {objects:[...]}",
+        file: "批量对象文件：数组或 {objects:[...]}；- 表示 stdin",
         property: "样式属性 JSON（颜色/线宽等，如 '{color: #f00, width: 3}'）",
         position: "初始位置（默认 0,0）",
         "dry-run": "只校验并打印计划，不写入",
       },
       examples: `hwb add --daemon board1 --type StrokeObject --data '{"points":[{"x":1,"y":1},{"x":100,"y":100}]}'
 hwb add --daemon board1 --type StrokeObject --data @stroke.json --property '{color: #f00, width: 3}'
-hwb add --daemon board1 --file objects.json`,
+hwb add --daemon board1 --file objects.json
+echo '[{"type":"CircleObject","data":{"radius":20}}]' | hwb add --daemon board1 --file -`,
     },
     batch: {
       summary: "按 JSON 操作列表在同一会话内顺序执行",
       usage:
-        "batch --file <json文件> [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+        "batch --file <json文件|-> [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
       description:
         "操作文件是数组或 {operations:[...]}，支持 add/delete/undo/redo/modify；遇错立即停止并报告操作下标。modify 目标若属于 choice 会拒绝，请先 unchoose。--file - 从 stdin 读取，--dry-run 只校验并打印计划。",
       flag: {

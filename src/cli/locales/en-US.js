@@ -68,7 +68,7 @@ export default {
     commonFlags: `Common flags:
   --daemon <name>     Target daemon (preferred for write commands; either/or with --path for reads)
   --path <board-dir>  Read commands read board files directly (zero disk writes); write commands without a daemon write shards autonomously; daemon start locates the board
-  --source <source>   Operation author namespace (default cli); determines new object id prefix
+  --source <source>   Operation author namespace; when omitted the mode decides (daemon identity via daemon, CLI identity for autonomous writes), determines new object id prefix
   --json              Output pure JSON (default is human-readable text)
   --json-errors       Output errors as JSON ({ok:false,error:{code,message}})
   -h, --help          Print help (use "hwb help <command>" for per-command details)
@@ -172,7 +172,7 @@ export default {
     commonFlag: {
       daemon: "Target daemon name; write commands prefer the daemon, read commands choose either this or --path",
       path: "Board directory (~ expansion supported); reads read board files directly (zero disk writes), writes without a daemon write shards autonomously",
-      source: "Operation author namespace (default cli); determines new object id prefix and operation record source",
+      source: "Operation author namespace; when omitted the mode decides (daemon identity via daemon, CLI identity for autonomous writes); determines new object id prefix and operation record source",
       json: "Output pure JSON (default is human-readable text)",
     },
     modifyFlag: {
@@ -526,25 +526,26 @@ hwb help --json daemon start`,
     add: {
       summary: "Create and commit objects (batch file and dry-run supported)",
       usage:
-        "add (--type <type> [--data '<json>'|\"@file\"|\"-\"] | --file <json-file>) [--property '<json>'] [--position x,y] [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+        "add (--type <type> [--data '<json>'|\"@file\"|\"-\"] | --file <json-file|->) [--property '<json>'] [--position x,y] [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
       description:
-        "Creates and commits objects, printing the new id(s) (one per line, for script capture). --type takes a registry type name (StrokeObject/CircleObject/EllipseObject/PolygonObject). --data accepts lenient JSON, @file, or - for stdin; --file reads an object array (or {objects:[...]}) for batch creation; --dry-run validates and prints the plan without writing.",
+        "Creates and commits objects, printing the new id(s) (one per line, for script capture). --type takes a registry type name (StrokeObject/CircleObject/EllipseObject/PolygonObject). --data accepts lenient JSON, @file, or - for stdin; --file reads an object array (or {objects:[...]}) for batch creation, with - for stdin; --dry-run validates and prints the plan without writing.",
       flag: {
         type: "Object type name (e.g. StrokeObject)",
         data: "Geometry data JSON, @file, or - for stdin",
-        file: "Batch object file: an array or {objects:[...]}",
+        file: "Batch object file: an array or {objects:[...]}; - means stdin",
         property: "Style property JSON (color/width, e.g. '{color: #f00, width: 3}')",
         position: "Initial position (default 0,0)",
         "dry-run": "Validate and print the plan without writing",
       },
       examples: `hwb add --daemon board1 --type StrokeObject --data '{"points":[{"x":1,"y":1},{"x":100,"y":100}]}'
 hwb add --daemon board1 --type StrokeObject --data @stroke.json --property '{color: #f00, width: 3}'
-hwb add --daemon board1 --file objects.json`,
+hwb add --daemon board1 --file objects.json
+echo '[{"type":"CircleObject","data":{"radius":20}}]' | hwb add --daemon board1 --file -`,
     },
     batch: {
       summary: "Run a JSON operation list in one session",
       usage:
-        "batch --file <json-file> [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+        "batch --file <json-file|-> [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
       description:
         "The file is an array or {operations:[...]} supporting add/delete/undo/redo/modify; execution stops at the first error and reports the operation index. modify targets in a choice are rejected; unchoose first. --file - reads stdin, and --dry-run validates and prints the plan without writing.",
       flag: {
