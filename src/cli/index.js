@@ -27,7 +27,7 @@ import { resolveBoardPath } from "./board-path.js";
 import { parseArgv } from "./args.js";
 import { initI18n, t } from "./i18n.js";
 import { formatOverview, formatCommandHelp, resolveTopicName } from "./help.js";
-import { COMMANDS, READ_COMMANDS, WRITE_COMMANDS, cmdExport, cmdImport } from "./commands.js";
+import { COMMANDS, READ_COMMANDS, cmdExport, cmdImport } from "./commands.js";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { access } from "node:fs/promises";
@@ -323,9 +323,7 @@ async function main() {
     process.exit(0);
   }
   if (flags.help === true) {
-    const topic = resolveTopicName(
-      command === "daemon" ? ["daemon", args[0]] : [command],
-    );
+    const topic = resolveTopicName([command, ...args]);
     const text = formatCommandHelp(topic);
     if (text === null) {
       console.error(t("err.unknownHelpTopic", { topic: command }));

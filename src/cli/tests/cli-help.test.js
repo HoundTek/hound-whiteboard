@@ -18,6 +18,7 @@ describe("CLI 帮助", () => {
     const { stdout: helpCmd } = await runCli(["help"]);
     expect(helpCmd).toContain("用法：hwb");
     expect(helpCmd).toContain("daemon 管理：");
+    expect(helpCmd).toContain("历史导航");
     expect(helpCmd).toContain("写命令");
     expect(helpCmd).toContain("add --type");
     const { stdout: dashHelp } = await runCli(["--help"]);
@@ -49,6 +50,21 @@ describe("CLI 帮助", () => {
     expect(viaHelp).toContain("--resident-chunks");
     const { stdout: viaFlag } = await runCli(["daemon", "start", "--help"]);
     expect(viaFlag).toBe(viaHelp);
+  });
+
+  test("help history 列出子命令；history <子命令> --help 打子命令帮助", async () => {
+    const { stdout: historyHelp } = await runCli(["help", "history"]);
+    expect(historyHelp).toContain("子命令：");
+    expect(historyHelp).toContain("history preview");
+    expect(historyHelp).toContain("history merge");
+    const { stdout: viaHelp } = await runCli(["help", "history", "preview"]);
+    expect(viaHelp).toContain("用法：hwb history preview");
+    expect(viaHelp).toContain("--daemon");
+    expect(viaHelp).toContain("示例：");
+    const { stdout: viaFlag } = await runCli(["history", "preview", "--help"]);
+    expect(viaFlag).toBe(viaHelp);
+    const { stdout: branchHelp } = await runCli(["help", "history", "branch"]);
+    expect(branchHelp).toContain("--source");
   });
 
   test("未知帮助主题报错退出码 1", async () => {
@@ -89,6 +105,11 @@ describe("CLI 国际化", () => {
     expect(stdout).toContain("Usage: hwb add --type");
     expect(stdout).toContain("Flags:");
     expect(stdout).toContain("Examples:");
+    const { stdout: historyEn } = await runCli(["help", "history"], {
+      HWB_LANG: "en_US",
+    });
+    expect(historyEn).toContain("Subcommands:");
+    expect(historyEn).toContain("history preview");
     await expect(runCli(["add"], { HWB_LANG: "en_US" })).rejects.toMatchObject({
       code: 1,
       stderr: expect.stringContaining("requires --daemon"),

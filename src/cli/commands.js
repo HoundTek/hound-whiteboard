@@ -455,6 +455,200 @@ async function cmdTree(session, _args, flags) {
 }
 
 /**
+ * 断言会话能承载跨命令的历史视图状态
+ * @param {Object} session - 板会话
+ * @returns {void}
+ * @throws {Error} 自治文件会话（预览状态随进程退出丢失）时
+ *
+ * @description
+ * preview/current 把预览游标保存在 owner 进程内；自治文件会话是短进程，
+ * 命令结束后预览即消失，因此只允许 daemon 或 GUI owner 会话。
+ */
+function assertHistoryViewSession(session) {
+  if (session.mode !== "daemon" && session.mode !== "owner") {
+    throw new Error(t("err.historyViewNeedsOwner"));
+  }
+}
+
+/**
+ * 读取必需的版本 id 位置参数
+ * @param {string[]} args - 位置参数（args[1] 为版本 id）
+ * @param {string} sub - 子命令名（错误提示用）
+ * @returns {string} 版本 id
+ */
+function requireVersionId(args, sub) {
+  const versionId = args[1];
+  if (typeof versionId !== "string" || versionId === "") {
+    throw new Error(t("err.historyNeedVersion", { sub }));
+  }
+  return versionId;
+}
+
+/**
+ * 校验版本 id 并返回共享历史视图
+ * @param {Object} session - 板会话
+ * @param {string[]} versionIds - 待校验的版本 id 列表
+ * @returns {Promise<Object>} queryHistory 结果
+ * @throws {Error} 版本不存在时
+ */
+async function queryHistoryWithVersions(session, versionIds) {
+  const history = await session.api.queryHistory();
+  const known = new Set(history.versions.map((version) => version.id));
+  const missing = versionIds.filter((versionId) => !known.has(versionId));
+  if (missing.length > 0) {
+    throw new Error(
+      t("err.historyVersionNotFound", { ids: missing.join(", ") }),
+    );
+  }
+  return history;
+}
+
+/**
+ * history preview：进入指定版本的只读预览
+ * @param {Object} session - 板会话
+ * @param {string[]} args - 位置参数（args[1] 为版本 id）
+ * @param {Object} flags - 标志（json）
+ * @returns {Promise<void>}
+ */
+async function cmdHistoryPreview(session, args, flags) {
+  assertHistoryViewSession(session);
+  const versionId = requireVersionId(args, "preview");
+  await queryHistoryWithVersions(session, [versionId]);
+  const result = await session.api.previewVersion(versionId);
+  printResult(
+    flags,
+    { ...result, previewing: true },
+    t("out.historyPreviewOk", {
+      versionId: result.versionId,
+      stateHash: result.stateHash,
+      layerHash: result.layerHash,
+    }),
+  );
+}
+
+/**
+ * history current：退出预览并返回当前写入视图
+ * @param {Object} session - 板会话
+ * @param {Object} flags - 标志（json）
+ * @returns {Promise<void>}
+ */
+async function cmdHistoryCurrent(session, flags) {
+  assertHistoryViewSession(session);
+  await session.api.returnToCurrent();
+  printResult(flags, { previewing: false }, t("out.historyCurrentOk"));
+}
+
+/**
+ * history branch：从指定版本创建并追随新分支
+ * @param {Object} session - 板会话
+ * @param {string[]} args - 位置参数（args[1] 为版本 id）
+ * @param {Object} flags - 标志（json）
+ * @returns {Promise<void>}
+ */
+async function cmdHistoryBranch(session, args, flags) {
+  const versionId = requireVersionId(args, "branch");
+  await queryHistoryWithVersions(session, [versionId]);
+  const result = await session.api.branchFromVersion(versionId);
+  printResult(
+    flags,
+    result,
+    t("out.historyBranchOk", {
+      branchId: result.branchId,
+      groupId: result.groupId,
+      targetVersionId: result.targetVersionId,
+    }),
+  );
+}
+
+/**
+ * history merge：把当前写入 frontier 与指定版本显式合并
+ * @param {Object} session - 板会话
+ * @param {string[]} args - 位置参数（args[1..] 为版本 id）
+ * @param {Object} flags - 标志（json）
+ * @returns {Promise<void>}
+ */
+async function cmdHistoryMerge(session, args, flags) {
+  const versionIds = args.slice(1);
+  if (versionIds.length === 0) {
+    throw new Error(t("err.historyMergeNeedVersions"));
+  }
+  const history = await queryHistoryWithVersions(session, versionIds);
+  if (history.previewing) {
+    throw new Error(t("err.historyMergeWhilePreviewing"));
+  }
+  const result = await session.api.mergeVersions(versionIds);
+  printResult(
+    flags,
+    result,
+    t("out.historyMergeOk", {
+      mergeId: result.mergeId,
+      parentIds: result.parentIds.join(", "),
+      groupId: result.groupId ?? "null",
+    }),
+  );
+}
+
+/**
+ * history restore：在当前写入位置追加恢复基线
+ * @param {Object} session - 板会话
+ * @param {string[]} args - 位置参数（args[1] 为版本 id）
+ * @param {Object} flags - 标志（json）
+ * @returns {Promise<void>}
+ */
+async function cmdHistoryRestore(session, args, flags) {
+  const versionId = requireVersionId(args, "restore");
+  await queryHistoryWithVersions(session, [versionId]);
+  const result = await session.api.restoreVersion(versionId);
+  printResult(
+    flags,
+    result,
+    t("out.historyRestoreOk", {
+      restoreId: result.restoreId,
+      targetVersionId: result.targetVersionId,
+    }),
+  );
+}
+
+/**
+ * history 命令：共享历史 DAG 的版本导航
+ * @param {Object} session - 板会话
+ * @param {string[]} args - 位置参数（子命令与版本 id）
+ * @param {Object} flags - 标志（json）
+ * @returns {Promise<void>}
+ *
+ * @description
+ * 子命令语义：preview 进入只读预览、current 退出预览、branch 从版本建分支、
+ * merge 显式合并版本、restore 追加恢复基线。版本 id 见 tree 输出与
+ * tree --json 的 versions 字段。
+ */
+async function cmdHistory(session, args, flags) {
+  const sub = args[0];
+  switch (sub) {
+    case "preview":
+      await cmdHistoryPreview(session, args, flags);
+      return;
+    case "current":
+      await cmdHistoryCurrent(session, flags);
+      return;
+    case "branch":
+      await cmdHistoryBranch(session, args, flags);
+      return;
+    case "merge":
+      await cmdHistoryMerge(session, args, flags);
+      return;
+    case "restore":
+      await cmdHistoryRestore(session, args, flags);
+      return;
+    default:
+      throw new Error(
+        sub
+          ? t("err.unknownHistorySub", { sub })
+          : t("err.historyNeedSub"),
+      );
+  }
+}
+
+/**
  * 解析逗号分隔的数对
  * @param {string} text - "x,y" 文本
  * @param {string} flagName - 标志名（错误提示用）
@@ -855,6 +1049,7 @@ const COMMANDS = {
   redo: { run: cmdRedo },
   ops: { run: cmdOps },
   tree: { run: cmdTree },
+  history: { run: cmdHistory },
   choose: { run: cmdChoose },
   choices: { run: cmdChoices },
   unchoose: { run: cmdUnchoose },
@@ -876,7 +1071,8 @@ const READ_COMMANDS = new Set([
 ]);
 
 /**
- * 写命令集合（仅 --daemon 寻址）
+ * 写命令与 owner 会话命令集合（--path 时优先走持有 owner，无 owner 自治直写）
+ * @description history 的 preview/current 需要 owner 进程承载视图状态，其余子命令是写操作。
  * @type {Set<string>}
  */
 const WRITE_COMMANDS = new Set([
@@ -887,6 +1083,7 @@ const WRITE_COMMANDS = new Set([
   "choose",
   "unchoose",
   "modify",
+  "history",
 ]);
 
 export { COMMANDS, READ_COMMANDS, WRITE_COMMANDS, cmdExport, cmdImport };

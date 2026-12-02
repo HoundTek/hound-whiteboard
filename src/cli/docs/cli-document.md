@@ -4,7 +4,7 @@
 
 > [!NOTE]
 >
-> **当前状态**：daemon 管理（start/hold/release/stop/status，按 name 注册表寻址，引用计数模型）、`create` 离线建板、`.hwb` 打包（export/import）、十五个板命令、daemon 连接与直读双寻址、GUI owner claim 与本地 owner RPC 端点（GUI 自己落盘，relay 只管跨机）、daemon owner/proxy 两态与 GUI 退出后自动接管、daemon owner 按区块部分驻留（`--resident-chunks`）、`--json` 输出契约、并发安全（RPC 串行队列 + 持板侧原子 id 分配）与端到端测试均已落地。
+> **当前状态**：daemon 管理（start/hold/release/stop/status，按 name 注册表寻址，引用计数模型）、`create` 离线建板、`.hwb` 打包（export/import）、十五个板命令、历史导航（`history preview/current/branch/merge/restore`）、daemon 连接与直读双寻址、GUI owner claim 与本地 owner RPC 端点（GUI 自己落盘，relay 只管跨机）、daemon owner/proxy 两态与 GUI 退出后自动接管、daemon owner 按区块部分驻留（`--resident-chunks`）、`--json` 输出契约、并发安全（RPC 串行队列 + 持板侧原子 id 分配）与端到端测试均已落地。
 
 ## 定位
 
@@ -107,6 +107,11 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `undo [<操作id>]` / `redo`                                                                            | 撤销 / 重做一步（写命令）                                                                                                                                                |
 | `ops [--source 来源] [--type 类型] [--limit N]`                                                       | 打印操作记录明细；人类可读输出为 id/type/source/time/parentIds，`--json` 返回完整记录                                                                                 |
 | `tree`                                                                                                | 以缩进形式打印共享历史 DAG，标记当前 group 的真实 view/write frontier 与未参与当前视图的操作，并输出可重做栈                                                           |
+| `history preview <版本id>`                                                                            | 进入指定历史版本的只读预览（owner 会话状态；预览期间写命令被拒绝）                                                                                                       |
+| `history current`                                                                                     | 退出历史预览，返回当前写入视图                                                                                                                                           |
+| `history branch <版本id>`                                                                             | 从指定版本创建并追随新分支（写命令）                                                                                                                                     |
+| `history merge <版本id...>`                                                                           | 显式合并当前写入 frontier 与指定版本（写命令；预览期间需先 current）                                                                                                     |
+| `history restore <版本id>`                                                                            | 在当前写入位置追加恢复基线，保留原始操作（写命令）                                                                                                                       |
 | `choose <对象id...> --choice <名>`                                                                    | 把对象选入命名 choice（AOM 命名选择注册表权威；同一对象同时只属一个 choice；写命令）                                                                                     |
 | `choices`                                                                                             | 列出全部 choice 及成员状态（驻留标 active；未恢复种子标 active:false）                                                                                                   |
 | `unchoose <名> (--apply\|--discard)`                                                                  | 结束一个 choice：--apply 提交修改 / --discard 放弃修改（写命令）                                                                                                         |
@@ -130,9 +135,39 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 
 `--type` 取对象注册表中的类型名：`StrokeObject`、`CircleObject`、`EllipseObject`、`PolygonObject`。
 
+## 历史导航
+
+`history` 在共享历史 DAG 上导航版本，版本 id 取自 `tree` 输出或 `tree --json` 的 `versions`：
+
+- **preview**：用独立只读核心展示目标版本，不写日志、不改变当前组与写入 frontier；预览期间的写命令被拒绝。预览状态保存在 owner 进程内（`--daemon`，或 `--path` 指向持有板的 daemon/GUI owner），随后续读命令可查询预览视图；自治文件会话是短进程，预览状态退出即丢失，因此会直接报错。用 `current` 退出。
+- **branch**：写入一条 `branch-group` 控制记录并切换到新组，后续写入从目标版本继续，不会带上目标版本之后的无关操作。branch 前会闭合本端在途 mol。
+- **merge**：把当前 `writeParentIds` 与指定版本显式合并为一条真实 `merge-version`，不改变跟随组；普通并发写入与 Join 不会自动产生 merge 记录。预览中执行 merge 会报错，需先 `history current`。
+- **restore**：把目标版本状态作为基线追加到当前写入位置；原始操作保留可查，早于基线的迟到操作可能被遮盖，晚于基线的操作继续生效。
+
+```bash
+# 找到版本 id
+hwb tree --daemon board1
+hwb tree --daemon board1 --json | jq '.versions[].id'
+
+# 预览 → 查询 → 返回
+hwb history preview cli/op-1 --daemon board1
+hwb list --daemon board1
+hwb history current --daemon board1
+
+# 从版本 1 建分支并写入；再显式合并版本 2
+hwb history branch cli/op-1 --daemon board1
+hwb add --daemon board1 --type StrokeObject --data @stroke.json
+hwb history merge cli/op-2 --daemon board1
+
+# 恢复版本 1 的状态（原始操作仍可查）
+hwb history restore cli/op-1 --daemon board1
+```
+
+分支组在 daemon 重启后仍可恢复：group 由日志中的 `branch-group` 记录派生，新会话从 `main` 沿确定性 successor 链重新加入最新分支。preview 游标不是持久化数据，只活在 owner 进程内。
+
 ## 帮助与国际化
 
-帮助分两层：**总览**（`hwb help` / `hwb --help` / `hwb -h`）按分组列出全部命令；**单命令帮助**（`hwb help <命令>` / `hwb <命令> --help` / `hwb <命令> -h`）给出该命令的用法行、说明、标志表与示例。daemon 子命令视为帮助主题：`hwb help daemon` 列出子命令，`hwb help daemon start` 或 `hwb daemon start --help` 展示子命令细节。
+帮助分两层：**总览**（`hwb help` / `hwb --help` / `hwb -h`）按分组列出全部命令；**单命令帮助**（`hwb help <命令>` / `hwb <命令> --help` / `hwb <命令> -h`）给出该命令的用法行、说明、标志表与示例。daemon 与 history 子命令视为帮助主题：`hwb help daemon` / `hwb help history` 列出子命令，`hwb help daemon start`、`hwb help history preview` 或 `hwb history preview --help` 展示子命令细节。
 
 CLI 全部用户可见文本（帮助、错误消息、状态输出）走消息字典，语言跟随系统环境：`HWB_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG`，`zh` 前缀用中文，其余（含未设置）用英文；`HWB_LANG=zh_CN` / `HWB_LANG=en_US` 可显式覆盖。字典在 `src/cli/locales/`（`zh-CN.js` 为权威 key 集，缺 key 回退中文）；命令帮助的结构化 spec 在 `src/cli/help.js`（总览与单命令帮助均由其生成，单一事实来源）。
 
@@ -149,8 +184,8 @@ CLI 全部用户可见文本（帮助、错误消息、状态输出）走消息�
 
 所有命令支持 `--json` 标志，输出分两种模式：
 
-- **默认（人类可读）**：`create` 输出 `板已创建：<路径>`；`export`/`import` 输出 `已导出/已导入：<路径>`；`daemon start/stop/status` 输出状态文本；`info` 输出板配置/记录数与 historyHash/本地 cursor/对象计数行；`list` 输出对象与 trash 行列表；`show` 输出 `id 类型` 标题加数据，`inspect` 每个对象一行状态摘要加详情 JSON；`ops` 每条记录一行；`tree` 输出缩进历史 DAG；`undo`/`redo`/`delete`/`choose`/`unchoose`/`modify` 输出 `xxx ok（...）` 文本；`add` 输出单行对象 id（脚本捕获用）。
-- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构，`tree` 输出共享历史 DAG 原始结构，`daemon status` 输出条目（含 `alive`），`export`/`import` 输出 `{"out"|"root", ...}`，`add` 输出 `{"id": ...}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`。
+- **默认（人类可读）**：`create` 输出 `板已创建：<路径>`；`export`/`import` 输出 `已导出/已导入：<路径>`；`daemon start/stop/status` 输出状态文本；`info` 输出板配置/记录数与 historyHash/本地 cursor/对象计数行；`list` 输出对象与 trash 行列表；`show` 输出 `id 类型` 标题加数据，`inspect` 每个对象一行状态摘要加详情 JSON；`ops` 每条记录一行；`tree` 输出缩进历史 DAG；`history preview/current/branch/merge/restore` 输出对应的 `history xxx ok（...）` 文本；`undo`/`redo`/`delete`/`choose`/`unchoose`/`modify` 输出 `xxx ok（...）` 文本；`add` 输出单行对象 id（脚本捕获用）。
+- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构，`tree` 输出共享历史 DAG 原始结构，`history preview` 输出 `{"versionId", "stateHash", "layerHash", "previewing": true}`，`history current` 输出 `{"previewing": false}`，`history branch` 输出 `{"branchId", "groupId", "targetVersionId"}`，`history merge` 输出 `{"mergeId", "parentIds", "groupId"}`，`history restore` 输出 `{"restoreId", "targetVersionId"}`，`daemon status` 输出条目（含 `alive`），`export`/`import` 输出 `{"out"|"root", ...}`，`add` 输出 `{"id": ...}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`。
 
 错误一律经 stderr 打印并以退出码 1 结束，不混入 stdout。
 
@@ -196,6 +231,7 @@ choice 全量修改（--position/--transform/--property/--data）仅单成员 ch
 ## 相关文档
 
 - [store-document.md](../../kernel/store/docs/store-document.md)
+- [history-navigation-document.md](../../kernel/hit/docs/history-navigation-document.md)
 - [file-structure.md](../../docs/file-structure.md)
 - [board-api-rpc-document.md](../../host/bridges/docs/board-api-rpc-document.md)
 - [src/io/README.md](../../io/README.md)

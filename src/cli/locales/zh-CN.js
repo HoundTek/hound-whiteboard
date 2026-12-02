@@ -37,6 +37,7 @@ export default {
       daemon: "daemon 管理：",
       offline: "建板与打包（离线，不接 daemon）：",
       read: "读命令（--daemon <名> 经 daemon 查询，或 --path <板目录> 直读板文件）：",
+      history: "历史导航（preview/current 需活 owner；branch/merge/restore 为写操作）：",
       write: "写命令（--daemon <名> 经 daemon 执行；--path <板目录> 时优先走持有 daemon，无 daemon 则自治直写分片）：",
     },
     modifyFlags: `修改标志：
@@ -213,6 +214,55 @@ hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --b
         "daemon 模式以 AOM 注册表为权威（驻留成员标 active）；buffer 中未恢复的 choice（daemon 重启后未再操作）标 active:false。",
       examples: "hwb choices --daemon board1",
     },
+    history: {
+      summary: "导航共享历史 DAG（预览 / 分支 / 合并 / 恢复 / 返回当前）",
+      usage: "history <子命令> <版本id...> [--daemon <名> | --path <板目录>]",
+      description:
+        "在共享历史 DAG 上导航版本：preview 进入只读预览，current 退出预览，branch 从指定版本另起分支，merge 显式合并版本，restore 在当前写入位置追加恢复基线。版本 id 见 tree 输出或 tree --json 的 versions。preview/current 是 owner 进程内的视图状态，需 --daemon 或持有板的 --path；自治文件会话退出即丢失。",
+      subcommands:
+        "preview（只读预览）/ current（退出预览）/ branch（建分支）/ merge（显式合并）/ restore（恢复基线）；hwb help history <子命令> 查看细节",
+    },
+    historyPreview: {
+      summary: "进入指定历史版本的只读预览（owner 会话状态）",
+      usage:
+        "history preview <版本id> [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "用独立只读核心展示目标版本；不写日志，不改变当前组与写入 frontier，预览期间的写命令会被拒绝。预览状态保存在 owner 进程内，随后续读命令可查询；用 history current 退出。",
+      examples: `hwb history preview cli/op-1 --daemon board1
+hwb list --daemon board1
+hwb history current --daemon board1`,
+    },
+    historyCurrent: {
+      summary: "退出历史预览并返回当前写入视图",
+      usage: "history current [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "关闭只读预览，把展示游标恢复到当前写入 frontier；不重新加入组，也不创建记录。",
+      examples: "hwb history current --daemon board1",
+    },
+    historyBranch: {
+      summary: "从指定历史版本创建并追随新分支",
+      usage:
+        "history branch <版本id> [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+      description:
+        "写入一条 branch-group 控制记录并切换到新组，后续写入从目标版本继续，不会带上目标版本之后的无关操作。branch 前会闭合本端在途 mol。",
+      examples: "hwb history branch cli/op-1 --daemon board1",
+    },
+    historyMerge: {
+      summary: "把当前写入 frontier 与指定版本显式合并为一条历史版本",
+      usage:
+        "history merge <版本id...> [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+      description:
+        "写入一条真实 merge-version，父版本为当前 writeParentIds 与指定版本的并集；不改变跟随组。普通并发写入与 Join 不会自动产生 merge-version。预览期间需先 history current。",
+      examples: "hwb history merge cli/op-2 --daemon board1",
+    },
+    historyRestore: {
+      summary: "在当前写入位置追加恢复基线（保留原始操作）",
+      usage:
+        "history restore <版本id> [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+      description:
+        "把目标版本的状态作为基线追加到当前写入位置；原始操作保留可查，早于基线的迟到操作可能被遮盖，晚于基线的操作继续生效。",
+      examples: "hwb history restore cli/op-1 --daemon board1",
+    },
     add: {
       summary: "创建并提交对象",
       usage:
@@ -343,6 +393,18 @@ hwb unchoose batch --apply --daemon board1`,
     modifyNeedTarget: "modify 需要对象 id 或 --choice {choice}。",
     choiceFullPatchMulti:
       "choice {name} 含 {count} 个对象，全量修改（--position/--transform/--property/--data）仅单对象 choice 允许；请用增量标志（--displacement/--transform-delta）。",
+    historyNeedSub:
+      "history 需要子命令（preview/current/branch/merge/restore）。",
+    unknownHistorySub:
+      "未知 history 子命令：{sub}（支持 preview/current/branch/merge/restore）。",
+    historyNeedVersion:
+      "history {sub} 需要版本 id（可用 tree --json 查看 versions）。",
+    historyMergeNeedVersions: "history merge 需要至少一个版本 id。",
+    historyVersionNotFound: "历史版本不存在：{ids}",
+    historyViewNeedsOwner:
+      "history preview/current 需要活 owner 会话（--daemon 或持有板的 --path）；自治文件会话退出后预览状态即丢失。",
+    historyMergeWhilePreviewing:
+      "history merge 不能在预览中执行，请先 history current。",
   },
 
   // 状态与确认输出
@@ -384,6 +446,14 @@ hwb unchoose batch --apply --daemon board1`,
     treeWrite: "写入",
     treeUndone: "已撤销",
     redoStack: "重做栈：{ids}",
+    historyPreviewOk:
+      "history preview ok（版本 {versionId}，stateHash {stateHash}，layerHash {layerHash}）",
+    historyCurrentOk: "history current ok（已退出预览）",
+    historyBranchOk:
+      "history branch ok（分支 {branchId}，组 {groupId}，目标版本 {targetVersionId}）",
+    historyMergeOk: "history merge ok（合并 {mergeId}，父版本 {parentIds}，组 {groupId}）",
+    historyRestoreOk:
+      "history restore ok（恢复 {restoreId}，目标版本 {targetVersionId}）",
     chooseOk: "choose ok（{name}：{ids}）",
     noChoice: "（无 choice）",
     choiceHeader: "{name}（{count} 成员）：",

@@ -75,6 +75,36 @@ const TOPICS = [
     flags: [f("source", "ph.source"), f("type", "ph.type"), f("limit", "ph.n"), ...TARGETING, f("json")],
   },
   { name: "tree", key: "tree", group: "read", flags: [...TARGETING, f("json")] },
+  {
+    name: "history.preview",
+    key: "historyPreview",
+    group: "history",
+    flags: [...TARGETING, f("json")],
+  },
+  {
+    name: "history.current",
+    key: "historyCurrent",
+    group: "history",
+    flags: [...TARGETING, f("json")],
+  },
+  {
+    name: "history.branch",
+    key: "historyBranch",
+    group: "history",
+    flags: [...WRITE_TARGETING, f("json")],
+  },
+  {
+    name: "history.merge",
+    key: "historyMerge",
+    group: "history",
+    flags: [...WRITE_TARGETING, f("json")],
+  },
+  {
+    name: "history.restore",
+    key: "historyRestore",
+    group: "history",
+    flags: [...WRITE_TARGETING, f("json")],
+  },
   { name: "choices", key: "choices", group: "read", flags: [...TARGETING, f("json")] },
   {
     name: "add",
@@ -121,7 +151,13 @@ const TOPICS = [
  * 总览分组顺序
  * @type {string[]}
  */
-const GROUP_ORDER = ["daemon", "offline", "read", "write"];
+const GROUP_ORDER = ["daemon", "offline", "read", "history", "write"];
+
+/**
+ * 带子命令的命令组（帮助按组渲染子命令列表）
+ * @type {Set<string>}
+ */
+const COMMAND_GROUPS = new Set(["daemon", "history"]);
 
 /**
  * 把 help 位置参数解析为 topic 名
@@ -129,10 +165,31 @@ const GROUP_ORDER = ["daemon", "offline", "read", "write"];
  * @returns {string} topic 名（如 "daemon.start"）
  */
 function resolveTopicName(args) {
-  if (args[0] === "daemon") {
-    return args[1] ? `daemon.${args[1]}` : "daemon";
+  if (COMMAND_GROUPS.has(args[0])) {
+    return args[1] ? `${args[0]}.${args[1]}` : args[0];
   }
   return args[0];
+}
+
+/**
+ * 渲染命令组帮助（用法、说明与子命令列表）
+ * @param {string} group - 组名（同时是字典 key 与 topic 名）
+ * @returns {string} 帮助文本
+ */
+function formatGroupHelp(group) {
+  const lines = [
+    `${t("help.label.usage")}hwb ${t(`help.${group}.usage`)}`,
+    "",
+    t(`help.${group}.description`),
+    "",
+    t("help.label.subcommands"),
+  ];
+  for (const entry of TOPICS.filter((topicEntry) => topicEntry.group === group)) {
+    lines.push(`  ${t(`help.${entry.key}.usage`)}`);
+    lines.push(`      ${t(`help.${entry.key}.summary`)}`);
+  }
+  lines.push("", t(`help.${group}.subcommands`));
+  return lines.join("\n");
 }
 
 /**
@@ -155,20 +212,8 @@ function flagDescription(key, flag) {
  * @returns {?string} 帮助文本；未知 topic 返回 null
  */
 function formatCommandHelp(topic) {
-  if (topic === "daemon") {
-    const lines = [
-      `${t("help.label.usage")}hwb ${t("help.daemon.usage")}`,
-      "",
-      t("help.daemon.description"),
-      "",
-      t("help.label.subcommands"),
-    ];
-    for (const entry of TOPICS.filter((topicEntry) => topicEntry.group === "daemon")) {
-      lines.push(`  ${t(`help.${entry.key}.usage`)}`);
-      lines.push(`      ${t(`help.${entry.key}.summary`)}`);
-    }
-    lines.push("", t("help.daemon.subcommands"));
-    return lines.join("\n");
+  if (COMMAND_GROUPS.has(topic)) {
+    return formatGroupHelp(topic);
   }
   const entry = TOPICS.find((topicEntry) => topicEntry.name === topic);
   if (!entry) return null;

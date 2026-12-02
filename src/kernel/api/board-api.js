@@ -430,8 +430,9 @@ class BoardApi {
   #materializeSnapshot(snapshot, operationSet) {
     const boardCore = this.#boardCore;
     const affectedChunks = new Set();
-    for (const obj of boardCore.getAllObjects()) {
-      this.#removeObjectEffect(obj.id, affectedChunks);
+    // 部分驻留下对象可能未加载，但覆盖索引仍是「已知对象」来源；按已知集合清理才能换到别的历史快照
+    for (const objectId of boardCore.getKnownObjectIds()) {
+      this.#removeObjectEffect(objectId, affectedChunks);
     }
     boardCore.trash.clear();
     for (const { chunk } of boardCore.chunkLoaded.values()) {

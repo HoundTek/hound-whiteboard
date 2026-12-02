@@ -37,6 +37,7 @@ export default {
       daemon: "Daemon management:",
       offline: "Board creation & packaging (offline, no daemon):",
       read: "Read commands (--daemon <name> queries via daemon, or --path <board-dir> reads board files directly):",
+      history: "History navigation (preview/current need a live owner; branch/merge/restore are writes):",
       write: "Write commands (--daemon <name> executes via daemon; with --path <board-dir>, prefer the holding daemon, otherwise write shards autonomously):",
     },
     modifyFlags: `Modify flags:
@@ -214,6 +215,55 @@ hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --b
         "In daemon mode the AOM registry is authoritative (resident members are marked active); choices in the buffer not yet restored (untouched since a daemon restart) are marked active:false.",
       examples: "hwb choices --daemon board1",
     },
+    history: {
+      summary: "Navigate the shared history DAG (preview / branch / merge / restore / return to current)",
+      usage: "history <subcommand> <version-id...> [--daemon <name> | --path <board-dir>]",
+      description:
+        "Navigates versions on the shared history DAG: preview enters a read-only preview, current leaves it, branch starts a new branch from a version, merge explicitly merges versions, and restore appends a baseline at the current write position. Version ids appear in tree output or in tree --json versions. preview/current are view state inside the owner process and need --daemon or a --path with a live owner; an autonomous file session loses the state on exit.",
+      subcommands:
+        "preview (read-only preview) / current (leave preview) / branch (create branch) / merge (explicit merge) / restore (restore baseline); use hwb help history <subcommand> for details",
+    },
+    historyPreview: {
+      summary: "Enter a read-only preview of a history version (owner session state)",
+      usage:
+        "history preview <version-id> [--daemon <name> | --path <board-dir>] [--json]",
+      description:
+        "Shows the target version through a separate read-only core; writes no log, does not change the current group or write frontier, and write commands are rejected while previewing. The preview lives in the owner process and is queryable by subsequent read commands; leave it with history current.",
+      examples: `hwb history preview cli/op-1 --daemon board1
+hwb list --daemon board1
+hwb history current --daemon board1`,
+    },
+    historyCurrent: {
+      summary: "Leave the history preview and return to the current write view",
+      usage: "history current [--daemon <name> | --path <board-dir>] [--json]",
+      description:
+        "Closes the read-only preview and restores the view cursor to the current write frontier; it does not rejoin a group and creates no record.",
+      examples: "hwb history current --daemon board1",
+    },
+    historyBranch: {
+      summary: "Create and follow a new branch from a history version",
+      usage:
+        "history branch <version-id> [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+      description:
+        "Writes a branch-group control record and switches to the new group; subsequent writes continue from the target version and do not include unrelated operations after it. branch closes this end's open mols first.",
+      examples: "hwb history branch cli/op-1 --daemon board1",
+    },
+    historyMerge: {
+      summary: "Explicitly merge the current write frontier with given versions into one history version",
+      usage:
+        "history merge <version-id...> [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+      description:
+        "Writes a real merge-version whose parents are the union of the current writeParentIds and the given versions; it does not change the followed group. Ordinary concurrent writes and Joins do not create merge-version records. Leave preview first with history current.",
+      examples: "hwb history merge cli/op-2 --daemon board1",
+    },
+    historyRestore: {
+      summary: "Append a restore baseline at the current write position (original operations are kept)",
+      usage:
+        "history restore <version-id> [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+      description:
+        "Appends the target version's state as a baseline at the current write position; original operations remain queryable, late operations older than the baseline may be masked, and operations newer than the baseline still apply.",
+      examples: "hwb history restore cli/op-1 --daemon board1",
+    },
     add: {
       summary: "Create and commit an object",
       usage:
@@ -344,6 +394,18 @@ hwb unchoose batch --apply --daemon board1`,
     modifyNeedTarget: "modify requires an object id or --choice {choice}.",
     choiceFullPatchMulti:
       "choice {name} has {count} objects; absolute modification (--position/--transform/--property/--data) is only allowed for single-object choices; use delta flags (--displacement/--transform-delta).",
+    historyNeedSub:
+      "history requires a subcommand (preview/current/branch/merge/restore).",
+    unknownHistorySub:
+      "Unknown history subcommand: {sub} (supported: preview/current/branch/merge/restore).",
+    historyNeedVersion:
+      "history {sub} requires a version id (see versions in tree --json).",
+    historyMergeNeedVersions: "history merge requires at least one version id.",
+    historyVersionNotFound: "History version not found: {ids}",
+    historyViewNeedsOwner:
+      "history preview/current requires a live owner session (--daemon or --path with a holding owner); an autonomous file session loses the preview state on exit.",
+    historyMergeWhilePreviewing:
+      "history merge cannot run while previewing; run history current first.",
   },
 
   // 状态与确认输出
@@ -385,6 +447,15 @@ hwb unchoose batch --apply --daemon board1`,
     treeWrite: "write",
     treeUndone: "undone",
     redoStack: "Redo stack: {ids}",
+    historyPreviewOk:
+      "history preview ok (version {versionId}, stateHash {stateHash}, layerHash {layerHash})",
+    historyCurrentOk: "history current ok (left preview)",
+    historyBranchOk:
+      "history branch ok (branch {branchId}, group {groupId}, target version {targetVersionId})",
+    historyMergeOk:
+      "history merge ok (merge {mergeId}, parents {parentIds}, group {groupId})",
+    historyRestoreOk:
+      "history restore ok (restore {restoreId}, target version {targetVersionId})",
     chooseOk: "choose ok ({name}: {ids})",
     noChoice: "(no choices)",
     choiceHeader: "{name} ({count} members):",

@@ -182,6 +182,12 @@ async function createRpcSession({ url, token, source, rootPath }) {
       queryObject: (objectId) => invoke("queryObject", { objectId }),
       queryOperations: (options) => invoke("queryOperations", options ?? {}),
       queryHistory: () => invoke("queryHistory", {}),
+      previewVersion: (versionId) => invoke("previewVersion", { versionId }),
+      branchFromVersion: (versionId) =>
+        invoke("branchFromVersion", { versionId }),
+      mergeVersions: (versionIds) => invoke("mergeVersions", { versionIds }),
+      restoreVersion: (versionId) => invoke("restoreVersion", { versionId }),
+      returnToCurrent: () => invoke("returnToCurrent", {}),
       queryObjects: (ids) => invoke("queryObjects", { ids }),
       queryObjectDetails: (ids) => invoke("queryObjectDetails", { ids }),
       queryChoices: () => invoke("queryChoices", {}),
