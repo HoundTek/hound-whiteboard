@@ -1203,11 +1203,17 @@ class BoardCore {
 
     if (!chunk || !effectiveBoardRootPath) return loadedObjects;
 
-    const objectIds = [...this.getKnownObjectIds()]
-      .filter((objectId) => this.getObjectCoverChunks(objectId)?.has(chunk.id));
+    const objectIds = new Set(
+      chunk.objectManager?.staticGraph?.getNodes?.() ?? [],
+    );
+    for (const objectId of this.getKnownObjectIds()) {
+      if (this.getObjectCoverChunks(objectId)?.has(chunk.id)) {
+        objectIds.add(objectId);
+      }
+    }
     const objectDataList =
-      objectIds.length > 0
-        ? await this.persistenceAdapter.loadObjects(objectIds)
+      objectIds.size > 0
+        ? await this.persistenceAdapter.loadObjects([...objectIds])
         : [];
 
     for (const objectData of objectDataList ?? []) {
