@@ -341,14 +341,26 @@ hwb unchoose batch --apply --daemon board1`,
     daemonHoldsOtherBoard:
       "daemon {name} already holds board directory {path}; one name can only point to one board.",
     daemonConnectFailed: "Failed to connect to daemon {name} (port {port}).",
+    daemonAlreadyRunning:
+      "daemon {name} is already running (board {path}, port {port}).",
     boardOccupied: "A daemon is already running for this board directory (port {port}).",
+    boardOccupiedByDaemon:
+      "A daemon is already running for this board directory (port {port}, identity {source}).",
+    invalidResidentChunks: "Resident chunk count must be a positive integer.",
     daemonStartTimeout: "daemon {name} start timed out (not ready within {ms}ms).",
     daemonNotRunning: "daemon {name} is not running.",
     daemonNotRegistered: "daemon {name} is not running (no registry entry).",
     daemonStoppedUnreachable: "daemon {name} has stopped (port {port} unreachable).",
     ownerLockContention: "Board claim lock contention failed (still held after stale lock reclamation).",
+    ownerLockHeld: "Another process (pid {pid}) is claiming this board directory; try again later.",
     boardOwnedByOther: "The board is claimed by another owner; CLI cannot write directly.",
+    boardClaimedBy:
+      "The board directory is already claimed by {source} (owner {ownerId}, pid {pid}).",
+    boardClaimedByOtherOwner:
+      "The board directory is claimed by another owner (pid {pid}, identity {source}).",
+    invalidOwnerClaim: "Invalid owner claim.",
     ownerRpcConnectFailed: "Cannot connect to the GUI owner RPC (port unreachable or token authentication failed).",
+    ownerUnavailable: "The board directory owner is no longer available.",
     daemonStopNeedName: "daemon stop requires --name {name}.",
     daemonReleaseNeedName: "daemon release requires --name {name}.",
     daemonStopTimeout: "Timed out waiting for daemon {name} shutdown confirmation (registry entry still present).",
@@ -356,6 +368,8 @@ hwb unchoose batch --apply --daemon board1`,
     daemonUnavailable: "daemon {name} unavailable: no registry entry or port unreachable.",
     daemonUnavailableWithHint:
       "daemon {name} unavailable: no registry entry or port unreachable; start it first with hwb daemon start --name {name} --path {boardDir}.",
+    daemonShuttingDown: "daemon is shutting down.",
+    unknownRoute: "Unknown route: {route}",
     unknownDaemonSub: "Unknown daemon subcommand: {sub} (supported: start/release/stop/status).",
     unknownCommand: "Unknown command: {command}",
     unknownHelpTopic: "Unknown help topic: {topic} (see all commands with hwb help).",
@@ -469,6 +483,12 @@ hwb unchoose batch --apply --daemon board1`,
     modifyOkChain: "modify ok ({id}, supra chain)",
     modifyOkPending: "modify ok ({name}: {ids}, resident pending commit)",
     modifyOkCommitted: "modify ok ({name}: {ids}, committed)",
+    daemonRelayConnected: "[daemon] relay connected: {relay} (room {room})",
+    daemonRelayFallback:
+      "[daemon] relay connection failed; running standalone and retrying every 3s",
+    daemonRelayFailed:
+      "[daemon] relay connection failed ({error}); running standalone and retrying every 3s",
+    daemonHandover: "[daemon] GUI exited; took over board directory {path}",
     // start-daemon.js 进程内输出
     sdUsage:
       "Usage: node start-daemon.js --name <name> --path <board-dir> [--source identity] [--relay relay-url] [--board-id room] [--port port]",

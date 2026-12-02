@@ -34,6 +34,7 @@ import {
   connectDaemonByPath,
 } from "../daemon-client.js";
 import { openBoardSession } from "../board-session.js";
+import { getLocale, initI18n } from "../i18n.js";
 import { createRelayServer } from "../../host/sync/relay-server.js";
 import { createNetworkCoordinator } from "../../host/sync/network-coordinator.js";
 import { BoardApi } from "../../kernel/api/board-api.js";
@@ -1324,6 +1325,27 @@ describe("daemon 身份持久化", () => {
     } finally {
       await daemon.close();
       await cleanup();
+    }
+  });
+});
+
+describe("daemon 错误消息国际化", () => {
+  test("startBoardDaemon 与 owner claim 的错误使用当前语言", async () => {
+    const previousLocale = getLocale();
+    initI18n({ HWB_LANG: "en_US" });
+    try {
+      await expect(
+        startBoardDaemon({
+          name: "i18n-test",
+          rootPath: "/tmp/i18n-test",
+          residentChunks: 0,
+        }),
+      ).rejects.toThrow("Resident chunk count must be a positive integer.");
+      await expect(claimBoard("/tmp/i18n-test", {})).rejects.toThrow(
+        "Invalid owner claim.",
+      );
+    } finally {
+      initI18n({ HWB_LANG: previousLocale });
     }
   });
 });

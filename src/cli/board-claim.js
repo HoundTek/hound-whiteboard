@@ -80,9 +80,7 @@ async function acquireOwnerLock(rootPath) {
         holderPid = await readOwnerLockPid(lockPath);
       }
       if (holderPid !== null && isPidAlive(holderPid)) {
-        throw new Error(
-          `另一进程（pid ${holderPid}）正在认领该板目录，请稍后重试。`,
-        );
+        throw new Error(t("err.ownerLockHeld", { pid: holderPid }));
       }
       // stale 锁（持有进程已死或内容不可读）：回收后重试
       await fs.rm(lockPath, { force: true });
@@ -118,7 +116,7 @@ async function readOwnerClaim(rootPath) {
 async function writeOwnerClaim(rootPath, claim) {
   const parsed = parseOwnerClaim(claim);
   if (parsed === null) {
-    throw new Error("Invalid owner claim.");
+    throw new Error(t("err.invalidOwnerClaim"));
   }
   const ownerFile = path.join(rootPath, OWNER_FILE);
   const tmp = `${ownerFile}.tmp-${process.pid}-${Date.now()}-${Math.random()
@@ -171,14 +169,18 @@ async function isOwnerClaimAlive(claim) {
 async function claimBoard(rootPath, claim) {
   const parsed = parseOwnerClaim(claim);
   if (parsed === null) {
-    throw new Error("Invalid owner claim.");
+    throw new Error(t("err.invalidOwnerClaim"));
   }
   const release = await acquireOwnerLock(rootPath);
   try {
     const existing = await readOwnerClaim(rootPath);
     if (existing !== null && (await isOwnerClaimAlive(existing))) {
       throw new Error(
-        `板目录已被 ${existing.source}（owner ${existing.ownerId}，pid ${existing.pid}）认领。`,
+        t("err.boardClaimedBy", {
+          source: existing.source,
+          ownerId: existing.ownerId,
+          pid: existing.pid,
+        }),
       );
     }
     await writeOwnerClaim(rootPath, parsed);

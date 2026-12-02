@@ -123,7 +123,7 @@ async function startBoardDaemon(options) {
   const residentChunks =
     options?.residentChunks ?? DEFAULT_OWNER_RESIDENT_CHUNKS;
   if (!Number.isInteger(residentChunks) || residentChunks <= 0) {
-    throw new Error("residentChunks 必须是正整数");
+    throw new Error(t("err.invalidResidentChunks"));
   }
   const releaseOwnerLock = await acquireOwnerLock(rootPath);
   try {
@@ -153,7 +153,11 @@ async function startBoardDaemonLocked(options) {
   const registered = await readEntry(name);
   if (registered !== null && (await isDaemonAlive(registered.port))) {
     throw new Error(
-      `daemon ${name} 已在运行（板目录 ${registered.rootPath}，端口 ${registered.port}）。`,
+      t("err.daemonAlreadyRunning", {
+        name,
+        path: registered.rootPath,
+        port: registered.port,
+      }),
     );
   }
 
@@ -165,12 +169,18 @@ async function startBoardDaemonLocked(options) {
   if (existingLive) {
     if (existingClaim.transport.kind === OWNER_TRANSPORT_KINDS.DAEMON) {
       throw new Error(
-        `板目录已有 daemon 在运行（端口 ${existingClaim.transport.port}，身份 ${existingClaim.source}）。`,
+        t("err.boardOccupiedByDaemon", {
+          port: existingClaim.transport.port,
+          source: existingClaim.source,
+        }),
       );
     }
     if (existingClaim.transport.kind !== OWNER_TRANSPORT_KINDS.GUI) {
       throw new Error(
-        `板目录已被其他持有者认领（pid ${existingClaim.pid}，身份 ${existingClaim.source}）。`,
+        t("err.boardClaimedByOtherOwner", {
+          pid: existingClaim.pid,
+          source: existingClaim.source,
+        }),
       );
     }
     mode = DAEMON_MODE_PROXY;
@@ -264,11 +274,11 @@ async function startBoardDaemonLocked(options) {
       latestClaim.transport.kind !== OWNER_TRANSPORT_KINDS.GUI ||
       !(await isOwnerClaimAlive(latestClaim))
     ) {
-      throw new Error("板目录 owner 已不可用");
+      throw new Error(t("err.ownerUnavailable"));
     }
     const next = await connectOwnerByClaim(latestClaim, { rootPath, source });
     if (next === null) {
-      throw new Error("无法连接 GUI owner RPC");
+      throw new Error(t("err.ownerRpcConnectFailed"));
     }
     ownerSession = next;
     return ownerSession;
@@ -302,7 +312,10 @@ async function startBoardDaemonLocked(options) {
       });
       relayRetryTimer = null;
       console.log(
-        `[daemon] 已连接中继：${options.relayUrl}（房间 ${options.boardId ?? rootPath}）`,
+        t("out.daemonRelayConnected", {
+          relay: options.relayUrl,
+          room: options.boardId ?? rootPath,
+        }),
       );
     } catch {
       await next.close();
@@ -391,7 +404,7 @@ async function startBoardDaemonLocked(options) {
     } catch {
       // 注册表镜像失败不影响 daemon 继续持板
     }
-    console.log(`[daemon] GUI 已退出，已接管板目录 ${rootPath}`);
+    console.log(t("out.daemonHandover", { path: rootPath }));
     if (options.relayUrl) {
       void connectRelay();
     }
@@ -412,11 +425,11 @@ async function startBoardDaemonLocked(options) {
         try {
           await connectRelay();
           if (coordinator === null) {
-            console.warn(`[daemon] 中继连接失败，按单机模式运行并每 3s 重试`);
+            console.warn(t("out.daemonRelayFallback"));
           }
         } catch (error) {
           console.warn(
-            `[daemon] 中继连接失败（${error?.message ?? error}），按单机模式运行并每 3s 重试`,
+            t("out.daemonRelayFailed", { error: error?.message ?? error }),
           );
         }
       }
@@ -558,7 +571,11 @@ async function startBoardDaemonLocked(options) {
       if (closed) {
         if (typeof message?.id === "number" && typeof message?.route === "string") {
           ws.send(
-            JSON.stringify({ id: message.id, ok: false, error: "daemon 正在关闭" }),
+            JSON.stringify({
+              id: message.id,
+              ok: false,
+              error: t("err.daemonShuttingDown"),
+            }),
           );
         }
         return;
@@ -652,7 +669,13 @@ async function handleOwnerRpc(session, ws, message) {
   const { id, route, params } = message ?? {};
   const entry = BOARD_API_ROUTES[route];
   if (!entry) {
-    ws.send(JSON.stringify({ id, ok: false, error: `未知 route：${route}` }));
+    ws.send(
+      JSON.stringify({
+        id,
+        ok: false,
+        error: t("err.unknownRoute", { route }),
+      }),
+    );
     return;
   }
   try {
