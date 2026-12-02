@@ -26,7 +26,7 @@ import { createPersistenceAdapter } from "../io/adapter/persistence.js";
 import { createSessionStore } from "../kernel/store/session-store.js";
 import { createNetworkCoordinator } from "./sync/network-coordinator.js";
 import { createAmendForwarder } from "./sync/amend-forwarder.js";
-import { canApplyPreview } from "./sync/preview-version-compat.js";
+import { canApplyPreview, canShowCursor } from "./sync/preview-version-compat.js";
 import { createJournaler } from "../kernel/store/journaler.js";
 
 /**
@@ -412,12 +412,18 @@ class CoreWorkerRuntime {
   }
 
   /**
-   * 向全部健康同步通道发送 volatile awareness
+   * 向全部健康同步通道发送 volatile awareness；cursor 携带当前 groupId，未分组时不广播
    * @param {Object} data - awareness 负载
    * @returns {void}
    * @private
    */
   #broadcastAwareness(data) {
+    if (data?.kind === "cursor") {
+      const viewGroupId = this.#boardApi?.queryViewDigest().groupId;
+      if (viewGroupId === null || viewGroupId === undefined) return;
+      this.#coordinator?.sendAwareness({ ...data, groupId: viewGroupId });
+      return;
+    }
     this.#coordinator?.sendAwareness(data);
   }
 
@@ -804,21 +810,24 @@ class CoreWorkerRuntime {
       // awareness 下行：volatile 消息（光标等）与成员离开转发 UI
       onAwareness: ({ source, data }) => {
         if (this.#boardGeneration !== generation) return;
+        if (
+          data?.kind === "cursor" &&
+          !canShowCursor(this.#boardApi?.queryViewDigest().groupId, data.groupId)
+        ) return;
+        const isMol =
+          data?.kind === "mol-begin" ||
+          data?.kind === "mol-amend" ||
+          data?.kind === "mol-end" ||
+          data?.kind === "mol-abort";
+        const visibleData = isMol ? this.#filterMolAwareness(data) : data;
+        if (visibleData === null) return;
         this.#postMessage({
           type: "awareness",
           awarenessType: data?.kind,
           source,
-          data,
+          data: visibleData,
         });
-        // 渲染侧预览：amend 通道的分子中间帧按预览坐标画对象本体（只影响渲染视图）
-        if (
-          data?.kind === "mol-begin" ||
-          data?.kind === "mol-amend" ||
-          data?.kind === "mol-end" ||
-          data?.kind === "mol-abort"
-        ) {
-          this.#applyMolMessages(source, data);
-        }
+        if (isMol) this.#applyMolMessages(source, visibleData);
       },
       onRecordsApplied: (records) => {
         if (this.#boardGeneration !== generation) return;
@@ -826,6 +835,11 @@ class CoreWorkerRuntime {
       },
       onHistoryViewChange: () => {
         if (this.#boardGeneration !== generation) return;
+        this.#postMessage({
+          type: "awareness",
+          awarenessType: "history-view-changed",
+          data: this.#boardApi?.queryViewDigest() ?? null,
+        });
         for (const viewportCore of this.#viewportCores.values()) {
           viewportCore.renderer?.clearAllPreviewPositions?.();
         }
@@ -978,6 +992,24 @@ class CoreWorkerRuntime {
       this.#molPreviewStates.delete(this.#molPreviewStates.keys().next().value);
     }
     return this.#dropMolPreview(key);
+  }
+
+  /**
+   * 过滤与当前展示视图不兼容的远端分子消息
+   * @param {Object} data - amend 消息，mol-amend 可包含多个分子
+   * @returns {Object|null} 可转发的消息；完全不兼容时为 null
+   * @private
+   */
+  #filterMolAwareness(data) {
+    if (data?.kind === "mol-begin") {
+      return this.#canApplyMolPreview(data) ? data : null;
+    }
+    if (data?.kind === "mol-amend") {
+      const mols = (Array.isArray(data.mols) ? data.mols : [])
+        .filter((mol) => this.#canApplyMolPreview(mol));
+      return mols.length > 0 ? { ...data, mols } : null;
+    }
+    return data;
   }
 
   /**
@@ -1513,6 +1545,7 @@ class CoreWorkerRuntime {
     if (
       method === "previewVersion" ||
       method === "branchFromVersion" ||
+      method === "createGroup" ||
       method === "mergeVersions" ||
       method === "followGroup" ||
       method === "unfollowGroup" ||

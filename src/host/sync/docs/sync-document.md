@@ -24,9 +24,12 @@
 
 - **微任务合批**：连续产生的记录合为一批发送；同批成员保持完整，接收端按 supraId 分组应用。
 - **活动事件**：choose/commit 事件即时广播，提供实时互斥与可见性；choose 记录同时进入可靠日志。
+- **光标**：发送时由 Worker 附加当前 `groupId`，只在同组显示；旧消息缺省按 `main` 兼容。`groupId:null` 是本端私有状态，未分组时不广播，也不接受其他端的 null 组光标。异组光标不转发到 UI overlay，历史视图切换时清理旧在场状态。
 - **amend**：begin 即时发送，中间帧按 33ms 合批，position/transform/data 为绝对值，append items 按序累积，seq 取批内最大；end 先冲出残余缓冲，abort 丢弃对应缓冲。均走 volatile 通道，不进日志。
 
-每个 mol 在 begin 时冻结 `groupId + baseParentIds`，begin/amend/end/abort 都携带这组基线。`canApplyPreview` 要求组严格相同且全部父版本属于当前视图；空父集合表示根预览。显式 `groupId:null` 表示未分组预览，不会回退到 main。
+每个 mol 在 begin 时冻结 `groupId + baseParentIds`，begin/amend/end/abort 都携带这组基线。`canApplyPreview` 要求组严格相同且全部父版本属于当前视图；空父集合表示根预览。显式 `groupId:null` 表示本端私有工作，不是公共 follow group；其他端的 null 组预览不叠加，本端自己的未分组创作仍正常显示。
+
+Worker 在转发给 UI overlay 之前按同一条规则过滤 begin/amend，mol-amend 中含多个 mol 时逐个过滤，结束与中止消息仍用于清理。UI overlay 与 Worker 渲染预览共享同一个视图边界。
 
 预览按 `(source,molId)` 隔离。正式记录经 ingestor 的 `onApplied` 通知 CoreWorker，按相同复合键归位对应预览，其他 mol 不受影响。即使 append 后监听器抛错，实际已入日志的记录也会归位；回调异常与接入结果隔离。
 
@@ -48,7 +51,7 @@ join 和 peer-joined 时互发 `request-init(lastSeen,openMols)`。`respond-init
 
 openMols 的清单和重放帧携带 `source/groupId/baseParentIds/seq`。对方缺 molId 时重发 begin 与全部 amend，seq 落后时只补其后 amend。清单按 `(source,molId)` 隔离，同 molId 的不同来源不会相互覆盖。
 
-真实历史视图切换（包括远端 branch）会清 remoteMolStates 与旧预览，并显式请求 INIT，使不兼容 begin 能在兼容视图中重放。request-init 在 relay 默认 1000ms 限流下进行合并调度：窗口内只保留一个 trailing，发送时重新计算 lastSeen/openMols，cleanup 取消待发送请求。
+真实历史视图切换（包括远端 branch）会清 remoteMolStates 与旧预览，并显式请求 INIT，使不兼容 begin 能在兼容视图中重放。Worker 同时向 UI 发送 `history-view-changed`，overlay 清空旧创建预览和远程选择后重新拉取。request-init 在 relay 默认 1000ms 限流下进行合并调度：窗口内只保留一个 trailing，发送时重新计算 lastSeen/openMols，cleanup 取消待发送请求。
 
 ## digest 与视图感知自愈
 

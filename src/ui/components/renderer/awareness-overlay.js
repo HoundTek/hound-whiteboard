@@ -269,6 +269,11 @@ class AwarenessOverlay {
       case "mol-abort":
         this.#applyMolMessage(message.source, message.data);
         return;
+      case "history-view-changed":
+        this.#clearAllRemotePresence();
+        this.#groups = [];
+        void this.refresh();
+        return;
       case "peer-left":
         this.#dropRemoteCursor(message.source);
         this.#dropSelectionRegion(message.source);

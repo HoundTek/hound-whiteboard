@@ -390,6 +390,46 @@ describe("AwarenessOverlay", () => {
     overlay.stop();
   });
 
+  test("历史视图切换清除创建中的预览", async () => {
+    const boardApi = createMockBoardApi();
+    const viewport = createMockViewport();
+    const overlay = new AwarenessOverlay({ boardApi, viewport });
+    overlay.start();
+    await overlay.refresh();
+    const provider = viewport.registerUiOverlayProvider.mock.calls[0][0];
+
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-begin",
+      source: "dev-b",
+      data: {
+        kind: "mol-begin",
+        molId: "dev-b/mol-view",
+        groupId: "main",
+        baseParentIds: [],
+        entries: [{
+          objectId: "b/view",
+          create: {
+            type: "StrokeObject",
+            position: { x: 100, y: 100 },
+            property: { width: 2 },
+            data: { points: [{ x: 0, y: 0 }] },
+          },
+        }],
+      },
+    });
+    expect(provider().some((entry) => entry.objectId === "b/view")).toBe(true);
+
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "history-view-changed",
+      data: { groupId: null },
+    });
+
+    expect(provider().some((entry) => entry.objectId === "b/view")).toBe(false);
+    overlay.stop();
+  });
+
   test("重复 begin、重复或乱序 seq 不重复 append，结束后旧 begin 不复活", async () => {
     const boardApi = createMockBoardApi();
     const viewport = createMockViewport();

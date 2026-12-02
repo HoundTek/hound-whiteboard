@@ -91,9 +91,10 @@ async function until(predicate, label) {
  * 创建对等端（内核 + 协调器直连中继）
  * @param {string} source - 端标识
  * @param {number} port - 中继端口
+ * @param {Object} [options={}] - 协调器附加选项
  * @returns {Promise<Object>} 对等端
  */
-async function connectPeer(source, port) {
+async function connectPeer(source, port, options = {}) {
   const boardCore = new BoardCore({
     width: 800,
     height: 600,
@@ -107,6 +108,7 @@ async function connectPeer(source, port) {
     boardApi: api,
     url: `ws://127.0.0.1:${port}`,
     boardId: "test-room",
+    ...options,
   });
   await coordinator.connect();
   return { boardCore, api, coordinator };
@@ -529,7 +531,7 @@ describe("CoreWorker 同步接线", () => {
     }
   });
 
-  test("切到未分组视图后拒绝旧组预览并接受显式 null 组预览", async () => {
+  test("未分组视图拒绝其他组及远端 null 组预览", async () => {
     const restoreCanvas = installNoopOffscreenCanvas();
     const previewSpy = jest.spyOn(ViewportRenderer.prototype, "setPreviewPosition");
     const host = new FakeWorkerHost();
@@ -553,36 +555,69 @@ describe("CoreWorker 同步接线", () => {
       await rpc(host, "unfollowGroup", {});
       const unfollowed = await rpc(host, "queryHistory", {});
       expect(unfollowed.groupId).toBeNull();
-      expect(unfollowed.viewCursor.groupId).toBe("main");
+      await until(
+        () => host.postedMessages.some(
+          (message) => message.awarenessType === "history-view-changed",
+        ),
+        "视图切换已通知 UI 清理预览",
+      );
 
+      const blockedBegins = [
+        {
+          kind: "mol-begin",
+          molId: "peer/main-mol",
+          groupId: "main",
+          baseParentIds: [],
+          entries: [{ objectId: "peer/main", create: { position: { x: 10, y: 0 } } }],
+        },
+        {
+          kind: "mol-begin",
+          molId: "peer/free-mol",
+          groupId: null,
+          baseParentIds: [],
+          entries: [{ objectId: "peer/free", create: { position: { x: 20, y: 0 } } }],
+        },
+      ];
+      for (const begin of blockedBegins) {
+        peer.coordinator.sendAwareness(begin);
+        peer.coordinator.sendAwareness({
+          kind: "mol-end",
+          molId: begin.molId,
+          groupId: begin.groupId,
+          baseParentIds: begin.baseParentIds,
+        });
+      }
+      await until(
+        () => blockedBegins.every((begin) => host.postedMessages.some(
+          (message) =>
+            message.awarenessType === "mol-end" &&
+            message.data?.molId === begin.molId
+        )),
+        "未分组状态下不兼容 begin 已处理，结束消息仅用于到达屏障",
+      );
+
+      await rpc(host, "refollowGroup", { groupId: "main" });
       peer.coordinator.sendAwareness({
         kind: "mol-begin",
-        molId: "peer/main-mol",
+        molId: "peer/current-mol",
         groupId: "main",
         baseParentIds: [],
-        entries: [{ objectId: "peer/main", create: { position: { x: 10, y: 0 } } }],
-      });
-      await until(
-        () => host.postedMessages.some((message) =>
-          message.awarenessType === "mol-begin" && message.source === "peer"
-        ),
-        "旧组 begin 已送达",
-      );
-      expect(previewSpy.mock.calls).not.toContainEqual(["peer/main", { x: 10, y: 0 }]);
-
-      peer.coordinator.sendAwareness({
-        kind: "mol-begin",
-        molId: "peer/free-mol",
-        groupId: null,
-        baseParentIds: [],
-        entries: [{ objectId: "peer/free", create: { position: { x: 20, y: 0 } } }],
+        entries: [{ objectId: "peer/current", create: { position: { x: 30, y: 0 } } }],
       });
       await until(
         () => previewSpy.mock.calls.some(([id, position]) =>
-          id === "peer/free" && position.x === 20
+          id === "peer/current" && position.x === 30
         ),
-        "显式 null 组预览进入未分组视图",
+        "重新加入 main 后兼容预览正常显示",
       );
+
+      for (const objectId of ["peer/main", "peer/free"]) {
+        expect(previewSpy.mock.calls.some(([id]) => id === objectId)).toBe(false);
+      }
+      const forwardedIds = host.postedMessages
+        .filter((message) => message.awarenessType === "mol-begin")
+        .map((message) => message.data?.molId);
+      expect(forwardedIds).toEqual(["peer/current-mol"]);
     } finally {
       await rpc(host, "destroyBoard").catch(() => {});
       previewSpy.mockRestore();
@@ -671,6 +706,120 @@ describe("CoreWorker 同步接线", () => {
     }
   });
 
+  test("不同组的光标不显示，旧消息缺省按 main 兼容", async () => {
+    const host = new FakeWorkerHost();
+    try {
+      server = createRelayServer({ port: 0 });
+      await server.ready;
+      const runtime = new CoreWorkerRuntime(host);
+      runtime.start();
+      await rpc(host, "createBoard", {
+        width: 800,
+        height: 600,
+        source: "worker",
+        syncUrl: `ws://127.0.0.1:${server.port}`,
+        boardId: "test-room",
+      });
+      const peer = await connectPeer("peer", server.port);
+      peers = [peer];
+
+      peer.coordinator.sendAwareness({
+        kind: "cursor", groupId: "group:other", point: { x: 1, y: 0 },
+      });
+      peer.coordinator.sendAwareness({ kind: "cursor", point: { x: 2, y: 0 } });
+      await until(
+        () => host.postedMessages.some(
+          (message) => message.awarenessType === "cursor" && message.data?.point?.x === 2,
+        ),
+        "同组旧格式光标正常转发",
+      );
+
+      await rpc(host, "unfollowGroup", {});
+      peer.coordinator.sendAwareness({
+        kind: "cursor", groupId: "main", point: { x: 3, y: 0 },
+      });
+      peer.coordinator.sendAwareness({
+        kind: "cursor", groupId: null, point: { x: 4, y: 0 },
+      });
+      peer.coordinator.sendAwareness({
+        kind: "mol-end",
+        molId: "peer/cursor-barrier",
+        groupId: null,
+        baseParentIds: [],
+      });
+      await until(
+        () => host.postedMessages.some(
+          (message) =>
+            message.awarenessType === "mol-end" &&
+            message.data?.molId === "peer/cursor-barrier"
+        ),
+        "未分组状态下的光标已处理",
+      );
+      await rpc(host, "refollowGroup", { groupId: "main" });
+      peer.coordinator.sendAwareness({
+        kind: "cursor", groupId: "main", point: { x: 6, y: 0 },
+      });
+      await until(
+        () => host.postedMessages.some(
+          (message) => message.awarenessType === "cursor" && message.data?.point?.x === 6,
+        ),
+        "回到 main 后同组光标恢复显示",
+      );
+
+      const points = host.postedMessages
+        .filter((message) => message.awarenessType === "cursor")
+        .map((message) => message.data?.point?.x);
+      expect(points).toEqual([2, 6]);
+    } finally {
+      await rpc(host, "destroyBoard").catch(() => {});
+    }
+  });
+
+  test("未分组本端光标不广播，回组后携带 main 组标记", async () => {
+    const host = new FakeWorkerHost();
+    const onAwareness = jest.fn();
+    try {
+      server = createRelayServer({ port: 0 });
+      await server.ready;
+      const runtime = new CoreWorkerRuntime(host);
+      runtime.start();
+      await rpc(host, "createBoard", {
+        width: 800,
+        height: 600,
+        source: "worker",
+        syncUrl: `ws://127.0.0.1:${server.port}`,
+        boardId: "test-room",
+      });
+      const peer = await connectPeer("peer", server.port, { onAwareness });
+      peers = [peer];
+      await rpc(host, "unfollowGroup", {});
+
+      host.emit({
+        type: "awareness-send",
+        data: { kind: "cursor", point: { x: 1, y: 0 } },
+      });
+      await rpc(host, "refollowGroup", { groupId: "main" });
+      host.emit({
+        type: "awareness-send",
+        data: { kind: "cursor", point: { x: 2, y: 0 } },
+      });
+
+      await until(
+        () => onAwareness.mock.calls.some(([{ data }]) =>
+          data.kind === "cursor" && data.point?.x === 2
+        ),
+        "回组后的光标已广播",
+      );
+      const cursors = onAwareness.mock.calls
+        .map(([message]) => message.data)
+        .filter((data) => data.kind === "cursor");
+      expect(cursors).toHaveLength(1);
+      expect(cursors[0]).toMatchObject({ groupId: "main", point: { x: 2, y: 0 } });
+    } finally {
+      await rpc(host, "destroyBoard").catch(() => {});
+    }
+  });
+
   test("默认 INIT 限流下不兼容 begin 在远端 branch 后恢复渲染", async () => {
     const restoreCanvas = installNoopOffscreenCanvas();
     const previewSpy = jest.spyOn(ViewportRenderer.prototype, "setPreviewPosition");
@@ -732,7 +881,7 @@ describe("CoreWorker 同步接线", () => {
       );
       expect(host.postedMessages.filter((message) =>
         message.awarenessType === "mol-begin" && message.data?.molId === molId
-      ).length).toBeGreaterThanOrEqual(2);
+      ).length).toBe(1);
 
       const beginCount = host.postedMessages.filter((message) =>
         message.awarenessType === "mol-begin" && message.data?.molId === molId
