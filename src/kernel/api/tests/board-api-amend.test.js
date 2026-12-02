@@ -9,6 +9,8 @@
 
 import { BoardApi } from "../board-api.js";
 import { BoardCore } from "../../board/board-core.js";
+import { canApplyPreview } from "../../../host/sync/preview-version-compat.js";
+import { compareRecords } from "../../hit/operation.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";
 
@@ -63,6 +65,7 @@ describe("amend 分子生命周期事件", () => {
     await api.addActiveObjects(["a/1"]);
 
     const messages = collectAmends(boardCore);
+    const baseParentIds = api.queryHistory().writeParentIds;
 
     const molId = api.beginMol(["a/1"]);
     api.amendMol(molId, { "a/1": { position: { x: 5, y: 5 } } });
@@ -87,7 +90,18 @@ describe("amend 分子生命周期事件", () => {
       entries: [{ objectId: "a/1", patch: { position: { x: 5, y: 5 } } }],
     });
     expect(messages[2].seq).toBe(2);
-    expect(messages[3]).toEqual({ kind: "end-mol", molId });
+    expect(messages.every((message) =>
+      message.source === "a" &&
+      message.groupId === "main" &&
+      message.baseParentIds.length === 1 &&
+      message.baseParentIds[0] === baseParentIds[0]
+    )).toBe(true);
+    expect(messages[3]).toMatchObject({
+      kind: "end-mol",
+      molId,
+      groupId: "main",
+      baseParentIds,
+    });
   });
 
   test("创建型分子：begin-mol 携带 create 初始快照（对端画创建中形态）", () => {
@@ -184,7 +198,7 @@ describe("amend 分子生命周期事件", () => {
       "amend",
       "abort-mol",
     ]);
-    expect(messages[2]).toEqual({ kind: "abort-mol", molId });
+    expect(messages[2]).toMatchObject({ kind: "abort-mol", molId });
     expect(api.queryObject("a/1").position).toEqual({ x: 0, y: 0 });
   });
 
@@ -193,6 +207,7 @@ describe("amend 分子生命周期事件", () => {
     await createStroke(api, "a/1");
     await api.addActiveObjects(["a/1"]);
 
+    const baseParentIds = api.queryHistory().writeParentIds;
     const molId = api.beginMol(["a/1"]);
     api.amendMol(molId, { "a/1": { position: { x: 1, y: 0 } } });
     api.amendMol(molId, { "a/1": { position: { x: 2, y: 0 } } });
@@ -200,8 +215,20 @@ describe("amend 分子生命周期事件", () => {
 
     // 水位 1 之后：第 2、3 段
     const since = api.queryMolAmendSince(molId, 1);
-    expect(since.molId).toBe(molId);
-    expect(since.seq).toBe(3);
+    expect(since).toMatchObject({
+      molId,
+      source: "a",
+      groupId: "main",
+      baseParentIds,
+      seq: 3,
+    });
+    expect(api.queryOpenMols()[0]).toMatchObject({
+      molId,
+      source: "a",
+      groupId: "main",
+      baseParentIds,
+      seq: 3,
+    });
     expect(since.entries[0].before.position).toEqual({ x: 0, y: 0 });
     expect(since.amends.map((frame) => frame.seq)).toEqual([2, 3]);
 
@@ -231,6 +258,160 @@ describe("amend 分子生命周期事件", () => {
     });
 
     expect(messages).toHaveLength(0);
+  });
+
+  test("多父 begin 后汇合为单父，begin/amend/end/abort 都冻结组与真实父集合", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await a.api.addActiveObjects(["a/base"]);
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await createStroke(a.api, "a/2");
+    await createStroke(b.api, "b/1");
+    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON());
+    const baseParentIds = a.api.queryHistory().writeParentIds;
+    expect(baseParentIds).toHaveLength(2);
+
+    const messages = collectAmends(a.boardCore);
+    const endedMol = a.api.beginMol(["a/base"]);
+    const abortedMol = a.api.beginMol(["a/base"]);
+    for (const message of messages) {
+      expect(message).toMatchObject({
+        kind: "begin-mol",
+        source: "a",
+        groupId: "main",
+        baseParentIds,
+      });
+    }
+
+    await createStroke(a.api, "a/3");
+    const joined = a.boardCore.operationLog.toArray().at(-1);
+    expect(a.api.queryHistory().writeParentIds).toEqual([joined.id]);
+    a.api.amendMol(endedMol, { "a/base": { position: { x: 5, y: 5 } } });
+    a.api.amendMol(abortedMol, { "a/base": { position: { x: 7, y: 7 } } });
+    for (const molId of [endedMol, abortedMol]) {
+      expect(a.api.queryOpenMols().find((mol) => mol.molId === molId)).toMatchObject({
+        groupId: "main",
+        baseParentIds,
+      });
+      expect(a.api.queryMolAmendSince(molId, 0)).toMatchObject({
+        groupId: "main",
+        baseParentIds,
+        amends: [expect.objectContaining({ seq: 1 })],
+      });
+    }
+    a.api.endMol(endedMol);
+    a.api.abortMol(abortedMol);
+
+    expect(messages.map((message) => message.kind)).toEqual([
+      "begin-mol",
+      "begin-mol",
+      "amend",
+      "amend",
+      "end-mol",
+      "abort-mol",
+    ]);
+    for (const message of messages) {
+      expect(message.groupId).toBe("main");
+      expect(message.baseParentIds).toEqual(baseParentIds);
+      expect(message.baseVersionId).toBeUndefined();
+    }
+    expect(a.api.queryOpenMols()).toEqual([]);
+  });
+
+  test("真实 unfollow 后 groupId:null 贯穿 begin/amend/end/abort", async () => {
+    const { boardCore, api } = createEnd("a");
+    await createStroke(api, "a/1");
+    await api.addActiveObjects(["a/1"]);
+    await api.unfollowGroup();
+    const baseParentIds = api.queryHistory().writeParentIds;
+    const messages = collectAmends(boardCore);
+    const endedMol = api.beginMol(["a/1"]);
+    const abortedMol = api.beginMol(["a/1"]);
+    api.amendMol(endedMol, { "a/1": { position: { x: 3, y: 3 } } });
+    api.amendMol(abortedMol, { "a/1": { position: { x: 4, y: 4 } } });
+
+    for (const mol of api.queryOpenMols()) {
+      expect(mol.groupId).toBeNull();
+      expect(mol.baseParentIds).toEqual(baseParentIds);
+    }
+    for (const molId of [endedMol, abortedMol]) {
+      expect(api.queryMolAmendSince(molId, 0).groupId).toBeNull();
+    }
+    api.endMol(endedMol);
+    api.abortMol(abortedMol);
+
+    expect(messages.map((message) => message.kind)).toEqual([
+      "begin-mol",
+      "begin-mol",
+      "amend",
+      "amend",
+      "end-mol",
+      "abort-mol",
+    ]);
+    expect(messages.every((message) => message.groupId === null)).toBe(true);
+    expect(messages.every((message) =>
+      message.baseParentIds.length === baseParentIds.length &&
+      message.baseParentIds.every((id, index) => id === baseParentIds[index])
+    )).toBe(true);
+  });
+
+  test("双方同时创建：一方先提交后另一方预览仍兼容", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    const aObject = a.api.createObject("StrokeObject", {
+      id: "a/new",
+      position: { x: 0, y: 0 },
+      data: { points: [{ x: 0, y: 0 }] },
+    });
+    const bObject = b.api.createObject("StrokeObject", {
+      id: "b/new",
+      position: { x: 20, y: 0 },
+      data: { points: [{ x: 0, y: 0 }] },
+    });
+    const aMol = a.api.beginMol([aObject], { create: true });
+    const bMol = b.api.beginMol([bObject], { create: true });
+
+    a.api.endMol(aMol);
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    const view = b.api.queryHistory().versions.find(
+      (version) => version.id === b.api.queryHistory().writeParentIds[0],
+    );
+    expect(canApplyPreview(new Set(view.operationIds), "main", "main", ["a/op-1"])).toBe(true);
+
+    b.api.endMol(bMol);
+    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON());
+    expect(a.boardCore.getObjectById("a/new")).toBeDefined();
+    expect(a.boardCore.getObjectById("b/new")).toBeDefined();
+    expect(b.boardCore.getObjectById("a/new")).toBeDefined();
+    expect(b.boardCore.getObjectById("b/new")).toBeDefined();
+  });
+
+  test("双方修改同一对象：最终按全量快照全序 LWW 收敛", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/1");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await a.api.addActiveObjects(["a/1"]);
+    await b.api.addActiveObjects(["a/1"]);
+    const aMol = a.api.beginMol(["a/1"]);
+    const bMol = b.api.beginMol(["a/1"]);
+    a.api.amendMol(aMol, { "a/1": { position: { x: 100, y: 0 } } });
+    b.api.amendMol(bMol, { "a/1": { position: { x: 200, y: 0 } } });
+    a.api.endMol(aMol);
+    b.api.endMol(bMol);
+    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+
+    const latestModify = a.boardCore.operationLog.toArray()
+      .filter((record) => record.type === "modify-object")
+      .sort(compareRecords)
+      .at(-1);
+    const expectedX = latestModify.payload.after.position.x;
+    expect(a.boardCore.getObjectById("a/1").position.x).toBe(expectedX);
+    expect(b.boardCore.getObjectById("a/1").position.x).toBe(expectedX);
   });
 
   test("回放路径不发射 amend（防回环）", async () => {

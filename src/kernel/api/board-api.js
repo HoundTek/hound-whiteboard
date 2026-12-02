@@ -12,12 +12,20 @@
 import { deserialize } from "../objects/object-deserializer.js";
 import {
   OPERATION_TYPES,
-  OPERATION_EFFECT_KINDS,
-  getOperationEffectKind,
   compareRecords,
+  WHITEBOARD_OPERATION_TYPES,
   validateOperation,
   normalizeOperationRecord,
+  parseOperationId,
 } from "../hit/operation.js";
+import { HistoryGraph } from "../history/history-graph.js";
+import { HistoryProjection } from "../history/history-projection.js";
+import { HistoryCursor } from "../history/history-cursor.js";
+import { FollowGroupRegistry } from "../history/follow-group-registry.js";
+import { PersistentOperationSet } from "../history/operation-set.js";
+import { resolveOperationActivation, resolveUndoRegistry, getUndoTargetOperationIds } from "../history/operation-activation.js";
+import { VersionCheckpointStore } from "../history/version-checkpoint-store.js";
+import { BoardCore, restoreHistoryGraph } from "../board/board-core.js";
 import { Matrix, Vector } from "../utils/math.js";
 import { canonicalJson } from "../utils/canonical-json.js";
 import { BoardProjection } from "../projection/board-projection.js";
@@ -32,10 +40,7 @@ import { IncrementalIdPool } from "../utils/incremental-id-pool.js";
 import { intersectsRanges, RectangleRange } from "../range/index.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { Chunk } from "../chunk/chunk.js";
-import {
-  collectRecordChunkIds,
-  resolveUndoTarget,
-} from "./undo-transition.js";
+import { collectRecordChunkIds } from "./undo-transition.js";
 import {
   ANONYMOUS_CHOICE_NAME,
   isValidChoiceName,
@@ -83,6 +88,46 @@ function sameOperationRecord(a, b) {
 }
 
 /**
+ * 归一化对象投影供恢复快照证明比较
+ * @param {{location: "objects"|"trash"|"absent", data?: Object, chunks?: Array}} projection - 对象投影
+ * @returns {Object} 可序列化投影
+ */
+function normalizeProjectionForComparison(projection) {
+  return {
+    location: projection.location,
+    ...(projection.data === undefined ? {} : { data: projection.data }),
+    ...(projection.location === "trash"
+      ? {
+        chunks: (projection.chunks ?? []).map((entry) => ({
+          ...entry,
+          below: [...(entry.below ?? [])],
+          above: [...(entry.above ?? [])],
+        })),
+      }
+      : {}),
+  };
+}
+
+/**
+ * 读取单个对象在静态图中的层序签名
+ * @param {Array<[number, Object]>} graphs - 区块图条目
+ * @param {string} objectId - 对象 id
+ * @returns {Array} 排序后的层序签名
+ */
+function layerSignatureOf(graphs, objectId) {
+  const entries = [];
+  for (const [chunkId, graph] of graphs) {
+    if (!graph?.hasNode(objectId)) continue;
+    entries.push([
+      chunkId,
+      [...graph.predecessors(objectId)].sort(),
+      [...graph.neighbors(objectId)].sort(),
+    ]);
+  }
+  return entries.sort(([left], [right]) => left - right);
+}
+
+/**
  * 计算对象当前的世界坐标包围矩形
  * @param {import("../objects/basic-obj.js").BasicObject} obj - 对象实例
  * @returns {import("../range/index.js").RectangleRange | null} 世界包围矩形
@@ -125,11 +170,74 @@ class BoardApi {
   #pendingObjectRepairs = new Map();
 
   /**
+   * 已创建但尚未写入操作日志的本地对象
+   * @type {Set<string>}
+   * @private
+   */
+  #pendingObjectCreations = new Set();
+
+  /**
    * 等待区块元数据加载后修复的层序投影
    * @type {Map<number, DirectedGraph|undefined>}
    * @private
    */
   #pendingLayerRepairs = new Map();
+
+  /**
+   * 共享历史 DAG
+   * @type {HistoryGraph}
+   * @private
+   */
+  #historyGraph;
+
+  /**
+   * 历史版本投影器
+   * @type {HistoryProjection}
+   * @private
+   */
+  #historyProjection;
+
+  /**
+   * Follow group 注册表
+   * @type {FollowGroupRegistry}
+   * @private
+   */
+  #followGroupRegistry;
+
+  /**
+   * 本地历史游标
+   * @type {HistoryCursor}
+   * @private
+   */
+  #historyCursor;
+
+  /**
+   * 最近一次已通知或普通推进的历史视图签名
+   * @type {string|undefined}
+   * @private
+   */
+  #lastHistoryViewSignature;
+
+  /**
+   * 远端记录写入日志的嵌套深度
+   * @type {number}
+   * @private
+   */
+  #remoteRecordDepth = 0;
+
+  /**
+   * 独立只读预览 BoardCore
+   * @type {BoardCore|null}
+   * @private
+   */
+  #previewBoardCore = null;
+
+  /**
+   * 历史版本检查点
+   * @type {VersionCheckpointStore}
+   * @private
+   */
+  #historyCheckpoints = new VersionCheckpointStore();
 
   /**
    * 数据擦除的串行队列
@@ -155,7 +263,7 @@ class BoardApi {
    * 进行中的增量式分子表
    * @description molId -> 分子状态（supraKey 归属、逐对象 before 快照与序列水位）；
    * amend 流的唯一载体，endMol 物化或 abortMol 丢弃后移除。原子（帧增量）永不落盘。
-   * @type {Map<string, { supraKey: ?string, create: boolean, objects: Map<string, { before: ?Object, create: ?Object }>, seq: number, history: Array<{seq: number, entries: Object[]}> }>}
+   * @type {Map<string, { supraKey: ?string, create: boolean, objects: Map<string, { before: ?Object, create: ?Object }>, seq: number, history: Array<{seq: number, entries: Object[]}>, groupId: ?string, baseParentIds: string[] }>}
    * @private
    */
   #mols = new Map();
@@ -190,12 +298,238 @@ class BoardApi {
    */
   constructor(boardCore) {
     this.#boardCore = boardCore;
+    this.#historyGraph = boardCore.historyGraph;
+    this.#followGroupRegistry = new FollowGroupRegistry({
+      log: boardCore.operationLog,
+      historyGraph: this.#historyGraph,
+    });
+    this.#historyCursor = new HistoryCursor({
+      historyGraph: this.#historyGraph,
+      registry: this.#followGroupRegistry,
+      source: boardCore.hitCommitter.source,
+    });
+    this.#lastHistoryViewSignature = this.#currentHistoryViewSignature();
     this.#projection = new BoardProjection(boardCore, {
+      operationSet: this.#historyCursor.getOperationSet(),
       onChunkLoad: (chunkId) => {
         this.#repairPendingObjectsForChunk(chunkId);
         this.#repairPendingLayerForChunk(chunkId);
       },
     });
+    this.#historyProjection = new HistoryProjection({
+      log: boardCore.operationLog,
+      width: boardCore.width,
+      height: boardCore.height,
+    });
+    boardCore.setVersionContextProvider(({ recordId, source, effect }) =>
+      this.#versionContextFor(recordId, source, effect),
+    );
+    boardCore.operationLog.onAppend((record) => {
+      const previousGroupId = this.#historyCursor.groupId;
+      const previousOperationSet = this.#historyCursor.getOperationSet();
+      this.#historyGraph.applyRecord(record);
+      this.#followGroupRegistry.applyRecord(record);
+      this.#historyCursor.advanceLocal(record, { local: this.#remoteRecordDepth === 0 });
+      const operationSet = this.#historyCursor.getOperationSet();
+      const groupChanged = previousGroupId !== this.#historyCursor.groupId;
+      if (groupChanged) {
+        const snapshot = this.#historyProjection.project(operationSet).snapshot();
+        this.#materializeSnapshot(snapshot, operationSet);
+      } else if (previousOperationSet.rootHash !== operationSet.rootHash) {
+        this.#projection.applyHistoryChange({ record, operationSet });
+      } else {
+        return;
+      }
+      this.#applyActivityRecord(record);
+      this.#reconcileStateFromProjection({ allowOpenMols: true });
+      if (
+        groupChanged ||
+        record.type === OPERATION_TYPES.MERGE_VERSION ||
+        record.type === OPERATION_TYPES.RESTORE_VERSION
+      ) {
+        this.#emitHistoryViewChanged();
+      } else {
+        this.#lastHistoryViewSignature = this.#currentHistoryViewSignature();
+      }
+    });
+    if (
+      boardCore.chunkLoaded.size > 0 ||
+      boardCore.objectLoaded.size > 0 ||
+      boardCore.trash.size > 0
+    ) {
+      this.#reconcileStateFromProjection({ startup: true });
+    }
+  }
+
+  /**
+   * 计算提交记录的版本上下文
+   * @param {string} recordId - 新记录 id
+   * @param {string} source - 记录来源
+   * @param {Object} [effect={}] - 效果摘要，可显式指定 parentIds 与 groupId
+   * @returns {{parentIds: string[], groupId: ?string, operationSetRoot: string, sourceWatermark: Object<string, number>}} 版本上下文
+   * @private
+   */
+  #versionContextFor(recordId, source, effect = {}) {
+    const parentIds = effect.parentIds === undefined
+      ? this.#historyCursor.getWriteParentIds()
+      : [...new Set(effect.parentIds)];
+    let operationSet = new PersistentOperationSet();
+    const sourceWatermark = new Map();
+    for (const parentId of parentIds) {
+      const parent = this.#requireHistoryVersion(parentId);
+      operationSet = operationSet.union(parent.operationSet);
+      for (const [parentSource, watermark] of Object.entries(parent.sourceWatermark)) {
+        sourceWatermark.set(parentSource, Math.max(
+          sourceWatermark.get(parentSource) ?? 0,
+          watermark,
+        ));
+      }
+    }
+    sourceWatermark.set(source, Math.max(
+      sourceWatermark.get(source) ?? 0,
+      parseOperationId(recordId)?.n ?? 0,
+    ));
+    return {
+      parentIds,
+      groupId: effect.groupId === undefined ? this.#historyCursor.groupId : effect.groupId,
+      operationSetRoot: operationSet.add(recordId).rootHash,
+      sourceWatermark: Object.fromEntries(sourceWatermark),
+    };
+  }
+
+  /**
+   * 读取并校验历史版本
+   * @param {string} versionId - 版本 id
+   * @returns {Object} 版本节点
+   * @private
+   */
+  #requireHistoryVersion(versionId) {
+    const version = this.#historyGraph.getVersion(versionId);
+    if (version === undefined) throw new Error(`历史版本不存在：${versionId}`);
+    return version;
+  }
+
+  /**
+   * 获取历史版本纯数据快照
+   * @param {string} versionId - 版本 id
+   * @returns {Object} 完整快照
+   * @private
+   */
+  #snapshotOf(versionId) {
+    const version = this.#requireHistoryVersion(versionId);
+    return this.#historyProjection.project(version.operationSet).snapshot();
+  }
+
+  /**
+   * 将纯数据快照物化到权威 BoardCore
+   * @param {Object} snapshot - 完整快照
+   * @param {PersistentOperationSet} [operationSet] - 快照对应的操作集
+   * @returns {void}
+   * @private
+   */
+  #materializeSnapshot(snapshot, operationSet) {
+    const boardCore = this.#boardCore;
+    const affectedChunks = new Set();
+    for (const obj of boardCore.getAllObjects()) {
+      this.#removeObjectEffect(obj.id, affectedChunks);
+    }
+    boardCore.trash.clear();
+    for (const { chunk } of boardCore.chunkLoaded.values()) {
+      if (!chunk?.objectManager) continue;
+      chunk.objectManager.staticGraph = new DirectedGraph();
+      chunk.objectManager.syncCoverIndexFromGraph();
+      affectedChunks.add(chunk);
+    }
+    boardCore.restoreSession(snapshot);
+    this.#projection.restoreDerived(snapshot, operationSet);
+    if (affectedChunks.size > 0) {
+      boardCore.aomRenderHooks.requestStaticRender([...affectedChunks]);
+    }
+    boardCore.activityEventBus.emit("hit-changed", { time: Date.now() });
+  }
+
+  /**
+   * 闭合本端全部在途增量式分子
+   * @returns {void}
+   * @private
+   */
+  #closeOpenMols() {
+    for (const molId of [...this.#mols.keys()]) this.endMol(molId);
+  }
+
+  /**
+   * 物化当前历史游标对应的完整操作集
+   * @returns {void}
+   * @private
+   */
+  #materializeCurrentHistory() {
+    const operationSet = this.#historyCursor.getOperationSet();
+    const snapshot = this.#historyProjection.project(operationSet).snapshot();
+    this.#materializeSnapshot(snapshot, operationSet);
+  }
+
+  /**
+   * 断言当前允许写入
+   * @returns {void}
+   * @private
+   */
+  #assertWriteAllowed() {
+    if (this.#previewBoardCore !== null) {
+      throw new Error("历史预览为只读，请先返回当前版本、创建分支或恢复版本");
+    }
+  }
+
+  /**
+   * 增量应用 choose/unchoose 及其生效 Undo/Redo 的活动效果
+   * @param {Object} record - 操作记录
+   * @returns {void}
+   * @private
+   */
+  #applyActivityRecord(record) {
+    const affectedChunks = new Set();
+    const apply = (type, objectId, source, choice) => {
+      if (type === OPERATION_TYPES.CHOOSE_OBJECT) {
+        this.#enterAomEffect(objectId, affectedChunks, source, choice);
+      } else {
+        this.#leaveAomEffect(objectId, affectedChunks, source);
+      }
+    };
+    if (
+      (record.type === OPERATION_TYPES.CHOOSE_OBJECT || record.type === OPERATION_TYPES.UNCHOOSE_OBJECT) &&
+      record.source !== this.#boardCore.hitCommitter.source
+    ) {
+      apply(record.type, record.payload.objectId, record.source, record.payload.choice);
+    } else if (record.type === OPERATION_TYPES.UNDO || record.type === OPERATION_TYPES.REDO) {
+      const operationSet = this.#currentHistoryOperationSet();
+      const active = resolveOperationActivation(operationSet, this.#boardCore.operationLog);
+      const registry = resolveUndoRegistry(operationSet, this.#boardCore.operationLog);
+      const undo = record.type === OPERATION_TYPES.UNDO ? record : this.#boardCore.operationLog.get(record.payload.targetUndoId);
+      if (!undo) return;
+      const effective = record.type === OPERATION_TYPES.UNDO
+        ? registry.get(record.id)?.effective === true
+        : active.get(record.id) === true;
+      if (!effective) return;
+      const targetIds = getUndoTargetOperationIds(undo, this.#boardCore.operationLog);
+      for (const targetId of record.type === OPERATION_TYPES.UNDO ? targetIds.reverse() : targetIds) {
+        const target = this.#boardCore.operationLog.get(targetId);
+        if (!target) continue;
+        if (
+          target.type !== OPERATION_TYPES.CHOOSE_OBJECT &&
+          target.type !== OPERATION_TYPES.UNCHOOSE_OBJECT
+        ) {
+          continue;
+        }
+        const type = record.type === OPERATION_TYPES.UNDO
+          ? target.type === OPERATION_TYPES.CHOOSE_OBJECT
+            ? OPERATION_TYPES.UNCHOOSE_OBJECT
+            : OPERATION_TYPES.CHOOSE_OBJECT
+          : target.type;
+        apply(type, target.payload.objectId, target.source, target.payload.choice);
+      }
+    }
+    if (affectedChunks.size > 0) {
+      this.#boardCore.aomRenderHooks.requestStaticRender([...affectedChunks]);
+    }
   }
 
   /**
@@ -257,12 +591,21 @@ class BoardApi {
   }
 
   /**
+   * 取当前视图使用的 BoardCore；历史预览时返回独立只读核心
+   * @returns {BoardCore} 当前视图核心
+   */
+  getBoardCore() {
+    return this.#previewBoardCore ?? this.#boardCore;
+  }
+
+  /**
    * 在 Engine 侧创建对象实例，注册到 AOM 动态图
    * @param {string} type - 对象类型名
    * @param {import("../types/board-api-types.js").CreateObjectProps} props - 创建属性
    * @returns {string} 新对象的 objectId
    */
   createObject(type, props) {
+    this.#assertWriteAllowed();
     const boardCore = this.#boardCore;
     const objectId = props?.id;
     if (objectId == null) {
@@ -283,8 +626,10 @@ class BoardApi {
       data: { ...(props?.data ?? {}) },
     });
 
+    this.#syncObjectCoverChunks(obj);
     boardCore.registerObjectInstance(obj);
     boardCore.activeObjectManager.add(new Set([obj]));
+    this.#pendingObjectCreations.add(objectId);
 
     return objectId;
   }
@@ -335,6 +680,7 @@ class BoardApi {
       // 列表增量追加（创建手势逐点追点走 amend 的载体）
       obj.appendListItem(patch.append.key, ...(patch.append.items ?? []));
     }
+    this.#syncObjectCoverChunks(obj);
     boardCore.aomRenderHooks.requestActiveRender([obj]);
   }
 
@@ -346,6 +692,7 @@ class BoardApi {
    * @returns {void}
    */
   modifyObject(objectId, patch) {
+    this.#assertWriteAllowed();
     this.#applyObjectPatch(this.#requireActiveObject(objectId), patch);
     this.#materializedMarks.delete(objectId);
   }
@@ -357,6 +704,7 @@ class BoardApi {
    * @returns {void}
    */
   modifyObjects(patches) {
+    this.#assertWriteAllowed();
     const items = Array.isArray(patches) ? patches : [];
     for (const { objectId, patch } of items) {
       if (objectId == null || !patch) continue;
@@ -373,6 +721,7 @@ class BoardApi {
    * @returns {void}
    */
   appendListItem(objectId, key, items) {
+    this.#assertWriteAllowed();
     const obj = this.#requireActiveObject(objectId);
     obj.appendListItem(key, ...(items ?? []));
     this.#materializedMarks.delete(objectId);
@@ -388,6 +737,7 @@ class BoardApi {
    * @returns {void}
    */
   replaceListItem(objectId, key, index, item) {
+    this.#assertWriteAllowed();
     const obj = this.#requireActiveObject(objectId);
     obj.replaceListItem(key, index, item);
     this.#materializedMarks.delete(objectId);
@@ -426,12 +776,15 @@ class BoardApi {
       });
     }
     const molId = boardCore.hitCommitter.allocateMolId();
+    const baseParentIds = this.#historyCursor.getWriteParentIds();
     this.#mols.set(molId, {
       supraKey: options.supraKey ?? null,
       create: options.create === true,
       objects,
       seq: 0,
       history: [],
+      groupId: this.#historyCursor.groupId,
+      baseParentIds,
     });
     this.#emitAmend({
       kind: "begin-mol",
@@ -456,6 +809,7 @@ class BoardApi {
    * @returns {boolean} 分子是否仍在进行中
    */
   amendMol(molId, patchesByObject) {
+    this.#assertWriteAllowed();
     const mol = this.#mols.get(molId);
     if (mol === undefined) {
       return false;
@@ -485,6 +839,7 @@ class BoardApi {
    * @returns {boolean} 分子是否仍在进行中（false 表示本就未开启或已关闭）
    */
   endMol(molId) {
+    this.#assertWriteAllowed();
     const mol = this.#mols.get(molId);
     if (mol === undefined) {
       return false;
@@ -506,6 +861,7 @@ class BoardApi {
           supraKey: mol.supraKey ?? undefined,
           molId,
         });
+        this.#pendingObjectCreations.delete(objectId);
         // 创建型物化水位：后续 commitObjects 凭此跳过重复的增加对象分子
         this.#materializedMarks.add(objectId);
         continue;
@@ -524,7 +880,12 @@ class BoardApi {
       });
       this.#materializedMarks.add(objectId);
     }
-    this.#emitAmend({ kind: "end-mol", molId });
+    this.#emitAmend({
+      kind: "end-mol",
+      molId,
+      groupId: mol.groupId,
+      baseParentIds: mol.baseParentIds,
+    });
     return true;
   }
 
@@ -535,6 +896,7 @@ class BoardApi {
    * @returns {boolean} 分子是否曾在进行中
    */
   abortMol(molId) {
+    this.#assertWriteAllowed();
     const mol = this.#mols.get(molId);
     if (mol === undefined) {
       return false;
@@ -548,6 +910,7 @@ class BoardApi {
         // 创建型中止：暂存对象随分子一并移除（尚未物化，无需记录）
         boardCore.activeObjectManager.discard(new Set([obj]));
         boardCore.objectLoaded.delete(objectId);
+      this.#pendingObjectCreations.delete(objectId);
         boardCore.unsetObjectCoverChunks(objectId);
         boardCore.markObjectRemoved(objectId);
         continue;
@@ -559,13 +922,18 @@ class BoardApi {
         data: state.before.data,
       });
     }
-    this.#emitAmend({ kind: "abort-mol", molId });
+    this.#emitAmend({
+      kind: "abort-mol",
+      molId,
+      groupId: mol.groupId,
+      baseParentIds: mol.baseParentIds,
+    });
     return true;
   }
 
   /**
    * 查询本端未闭合的增量式分子清单（断线重连对账用）
-   * @returns {Array<{ molId: string, supraKey: ?string, create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }> }>} 未闭合分子清单
+   * @returns {Array<{ molId: string, source: string, groupId: ?string, baseParentIds: string[], supraKey: ?string, create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }> }>} 未闭合分子清单
    */
   queryOpenMols() {
     const list = [];
@@ -575,6 +943,9 @@ class BoardApi {
         supraKey: mol.supraKey,
         create: mol.create,
         seq: mol.seq,
+        source: this.#boardCore.hitCommitter.source,
+        groupId: mol.groupId,
+        baseParentIds: [...mol.baseParentIds],
         entries: [...mol.objects].map(([objectId, state]) => ({
           objectId,
           before: state.before,
@@ -588,7 +959,7 @@ class BoardApi {
    * 取指定分子在给定 seq 水位之后的 amend 段（断线重连对账重发用）
    * @param {string} molId - 分子 id
    * @param {number} [sinceSeq=0] - 对端已持有的 seq 水位
-   * @returns {?{ molId: string, supraKey: ?string, create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }>, amends: Array<{ seq: number, entries: Array<{ objectId: string, patch: Object }> }> }} 重发载荷；分子不存在时为 null
+   * @returns {?{ molId: string, source: string, groupId: ?string, baseParentIds: string[], supraKey: ?string, create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }>, amends: Array<{ seq: number, entries: Array<{ objectId: string, patch: Object }> }> }} 重发载荷；分子不存在时为 null
    */
   queryMolAmendSince(molId, sinceSeq = 0) {
     const mol = this.#mols.get(molId);
@@ -600,6 +971,9 @@ class BoardApi {
       supraKey: mol.supraKey,
       create: mol.create,
       seq: mol.seq,
+      source: this.#boardCore.hitCommitter.source,
+      groupId: mol.groupId,
+      baseParentIds: [...mol.baseParentIds],
       entries: [...mol.objects].map(([objectId, state]) => {
         const entry = { objectId, before: state.before };
         if (state.create !== null) {
@@ -618,7 +992,15 @@ class BoardApi {
    * @private
    */
   #emitAmend(message) {
-    this.#boardCore.activityEventBus.emit("amend", message);
+    const mol = this.#mols.get(message.molId);
+    const groupId = mol === undefined ? message.groupId : mol.groupId;
+    const baseParentIds = mol === undefined ? message.baseParentIds : mol.baseParentIds;
+    this.#boardCore.activityEventBus.emit("amend", {
+      ...message,
+      source: this.#boardCore.hitCommitter.source,
+      groupId,
+      baseParentIds: Array.isArray(baseParentIds) ? [...baseParentIds] : [],
+    });
   }
 
   /**
@@ -629,6 +1011,7 @@ class BoardApi {
    * @returns {void}
    */
   removeListItem(objectId, key, index) {
+    this.#assertWriteAllowed();
     const obj = this.#requireActiveObject(objectId);
     obj.removeListItem(key, index);
     this.#boardCore.aomRenderHooks.requestActiveRender([obj]);
@@ -643,6 +1026,7 @@ class BoardApi {
    * @returns {void}
    */
   deleteObjects(objectIds, options = {}) {
+    this.#assertWriteAllowed();
     const boardCore = this.#boardCore;
     const ids = Array.isArray(objectIds) ? objectIds : [];
     const aom = boardCore.activeObjectManager;
@@ -676,6 +1060,7 @@ class BoardApi {
       deletePayloads.set(objectId, { data: snapshot, chunks: trashChunks });
 
       boardCore.objectLoaded.delete(objectId);
+      this.#pendingObjectCreations.delete(objectId);
       boardCore.unsetObjectCoverChunks(objectId);
       this.#chooseSnapshots.delete(objectId);
     }
@@ -1057,6 +1442,7 @@ class BoardApi {
           chunks: this.#captureLayerEdges(splitId),
           supraKey,
         });
+        this.#pendingObjectCreations.delete(splitId);
       }
 
       if (correctedChunks.size > 0) {
@@ -1086,6 +1472,7 @@ class BoardApi {
    * @returns {Promise<string[]>} 实际提交的对象 id（缺失的 id 被跳过，供调用方对账）
    */
   async commitObjects(objectIds, options = {}) {
+    this.#assertWriteAllowed();
     const boardCore = this.#boardCore;
     const ids = Array.isArray(objectIds) ? objectIds : [];
     const objects = ids
@@ -1165,6 +1552,7 @@ class BoardApi {
             chunks,
             supraKey,
           });
+          this.#pendingObjectCreations.delete(obj.id);
         }
       }
     } finally {
@@ -1190,6 +1578,7 @@ class BoardApi {
    * @returns {Promise<void>}
    */
   async addActiveObjects(objectIds, options = {}) {
+    this.#assertWriteAllowed();
     const boardCore = this.#boardCore;
     if (
       options.choice !== undefined &&
@@ -1210,6 +1599,10 @@ class BoardApi {
     const internalKey =
       options.supraKey === undefined ? this.#beginInternalSupra() : null;
     const supraKey = options.supraKey ?? internalKey;
+    const coveredBeforeChoose = new Map(objects.map((obj) => [
+      obj.id,
+      new Set((this.#captureLayerEdges(obj.id) ?? []).map((entry) => Number(entry.chunkId))),
+    ]));
     try {
       for (const obj of objects) {
         if (!hasStaticBoardObject(boardCore, obj.id)) continue;
@@ -1227,6 +1620,10 @@ class BoardApi {
         });
       }
       await boardCore.activeObjectManager.choose(new Set(objects));
+      for (const obj of objects) {
+        const covered = coveredBeforeChoose.get(obj.id);
+        if (covered?.size > 0) boardCore.setObjectCoverChunks(obj.id, covered);
+      }
     } finally {
       if (internalKey !== null) {
         committer.endSupra(internalKey);
@@ -1259,6 +1656,7 @@ class BoardApi {
    * @returns {void}
    */
   discardActiveObjects(objectIds, options = {}) {
+    this.#assertWriteAllowed();
     const boardCore = this.#boardCore;
     const ids = Array.isArray(objectIds) ? objectIds : [];
     const objects = ids
@@ -1330,6 +1728,7 @@ class BoardApi {
 
     for (const objectId of transientObjectIds) {
       boardCore.objectLoaded.delete(objectId);
+      this.#pendingObjectCreations.delete(objectId);
       boardCore.unsetObjectCoverChunks(objectId);
       boardCore.markObjectRemoved(objectId);
     }
@@ -1468,7 +1867,7 @@ class BoardApi {
   }
 
   /**
-   * 查询板概要信息（meta、日志规模、HEAD、对象与 trash 计数）
+   * 查询板概要信息（meta、日志规模、历史与本地 cursor、对象与 trash 计数）
    * @returns {Object} 板概要
    */
   queryBoardInfo() {
@@ -1477,10 +1876,8 @@ class BoardApi {
     return {
       boardConfig: meta.boardConfig,
       records: boardCore.operationLog.size,
-      head: boardCore.undoTree.head?.shareId ?? null,
-      chain: boardCore.undoTree
-        .getActiveChain()
-        .map((node) => node.shareId),
+      historyHash: boardCore.historyGraph.historyHash,
+      ...this.#queryCursorState(),
       objects: boardCore.getKnownObjectIds().size,
       trash: boardCore.trash.size,
       coreIdCounters: meta.coreIdCounters,
@@ -1489,11 +1886,32 @@ class BoardApi {
   }
 
   /**
+   * 导出可序列化的本地历史游标状态
+   * @returns {{following: boolean, groupId: ?string, viewCursor: Object, writeParentIds: string[], previewing: boolean}} 游标状态
+   * @private
+   */
+  #queryCursorState() {
+    const viewCursor = this.#historyCursor.getViewCursor();
+    return {
+      following: this.#historyCursor.following,
+      groupId: this.#historyCursor.groupId,
+      viewCursor: {
+        groupId: viewCursor.groupId,
+        parentIds: [...viewCursor.parentIds],
+        key: viewCursor.key,
+        operationSetRoot: viewCursor.operationSetRoot,
+      },
+      writeParentIds: this.#historyCursor.getWriteParentIds(),
+      previewing: this.#historyCursor.previewing,
+    };
+  }
+
+  /**
    * 列出活动与 trash 对象
    * @returns {{objects: Array<{id: string, type: string}>, trash: string[]}} 对象清单
    */
   queryObjectList() {
-    const boardCore = this.#boardCore;
+    const boardCore = this.getBoardCore();
     return {
       objects: boardCore.getKnownObjectEntries().map((entry) => ({
         id: entry.id,
@@ -1509,7 +1927,7 @@ class BoardApi {
    * @returns {Object|null} 序列化数据；对象不存在时为 null
    */
   queryObject(objectId) {
-    return this.#boardCore.getObjectById(objectId)?.serialize() ?? null;
+    return this.getBoardCore().getObjectById(objectId)?.serialize() ?? null;
   }
 
   /**
@@ -1536,68 +1954,286 @@ class BoardApi {
   }
 
   /**
-   * 查询时间回溯树结构
-   * @description 节点表为扁平先根遍历（子节点按时间标记升序），含活动链外的已撤销分支；
-   * CLI 等前端可凭 parentId/depth 排版缩进树。多记录节点（增量式分子/聚合节点）以 memberTypes 列出成员类型。
-   * @returns {{head: ?string, activeChain: string[], redoStack: Array<{targetId: string, previousHeadId: string}>, nodes: Array<{id: string, parentId: ?string, depth: number, type: ?string, memberTypes: ?string[], molId: ?string, supraId: ?string, source: ?string, active: boolean, isHead: boolean}>}} 树结构
+   * 以独立只读 BoardCore 预览历史版本
+   * @param {string} versionId - 目标版本 id
+   * @returns {Promise<{versionId: string, stateHash: string, layerHash: string}>} 预览摘要
    */
-  queryUndoTree() {
-    const boardCore = this.#boardCore;
-    const tree = boardCore.undoTree;
-    const activeChain = tree.getActiveChain().map((node) => node.shareId);
-    const activeIds = new Set(activeChain);
-    const recordById = new Map(
-      boardCore.operationLog.toJSON().map((record) => [record.id, record]),
+  async previewVersion(versionId) {
+    const projection = this.#historyProjection.project(
+      this.#requireHistoryVersion(versionId).operationSet,
     );
-    const nodes = [];
-    const stack = [tree.root];
-    while (stack.length > 0) {
-      const parent = stack.pop();
-      if (parent !== tree.root) {
-        const child = parent;
-        const record = recordById.get(child.shareId);
-        // 多记录节点（增量式分子/聚合节点）以节点 memberIds 为准展开成员类型；
-        // discard 型取消选择成员标注 (discard) 后缀
-        const memberTypes =
-          child.memberIds.length > 1
-            ? child.memberIds
-              .map((id) => {
-                const member = recordById.get(id);
-                if (member == null) return null;
-                return member.discard === true
-                  ? `${member.type}(discard)`
-                  : member.type;
-              })
-              .filter((type) => type !== null)
-            : null;
-        nodes.push({
-          id: child.shareId,
-          parentId: child.parent?.shareId ?? null,
-          depth: child.depth,
-          type:
-            record == null
-              ? null
-              : record.discard === true
-                ? `${record.type}(discard)`
-                : record.type,
-          memberTypes,
-          molId: child.molId,
-          supraId: child.supraId,
-          source: record?.source ?? null,
-          active: activeIds.has(child.shareId),
-          isHead: child === tree.head,
-        });
-      }
-      for (let index = parent.children.length - 1; index >= 0; index -= 1) {
-        stack.push(parent.children[index]);
-      }
-    }
+    this.#previewBoardCore = new BoardCore({
+      width: this.#boardCore.width,
+      height: this.#boardCore.height,
+      source: "__preview__",
+      chunkUnload: false,
+    });
+    this.#previewBoardCore.restoreSession(projection.snapshot());
+    this.#historyCursor.preview(versionId);
+    this.#emitHistoryViewChanged();
     return {
-      head: tree.head?.shareId ?? null,
-      activeChain,
-      redoStack: tree.getRedoStack(),
-      nodes,
+      versionId,
+      stateHash: projection.stateHash,
+      layerHash: projection.layerHash,
     };
+  }
+
+  /**
+   * 从指定历史版本创建真实 follow group 分支
+   * @param {string} versionId - 目标版本 id
+   * @returns {Promise<{branchId: string, groupId: string, targetVersionId: string}>} 分支结果
+   */
+  async branchFromVersion(versionId) {
+    this.#previewBoardCore = null;
+    this.#closeOpenMols();
+    const branch = this.#boardCore.hitCommitter.commitBranchGroup({
+      targetVersionId: versionId,
+      originGroupId: this.#historyCursor.groupId,
+    });
+    const needsMaterialize = this.#historyCursor.groupId !== branch.groupId;
+    this.#historyCursor.follow(branch.groupId);
+    if (needsMaterialize) this.#materializeCurrentHistory();
+    this.#emitHistoryViewChanged();
+    return {
+      branchId: branch.id,
+      groupId: branch.groupId,
+      targetVersionId: versionId,
+    };
+  }
+
+  /**
+   * 将当前写入 frontier 与显式版本合并为一条真实历史版本
+   * @param {string[]} versionIds - 显式合并的版本 id
+   * @returns {Promise<{mergeId: string, parentIds: string[], groupId: ?string}>} 合并结果
+   */
+  async mergeVersions(versionIds) {
+    this.#assertWriteAllowed();
+    const parentIds = [...new Set([
+      ...this.#historyCursor.getWriteParentIds(),
+      ...(Array.isArray(versionIds) ? versionIds : []),
+    ])].sort();
+    const merge = this.#boardCore.hitCommitter.commitMerge({ parentIds });
+    return {
+      mergeId: merge.id,
+      parentIds: [...merge.parentIds],
+      groupId: merge.groupId,
+    };
+  }
+
+  /**
+   * 跟随指定组及其确定性 successor 链
+   * @param {string} groupId - 起始组 id
+   * @returns {Promise<{groupId: string, viewCursor: Object}>} 当前组与展示游标
+   */
+  async followGroup(groupId) {
+    this.#previewBoardCore = null;
+    this.#closeOpenMols();
+    this.#historyCursor.follow(groupId);
+    this.#materializeCurrentHistory();
+    this.#emitHistoryViewChanged();
+    return {
+      groupId: this.#historyCursor.groupId,
+      viewCursor: this.#queryCursorState().viewCursor,
+    };
+  }
+
+  /**
+   * 退出 follow group 并冻结当前写入视图
+   * @returns {Promise<{groupId: null, viewCursor: Object}>} 未分组状态与冻结游标
+   */
+  async unfollowGroup() {
+    this.#previewBoardCore = null;
+    this.#closeOpenMols();
+    this.#historyCursor.unfollow();
+    this.#emitHistoryViewChanged();
+    return {
+      groupId: null,
+      viewCursor: this.#queryCursorState().viewCursor,
+    };
+  }
+
+  /**
+   * 精确跟随指定组而不重放既有 successor
+   * @param {string} groupId - 目标组 id
+   * @returns {Promise<{groupId: string, viewCursor: Object}>} 目标组与展示游标
+   */
+  async refollowGroup(groupId) {
+    this.#previewBoardCore = null;
+    this.#closeOpenMols();
+    this.#historyCursor.refollow(groupId);
+    this.#materializeCurrentHistory();
+    this.#emitHistoryViewChanged();
+    return {
+      groupId: this.#historyCursor.groupId,
+      viewCursor: this.#queryCursorState().viewCursor,
+    };
+  }
+
+  /**
+   * 在当前写入位置追加恢复历史版本记录
+   * @param {string} versionId - 目标历史版本 id
+   * @returns {Promise<{restoreId: string, targetVersionId: string}>} 恢复结果
+   */
+  async restoreVersion(versionId) {
+    const snapshot = this.#snapshotOf(versionId);
+    const restore = this.#boardCore.hitCommitter.commitRestore({
+      targetVersionId: versionId,
+      snapshot,
+    });
+    this.#previewBoardCore = null;
+    this.#historyCursor.returnToCurrent();
+    this.#materializeSnapshot(snapshot);
+    this.#emitHistoryViewChanged();
+    return { restoreId: restore.id, targetVersionId: versionId };
+  }
+
+  /**
+   * 退出独立只读预览并返回当前写入视图
+   * @returns {Promise<void>}
+   */
+  async returnToCurrent() {
+    this.#previewBoardCore = null;
+    this.#historyCursor.returnToCurrent();
+    this.#emitHistoryViewChanged();
+  }
+
+  /**
+   * 查询共享历史 DAG、展示节点、可重做 Undo 与本地 cursor
+   * @returns {Object} 可序列化的历史视图
+   */
+  queryHistory() {
+    const log = this.#boardCore.operationLog;
+    const operationSet = this.#currentHistoryOperationSet();
+    const active = resolveOperationActivation(operationSet, log);
+    const versionById = new Map(this.#historyGraph.listVersions().map((version) => [version.id, version]));
+    const compareVersions = (left, right) => {
+      const a = log.get(left.id);
+      const b = log.get(right.id);
+      if (a && b) return compareRecords(a, b);
+      return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+    };
+    const versions = [...versionById.values()].sort(compareVersions);
+    const depthOf = (versionId, visiting = new Set()) => {
+      const version = versionById.get(versionId);
+      if (!version || version.parentIds.length === 0) return 1;
+      if (visiting.has(versionId)) return 1;
+      const nextVisiting = new Set(visiting).add(versionId);
+      return 1 + Math.max(...version.parentIds.map((id) => depthOf(id, nextVisiting)));
+    };
+    const viewParentIds = this.#historyCursor.getViewCursor().parentIds;
+    const writeParentIds = this.#historyCursor.getWriteParentIds();
+    const nodes = versions.map((version) => {
+      const record = log.get(version.id);
+      const whiteboard = record && WHITEBOARD_OPERATION_TYPES.includes(record.type);
+      return {
+        id: version.id,
+        parentId: version.parentIds[0] ?? null,
+        parentIds: [...version.parentIds],
+        depth: depthOf(version.id),
+        type: record?.discard === true ? `${record.type}(discard)` : record?.type ?? null,
+        molId: record?.molId ?? null,
+        supraId: record?.supraId ?? null,
+        source: record?.source ?? null,
+        active: whiteboard ? active.get(version.id) === true : true,
+        isView: viewParentIds.includes(version.id),
+        isWrite: writeParentIds.includes(version.id),
+      };
+    });
+    const source = this.#boardCore.hitCommitter.source;
+    const redoStack = [...resolveUndoRegistry(operationSet, log)]
+      .filter(([, state]) => state.source === source && state.effective && !state.redone && !state.washed)
+      .sort(([left], [right]) => {
+        const a = log.get(left);
+        const b = log.get(right);
+        return a && b ? compareRecords(a, b) : left < right ? -1 : 1;
+      })
+      .map(([undoId, state]) => ({ undoId, targetId: state.targets[0] ?? null }));
+    return {
+      versions: versions.map((version) => ({
+        id: version.id,
+        parentIds: [...version.parentIds],
+        operationSetRoot: version.operationSetRoot,
+        operationIds: version.operationSet.ids(),
+        sourceWatermark: { ...version.sourceWatermark },
+      })),
+      nodes,
+      activeOperationIds: nodes.filter((node) => node.active && WHITEBOARD_OPERATION_TYPES.includes(log.get(node.id)?.type)).map((node) => node.id),
+      redoStack,
+      ...this.#queryCursorState(),
+    };
+  }
+
+  /**
+   * 导出当前历史视图切换事件的负载
+   * @returns {{groupId: ?string, viewKey: string, viewOperationSetRoot: string, previewing: boolean}} 视图事件负载
+   * @private
+   */
+  #historyViewChangeEvent() {
+    const viewCursor = this.#historyCursor.getViewCursor();
+    return {
+      groupId: this.#historyCursor.groupId,
+      viewKey: viewCursor.key,
+      viewOperationSetRoot: viewCursor.operationSetRoot,
+      previewing: this.#historyCursor.previewing,
+    };
+  }
+
+  /**
+   * 计算当前历史视图签名
+   * @returns {string} 确定性签名
+   * @private
+   */
+  #currentHistoryViewSignature() {
+    return canonicalJson(this.#historyViewChangeEvent());
+  }
+
+  /**
+   * 在实际历史视图切换后通知同步宿主
+   * @returns {void}
+   * @private
+   */
+  #emitHistoryViewChanged() {
+    const event = this.#historyViewChangeEvent();
+    const signature = canonicalJson(event);
+    if (signature === this.#lastHistoryViewSignature) return;
+    this.#lastHistoryViewSignature = signature;
+    this.#boardCore.activityEventBus.emit("history-view-changed", event);
+  }
+
+  /**
+   * 按本端日志重算 follow group 注册表与当前游标并同步派生投影
+   * @returns {{groupId: ?string, viewOperationSetRoot: string}} 重算后的视图摘要
+   */
+  rebuildHistoryCursorFromLog() {
+    this.#followGroupRegistry = new FollowGroupRegistry({
+      log: this.#boardCore.operationLog,
+      historyGraph: this.#historyGraph,
+    });
+    this.#historyCursor.rebuild(this.#followGroupRegistry);
+    this.#restoreViewHistoryProjectionFromLog();
+    this.#emitHistoryViewChanged();
+    return this.queryViewDigest();
+  }
+
+  /**
+   * 查询同步与预览使用的当前视图摘要
+   * @returns {{groupId: ?string, viewOperationSetRoot: string}} 当前组与展示操作集根
+   */
+  queryViewDigest() {
+    return {
+      groupId: this.#historyCursor.groupId,
+      viewOperationSetRoot: this.#historyCursor.getViewCursor().operationSetRoot,
+    };
+  }
+
+  /**
+   * 判断操作是否属于当前视图可见的历史操作集
+   * @param {string} operationId - 操作或基线版本 id
+   * @returns {boolean} 是否兼容当前视图
+   */
+  hasOperationInView(operationId) {
+    if (typeof operationId !== "string") return false;
+    return this.#historyCursor.getViewCursor().operationSet.has(operationId);
   }
 
   /**
@@ -1607,7 +2243,7 @@ class BoardApi {
    */
   queryObjects(ids) {
     return this.#collectObjects(ids).map((obj) =>
-      buildObjectSummary(this.#boardCore, obj),
+      buildObjectSummary(this.getBoardCore(), obj),
     );
   }
 
@@ -1621,7 +2257,7 @@ class BoardApi {
    */
   queryObjectDetails(ids) {
     return this.#collectObjects(ids).map((obj) =>
-      buildObjectDetails(this.#boardCore, obj),
+      buildObjectDetails(this.getBoardCore(), obj),
     );
   }
 
@@ -1632,7 +2268,7 @@ class BoardApi {
    * @private
    */
   #collectObjects(ids) {
-    const boardCore = this.#boardCore;
+    const boardCore = this.getBoardCore();
     const idList = Array.isArray(ids) ? ids : [];
     return idList
       .map((objectId) => boardCore.getObjectById(objectId))
@@ -1670,7 +2306,7 @@ class BoardApi {
   }
 
   /**
-   * 查询活动链派生的应然层序根哈希
+   * 查询操作集派生的应然层序根哈希
    * @returns {string} 应然层序校验和
    */
   queryDerivedLayerHash() {
@@ -1686,7 +2322,7 @@ class BoardApi {
   }
 
   /**
-   * 查询活动链派生的应然对象状态根哈希
+   * 查询操作集派生的应然对象状态根哈希
    * @returns {string} 应然状态校验和
    */
   queryDerivedStateHash() {
@@ -1711,7 +2347,7 @@ class BoardApi {
   }
 
   /**
-   * 从当前活动链重建应然投影（索引失效兜底）
+   * 从当前操作集重建应然投影（索引失效兜底）
    * @returns {void}
    */
   rebuildDerivedProjection() {
@@ -1728,13 +2364,11 @@ class BoardApi {
   }
 
   /**
-   * 查询活动链的增量校验和
-   * @description 口径为活动链全部节点的成员记录 id 序列（链序）。活动链是 f(日志) 的派生态，
-   * 与对象驻留无关，任意两端在日志一致时可比：链校验和分歧说明本地树的派生与对端不一致。
-   * @returns {string} 活动链校验和
+   * 查询共享历史 DAG 的元数据校验和
+   * @returns {string} 历史校验和
    */
-  queryChainHash() {
-    return this.#boardCore.undoTree.chainHash;
+  queryHistoryHash() {
+    return this.#boardCore.historyGraph.historyHash;
   }
 
   /**
@@ -1743,9 +2377,10 @@ class BoardApi {
    * @private
    */
   #uncommittedLocalObjectIds() {
-    const protectedIds = new Set();
+    const protectedIds = new Set(this.#pendingObjectCreations);
     for (const hold of this.#boardCore.activeObjectManager.queryLocalActivity()) {
       for (const objectId of hold.ids) {
+        if (this.#materializedMarks.has(objectId)) continue;
         const obj = this.#boardCore.getObjectById(objectId);
         if (!obj) continue;
         const before = this.#chooseSnapshots.get(objectId);
@@ -1762,47 +2397,121 @@ class BoardApi {
   }
 
   /**
-   * 从权威日志重建时间回溯树并对齐白板效果
+   * 从权威日志重建共享 DAG，再按当前展示 JoinCursor 恢复投影并局部调和物化状态
+   * @description 独立预览目标不再属于权威 DAG 时退出预览并返回 current。
    * @returns {{repaired: boolean, fixedIds: string[]}} 修复结果
    */
-  repairChainFromLog() {
+  repairHistoryFromLog() {
     if (
       this.queryOpenMols().length > 0 ||
       this.#uncommittedLocalObjectIds().size > 0
     ) {
       return { repaired: false, fixedIds: [] };
     }
-    const beforeHash = this.queryChainHash();
-    const beforeRecords = this.#recordsOfChain(
-      this.#boardCore.undoTree.getActiveChain(),
-    );
-    this.#boardCore.undoTree.rebuild();
-    const effectsChanged = this.#transitionEffects(
-      beforeRecords,
-      this.#recordsOfChain(this.#boardCore.undoTree.getActiveChain()),
-    );
-    this.#flushRemoteChoicesNotification();
-    const repaired = effectsChanged || beforeHash !== this.queryChainHash();
-    if (repaired) {
-      this.#boardCore.activityEventBus.emit("hit-changed", { time: Date.now() });
+    const restored = new HistoryGraph();
+    restoreHistoryGraph(this.#boardCore.operationLog, restored);
+    this.#historyGraph.replaceWith(restored);
+    const viewCursor = this.#historyCursor.getViewCursor();
+    if (
+      this.#historyCursor.previewing &&
+      viewCursor.parentIds.some((id) => this.#historyGraph.getVersion(id) === undefined)
+    ) {
+      this.#previewBoardCore = null;
+      this.#historyCursor.returnToCurrent();
     }
-    return { repaired, fixedIds: repaired ? ["chain"] : [] };
+    this.rebuildHistoryCursorFromLog();
+    return this.#reconcileStateFromProjection();
   }
 
   /**
-   * 从活动链派生投影修复物化状态（效果层分歧自愈）
+   * 从当前展示 JoinCursor 的检查点恢复应然投影
+   * @returns {void}
+   * @private
+   */
+  #restoreViewHistoryProjectionFromLog() {
+    const viewCursor = this.#historyCursor.getViewCursor();
+    const operationSet = viewCursor.operationSet;
+    let checkpoint = this.#historyCheckpoints.get(viewCursor.key);
+    if (checkpoint === undefined || checkpoint.operationSetRoot !== viewCursor.operationSetRoot) {
+      checkpoint = this.#historyCheckpoints.put(
+        viewCursor.key,
+        this.#historyProjection.project(operationSet),
+        operationSet,
+      );
+    }
+    const projection = this.#historyProjection.repairFrom(checkpoint, []);
+    this.#projection.restoreDerived(projection.snapshot(), operationSet);
+    this.#flushRemoteChoicesNotification();
+  }
+
+  /**
+   * 从应然投影修复物化状态（效果层分歧自愈）
    * @description 比较应然与物化哈希索引，只调和分歧对象；不创建 scratch 核心或重放全日志。
-   * 未提交本地修改逐项保护，合法未驻留对象延期到对应区块 FULL 加载后修复。
+   * 独立历史预览先按展示 JoinCursor 恢复应然投影。未提交本地修改逐项保护，合法未驻留对象延期到对应区块 FULL 加载后修复。
+   * @param {{startup?: boolean}} [options={}] - 修复选项；startup 启用恢复快照的 committed 证明
    * @returns {{ repaired: boolean, fixedIds: string[] }} 修复结果；repaired=false 表示被门拒绝或无分歧
    */
-  repairStateFromLog() {
+  repairStateFromLog({ startup = false } = {}) {
+    if (this.#historyCursor.previewing) return this.repairHistoryFromLog();
+    return this.#reconcileStateFromProjection({ startup });
+  }
+
+  /**
+   * 找出无法由全量 committed projection 证明的恢复快照对象
+   * @returns {Set<string>} 需要保留的未证明对象 id
+   * @private
+   */
+  #unprovenRestoredObjectIds() {
     const boardCore = this.#boardCore;
-    if (this.queryOpenMols().length > 0) {
+    const committed = this.#historyProjection.project(
+      this.#historyGraph.getMergedOperationSet(),
+    );
+    const committedGraphs = committed.getGraphEntries();
+    const restoredGraphs = [...boardCore.chunkLoaded.values()]
+      .map(({ chunk }) => [chunk.id, chunk.objectManager?.staticGraph]);
+    const ids = new Set([...boardCore.objectLoaded.keys(), ...boardCore.trash.keys()]);
+    for (const [, graph] of restoredGraphs) {
+      for (const id of graph?.getNodes() ?? []) ids.add(id);
+    }
+    const unproven = new Set();
+    for (const id of ids) {
+      const live = boardCore.getObjectById(id);
+      const trash = boardCore.trash.get(id);
+      if (live || trash) {
+        const restored = live
+          ? { location: "objects", data: live.serialize() }
+          : { location: "trash", data: trash.data, chunks: trash.chunks ?? [] };
+        if (canonicalJson(normalizeProjectionForComparison(restored)) !==
+          canonicalJson(normalizeProjectionForComparison(committed.getObject(id)))) {
+          unproven.add(id);
+          continue;
+        }
+      }
+      if (canonicalJson(layerSignatureOf(restoredGraphs, id)) !==
+        canonicalJson(layerSignatureOf(committedGraphs, id))) {
+        unproven.add(id);
+      }
+    }
+    return unproven;
+  }
+
+  /**
+   * 调和当前应然投影与物化状态
+   * @param {{allowOpenMols?: boolean, startup?: boolean}} [options={}] - 调和选项；startup 保护无法证明的恢复快照
+   * @returns {{ repaired: boolean, fixedIds: string[] }} 修复结果
+   * @private
+   */
+  #reconcileStateFromProjection({ allowOpenMols = false, startup = false } = {}) {
+    const boardCore = this.#boardCore;
+    if (!allowOpenMols && this.queryOpenMols().length > 0) {
       return { repaired: false, fixedIds: [] };
     }
     const affectedChunks = new Set();
     const fixedIds = new Set();
     const protectedIds = this.#uncommittedLocalObjectIds();
+    if (startup) {
+      for (const id of this.#unprovenRestoredObjectIds()) protectedIds.add(id);
+    }
     const objectIds = this.#projection.diffStateKeys();
     for (const id of objectIds) {
       if (protectedIds.has(id)) {
@@ -1825,6 +2534,9 @@ class BoardApi {
         chunkId,
         this.#projection.getDerivedGraph(chunkId),
         affectedChunks,
+        true,
+        protectedIds,
+        startup,
       );
       if (changed) fixedIds.add(`chunk:${chunkId}`);
     }
@@ -1845,15 +2557,22 @@ class BoardApi {
    * @param {DirectedGraph|undefined} expectedGraph - 应然静态图
    * @param {Set<import("../chunk/chunk.js").Chunk>} affectedChunks - 受影响区块集合
    * @param {boolean} [deferUnloaded=true] - 是否允许延期未加载区块
+   * @param {Set<string>} [protectedIds] - 尚未提交、需要保留的本地对象 id
+   * @param {boolean} [preserveProtectedMembership=false] - 是否保留未证明对象的恢复图成员关系
    * @returns {boolean} 是否实际重写静态图
    * @private
    */
-  #reconcileLayerFromProjection(chunkId, expectedGraph, affectedChunks, deferUnloaded = true) {
+  #reconcileLayerFromProjection(chunkId, expectedGraph, affectedChunks, deferUnloaded = true, protectedIds = new Set(), preserveProtectedMembership = false) {
     const boardCore = this.#boardCore;
     const chunk = boardCore.getChunkById(chunkId);
     const manager = chunk?.objectManager;
     if (!manager?.staticGraph) {
-      if (deferUnloaded && expectedGraph) {
+      const preserveChunk = preserveProtectedMembership && [...protectedIds].some((id) =>
+        expectedGraph?.hasNode(id) ||
+        boardCore.getObjectCoverChunks(id)?.has(chunkId) ||
+        boardCore.trash.get(id)?.chunks?.some((entry) => entry.chunkId === chunkId)
+      );
+      if (deferUnloaded && expectedGraph && !preserveChunk) {
         this.#pendingLayerRepairs.set(chunkId, expectedGraph);
       }
       return false;
@@ -1863,10 +2582,42 @@ class BoardApi {
     if ([...graph.getNodes()].some((id) => boardCore.activeObjectManager.isActive(id))) {
       return false;
     }
+    const nextGraph = expectedGraph
+      ? DirectedGraph.parse(expectedGraph.toArray())
+      : new DirectedGraph();
+    for (const objectId of nextGraph.getNodes()) {
+      if (boardCore.activeObjectManager.isActive(objectId)) {
+        nextGraph.deleteNodeUnsafe(objectId);
+      }
+    }
+    for (const objectId of protectedIds) {
+      if (!graph.hasNode(objectId)) {
+        if (preserveProtectedMembership && nextGraph.hasNode(objectId)) {
+          nextGraph.deleteNodeUnsafe(objectId);
+        }
+        continue;
+      }
+      if (!preserveProtectedMembership && this.#projection.getDerivedObject(objectId).location !== "absent") {
+        continue;
+      }
+      if (!nextGraph.hasNode(objectId)) nextGraph.addNodeUnsafe(objectId);
+      for (const below of graph.predecessors(objectId)) {
+        if (nextGraph.hasNode(below)) addLayerEdgeIfAcyclic(nextGraph, below, objectId);
+      }
+      for (const above of graph.neighbors(objectId)) {
+        if (nextGraph.hasNode(above)) addLayerEdgeIfAcyclic(nextGraph, objectId, above);
+      }
+    }
     const currentHash = graph.getNodes().length > 0 ? hashLayerGraph(graph) : undefined;
-    const expectedHash = expectedGraph?.getNodes().length > 0 ? hashLayerGraph(expectedGraph) : undefined;
+    const expectedHash = nextGraph.getNodes().length > 0 ? hashLayerGraph(nextGraph) : undefined;
     if (currentHash === expectedHash) return false;
-    manager.staticGraph = expectedGraph ? DirectedGraph.parse(expectedGraph.toArray()) : new DirectedGraph();
+    for (const objectId of graph.getNodes()) {
+      if (nextGraph.hasNode(objectId)) continue;
+      const covered = boardCore.getObjectCoverChunks(objectId);
+      covered?.delete(chunkId);
+      if (covered?.size === 0) boardCore.unsetObjectCoverChunks(objectId);
+    }
+    manager.staticGraph = nextGraph;
     manager.syncCoverIndexFromGraph();
     affectedChunks.add(chunk);
     return true;
@@ -1886,6 +2637,7 @@ class BoardApi {
       this.#pendingLayerRepairs.get(chunkId),
       affectedChunks,
       false,
+      this.#uncommittedLocalObjectIds(),
     );
     if (!changed) return;
     this.refreshMaterializedProjection({ chunkIds: [chunkId] });
@@ -1905,15 +2657,31 @@ class BoardApi {
   #reconcileObjectFromProjection(id, expected, affectedChunks, deferNonresident = true) {
     const boardCore = this.#boardCore;
     const live = boardCore.getObjectById(id);
-    if (
-      deferNonresident &&
-      expected.location === "objects" &&
-      !live &&
-      !boardCore.trash.has(id) &&
-      boardCore.isObjectLegallyUnloaded(id)
-    ) {
-      this.#pendingObjectRepairs.set(id, expected);
-      return false;
+    if (deferNonresident && expected.location === "objects" && !live) {
+      let deferMissing = boardCore.isObjectLegallyUnloaded(id);
+      if (boardCore.trash.has(id) && !boardCore.memoryMode()) {
+        const covered = new Set(boardCore.getObjectCoverChunks(id) ?? []);
+        if (covered.size === 0) {
+          const rect = getSerializedObjectWorldRect(expected.data);
+          if (rect) {
+            for (const chunkId of ChunkObjectManager.calculateCoveredChunkIdsForRange(
+              rect,
+              boardCore.width,
+              boardCore.height,
+            )) {
+              covered.add(chunkId);
+            }
+          }
+        }
+        deferMissing = covered.size > 0 && [...covered].every((chunkId) => {
+          const chunk = boardCore.getChunkById(chunkId);
+          return !chunk?.isLoad || chunk.isTempLoad;
+        });
+      }
+      if (deferMissing) {
+        this.#pendingObjectRepairs.set(id, expected);
+        return false;
+      }
     }
     this.#pendingObjectRepairs.delete(id);
     let changed = false;
@@ -1923,11 +2691,20 @@ class BoardApi {
         return changed;
       }
       if (live) {
-        this.#removeObjectEffect(id, affectedChunks);
-        changed = true;
+        this.#collectObjectChunks(live, affectedChunks);
+        live.property = { ...expected.data.property };
+        live.data = {};
+        this.#applyObjectPatch(live, expected.data);
+        this.#collectObjectChunks(live, affectedChunks);
+        this.#syncObjectChunkMembership(live, affectedChunks);
+        if (boardCore.activeObjectManager.isActive(id) && this.#chooseSnapshots.has(id)) {
+          this.#chooseSnapshots.set(id, cloneSnapshot(expected.data));
+        }
+        this.#markRemoteChoicesDirtyIfRemoteActive(id);
+      } else {
+        this.#addObjectEffect({ objectId: id, data: expected.data }, affectedChunks);
       }
-      if (boardCore.trash.delete(id)) changed = true;
-      this.#addObjectEffect({ objectId: id, data: expected.data }, affectedChunks);
+      boardCore.trash.delete(id);
       return true;
     }
     if (expected.location === "trash") {
@@ -2049,7 +2826,7 @@ class BoardApi {
    * @returns {string[]} 对象 id 列表
    */
   queryChunkObjects(chunkIds) {
-    const boardCore = this.#boardCore;
+    const boardCore = this.getBoardCore();
     const ids = Array.isArray(chunkIds) ? chunkIds : [];
     const seen = new Set();
 
@@ -2071,7 +2848,7 @@ class BoardApi {
    * @returns {Promise<string[]>} 命中的 objectId 列表
    */
   async hitTest(range, mode) {
-    const boardCore = this.#boardCore;
+    const boardCore = this.getBoardCore();
 
     let queryRange;
     if (range instanceof RectangleRange) {
@@ -2177,12 +2954,13 @@ class BoardApi {
   /**
    * 开启一个超分子
    * @description 开启期间指定该 key 的增加节点类提交即时物化上链（记录携带 supraId）；
-   * endSupra(key) 追加 close-supra 记录，树构建把活动链上同 supraId 的连续节点段折叠为聚合节点。
+   * endSupra(key) 追加 close-supra 记录，聚合撤销按 supraId 展开全部成员。
    * 未指定 key 的提交永远独立成录。谁开启谁关闭。
    * @param {string} key - 超分子 key（调用方提供的会话标识，可跨通道序列化）
    * @returns {void}
    */
   beginSupra(key) {
+    this.#assertWriteAllowed();
     this.#boardCore.hitCommitter.beginSupra(key);
   }
 
@@ -2192,6 +2970,7 @@ class BoardApi {
    * @returns {void}
    */
   endSupra(key) {
+    this.#assertWriteAllowed();
     // 防御 RPC 乱序：amend 流先于闭合记录定稿
     for (const [molId, mol] of [...this.#mols]) {
       if (mol.supraKey === key) {
@@ -2202,24 +2981,30 @@ class BoardApi {
   }
 
   /**
-   * 中止一个超分子：丢弃其下未闭合分子（还原实例），并逐个撤销仍在活动链上的已物化成员
-   * @description 异常路径语义（组件卸载等）：产生撤销动作；成员已不在活动链上时
-   * （如会话已被撤销到 choose 终止）退化为纯句柄清理，不产生任何记录。
+   * 中止一个超分子：丢弃其下未闭合分子（还原实例），并逐个撤销仍参与投影的已物化成员
+   * @description 异常路径语义（组件卸载等）：产生撤销动作；没有活动成员可撤销时
+   * 退化为纯句柄清理，不产生任何记录。
    * @param {string} key - 超分子 key
    * @returns {void}
    */
   abortSupra(key) {
+    this.#assertWriteAllowed();
     for (const [molId, mol] of [...this.#mols]) {
       if (mol.supraKey === key) {
         this.abortMol(molId);
       }
     }
     const supraId = this.#boardCore.hitCommitter.abortSupra(key);
-    const tree = this.#boardCore.undoTree;
-    for (;;) {
-      const nodes = tree.getActiveSupraNodes(supraId);
-      if (nodes.length === 0) break;
-      this.#undoCore(nodes[nodes.length - 1].shareId);
+    const operationSet = this.#currentHistoryOperationSet();
+    const active = resolveOperationActivation(operationSet, this.#boardCore.operationLog);
+    const records = operationSet.ids()
+      .map((id) => this.#boardCore.operationLog.get(id))
+      .filter(Boolean)
+      .sort(compareRecords);
+    for (const record of records.reverse()) {
+      if (record.supraId === supraId && active.get(record.id) === true) {
+        this.#undoCore(record.id);
+      }
     }
   }
 
@@ -2246,11 +3031,12 @@ class BoardApi {
   /**
    * 执行撤销
    * @description 拖动中撤销先闭合本端全部未闭合分子（endMol 物化后再撤，所有操作都有记录）；
-   * 记录撤销并应用树（退化/分叉改挂/被吸收在应用时确定），再经链过渡对齐白板效果。
-   * @param {string} [targetNodeId] - 显式撤销目标（活动链节点 shareId）；缺省时取本端来源最近的活动链节点（各撤各的）
+   * Undo 指向目标操作或 supraId，激活效果由目标事件流决定并增量反映到白板。
+   * @param {string} [targetNodeId] - 显式撤销目标操作 id；缺省时取本端来源最近的活动操作（各撤各的）
    * @returns {{ undone: boolean, targetNodeId: ?string, forcedEndMolIds: string[] }} 撤销结果（含被强制闭合的分子 id 列表）
    */
   undo(targetNodeId) {
+    this.#assertWriteAllowed();
     const forcedEndMolIds = [];
     for (const molId of [...this.#mols.keys()]) {
       if (this.endMol(molId)) {
@@ -2261,228 +3047,104 @@ class BoardApi {
   }
 
   /**
-   * 撤销核心：记录撤销并应用树，经链过渡对齐白板效果
-   * @description 缺省各撤各的：目标为本端来源最近的活动链节点，而非链末端——
-   * 协作下链末端可能是远端操作。显式传 targetNodeId 可撤任意活动链节点。
-   * @param {string} [targetNodeId] - 显式撤销目标（活动链节点 shareId）
+   * 撤销核心：按目标事件流记录撤销并更新白板效果
+   * @description 缺省各撤各的：目标为本端来源最近的活动操作，与全局记录排序末端无关。
+   * 显式传 targetNodeId 可撤任意仍参与投影的操作。
+   * @param {string} [targetNodeId] - 显式撤销目标操作 id
    * @returns {{ undone: boolean, targetNodeId: ?string }} 撤销结果
    * @private
    */
   #undoCore(targetNodeId) {
     const boardCore = this.#boardCore;
-    const tree = boardCore.undoTree;
-    if (tree.head === tree.root) {
-      return { undone: false, targetNodeId: null };
-    }
-    const targetId = resolveUndoTarget(boardCore, targetNodeId);
+    const operationSet = this.#currentHistoryOperationSet();
+    const active = resolveOperationActivation(operationSet, boardCore.operationLog);
+    const targetId = this.#resolveHistoryUndoTarget(targetNodeId, active);
     if (targetId === null) {
       return { undone: false, targetNodeId: null };
     }
-    const beforeRecords = this.#recordsOfChain(tree.getActiveChain());
-    boardCore.hitCommitter.commitUndo({ targetNodeId: targetId });
-    this.#transitionEffects(
-      beforeRecords,
-      this.#recordsOfChain(tree.getActiveChain()),
-    );
-    // 过渡可能逆放远端 modify（远程活动对象几何变化）：冲刷选择装饰刷新通知
+    const target = boardCore.operationLog.get(targetId);
+    const close = target?.supraId
+      ? boardCore.operationLog.getSupraClose(target.supraId)
+      : null;
+    const hasClosedSupra = close !== null && operationSet.has(close.id);
+    if (hasClosedSupra) {
+      boardCore.hitCommitter.commitUndo({ targetSupraId: target.supraId });
+    } else if (target?.molId) {
+      boardCore.hitCommitter.commitUndo({
+        targetOperationIds: boardCore.operationLog.getMoleculeMembers(target.molId).map((record) => record.id),
+      });
+    } else {
+      boardCore.hitCommitter.commitUndo({ targetOperationIds: [targetId] });
+    }
     this.#flushRemoteChoicesNotification();
     return { undone: true, targetNodeId: targetId };
   }
 
   /**
-   * 取活动链的成员记录序列（效果过渡的比较与重放粒度）
-   * @description 必须在树变更「之前」对旧链取序列：增量式分子归并就地改末端节点的
-   * memberIds（undo-tree-core 不复制节点），变更后再取会把新记录误算进旧序列。
-   * @param {import("../hit/undo-tree-core.js").MolecularNode[]} chain - 活动链
-   * @returns {import("../hit/operation.js").OperationRecord[]} 成员记录序列（链序）
+   * 解析历史撤销目标
+   * @param {?string} targetNodeId - 显式目标操作 id
+   * @param {Map<string, boolean>} active - active 状态表
+   * @returns {?string} 目标操作 id
    * @private
    */
-  #recordsOfChain(chain) {
-    return chain.flatMap((node) => this.#recordsOfNode(node));
+  #resolveHistoryUndoTarget(targetNodeId, active) {
+    if (targetNodeId !== undefined && targetNodeId !== null) {
+      return active.get(targetNodeId) === true ? targetNodeId : null;
+    }
+    const source = this.#boardCore.hitCommitter.source;
+    const operationSet = this.#currentHistoryOperationSet();
+    const records = operationSet.ids()
+      .map((id) => this.#boardCore.operationLog.get(id))
+      .filter(Boolean)
+      .sort(compareRecords);
+    for (const record of records.reverse()) {
+      if (
+        record.source === source &&
+        WHITEBOARD_OPERATION_TYPES.includes(record.type) &&
+        active.get(record.id) === true
+      ) {
+        return record.id;
+      }
+    }
+    return null;
   }
 
   /**
-   * 活动链状态过渡：分叉点逆放旧链尾段、正放新链尾段
-   * @description 分叉判定以成员记录序列为粒度（而非节点 shareId）：折叠只改节点分组、
-   * 记录序列不变，判为零过渡；若按节点比较，聚合节点复用段首 shareId 会把段尾成员误判为
-   * 已撤销，净亏其效果（远端应用 close-supra 时位置回弹、选择残留）。
-   * 入参为记录序列而非节点链，且须在树变更前取妥（见 recordsOfChain）。
-   * @param {import("../hit/operation.js").OperationRecord[]} beforeRecords - 过渡前记录序列
-   * @param {import("../hit/operation.js").OperationRecord[]} afterRecords - 过渡后记录序列
-   * @returns {boolean} 活动链是否发生变化
+   * 获取当前写入版本的完整操作集
+   * @returns {PersistentOperationSet} 当前操作集
    * @private
    */
-  #transitionEffects(beforeRecords, afterRecords) {
-    let diverge = 0;
-    while (
-      diverge < beforeRecords.length &&
-      diverge < afterRecords.length &&
-      beforeRecords[diverge].id === afterRecords[diverge].id
-    ) {
-      diverge++;
-    }
-    const affectedChunks = new Set();
-    for (let i = beforeRecords.length - 1; i >= diverge; i--) {
-      this.#revertOpEffect(beforeRecords[i], affectedChunks);
-    }
-    for (let i = diverge; i < afterRecords.length; i++) {
-      this.#applyOpEffect(afterRecords[i], affectedChunks);
-    }
-    if (affectedChunks.size > 0) {
-      this.#boardCore.aomRenderHooks.requestStaticRender([...affectedChunks]);
-    }
-    return diverge !== beforeRecords.length || diverge !== afterRecords.length;
+  #currentHistoryOperationSet() {
+    return this.#historyCursor.getOperationSet();
   }
 
   /**
-   * 应用一条分子操作的白板效果（重放）
-   * @param {import("../hit/operation.js").OperationRecord} record - 分子操作记录
+   * 按对象当前几何同步覆盖区块索引
+   * @param {import("../objects/basic-obj.js").BasicObject} obj - 对象实例
    * @returns {void}
    * @private
    */
-  #applyOpEffect(record, affectedChunks) {
-    const boardCore = this.#boardCore;
-    const { type, payload } = record;
-    switch (type) {
-      case OPERATION_TYPES.ADD_OBJECT:
-        this.#addObjectEffect(payload, affectedChunks);
-        break;
-      case OPERATION_TYPES.MODIFY_OBJECT: {
-        const obj = boardCore.getObjectById(payload.objectId);
-        if (obj) {
-          this.#collectObjectChunks(obj, affectedChunks);
-          this.#applyObjectPatch(obj, payload.after);
-          this.#collectObjectChunks(obj, affectedChunks);
-          // 跨区块移动：迁移静态图节点与覆盖索引（重放/远端应用的归属维护）
-          this.#syncObjectChunkMembership(obj, affectedChunks);
-          // 擦除回写等绕过 AOM 会话的修改：层位边以记录为准（手势会话的层位由 unchoose 记录承载）
-          if (
-            payload.chunks?.after !== undefined &&
-            !boardCore.activeObjectManager.has(payload.objectId)
-          ) {
-            this.#applyRecordedLayerEdges(payload.objectId, payload.chunks.after, affectedChunks);
-            // 缝合：日志序先于本记录但提交捕获后才到达的相交对象不在记录中，按后写者居上补齐
-            this.#stitchUnrecordedIntersections(obj, payload.chunks.after, affectedChunks, "above");
-          }
-          this.#markRemoteChoicesDirtyIfRemoteActive(payload.objectId);
-        } else if (!this.#patchTrashSnapshot(payload.objectId, payload.after)) {
-          console.warn(
-            `[board-api] 重放 MODIFY 时对象不可用，已跳过：${payload.objectId}`,
-          );
-        }
-        break;
-      }
-      case OPERATION_TYPES.DELETE_OBJECT:
-        this.#deleteObjectEffect(payload, affectedChunks);
-        break;
-      case OPERATION_TYPES.CHOOSE_OBJECT:
-        this.#enterAomEffect(
-          payload.objectId,
-          affectedChunks,
-          record.source,
-          payload.choice,
-        );
-        break;
-      case OPERATION_TYPES.UNCHOOSE_OBJECT: {
-        // discard 型闭合：先凭 restore 快照还原实例状态（回选择前），再退出活动层
-        if (record.discard === true && payload.restore !== undefined) {
-          const obj = boardCore.getObjectById(payload.objectId);
-          if (obj) {
-            this.#collectObjectChunks(obj, affectedChunks);
-            this.#applyObjectPatch(obj, payload.restore);
-            this.#collectObjectChunks(obj, affectedChunks);
-          }
-        }
-        this.#leaveAomEffect(
-          payload.objectId,
-          affectedChunks,
-          record.source,
-        );
-        // 提交边以记录为准：覆盖本地 discard 的重算结果，远程来源的提交边同样落实到静态图；
-        // 本地活动中的对象（会话冲突由链序收敛）不动边
-        if (
-          payload.chunks !== undefined &&
-          !boardCore.activeObjectManager.isActive(payload.objectId)
-        ) {
-          this.#applyRecordedLayerEdges(payload.objectId, payload.chunks, affectedChunks);
-          // 缝合：日志序先于本记录但提交捕获后才到达的相交对象不在记录中，按后写者居上补齐
-          const obj = boardCore.getObjectById(payload.objectId);
-          if (obj) {
-            this.#stitchUnrecordedIntersections(obj, payload.chunks, affectedChunks, "above");
-          }
-        }
-        break;
-      }
-      default:
-        break;
+  #syncObjectCoverChunks(obj) {
+    let rect;
+    try {
+      rect = getObjectWorldRect(obj);
+    } catch {
+      // 初始空点列等未就绪几何暂不建立覆盖索引
+      this.#boardCore.unsetObjectCoverChunks(obj.id);
+      return;
     }
-  }
-
-  /**
-   * 回退一条分子操作的白板效果（逆放）
-   * @param {import("../hit/operation.js").OperationRecord} record - 分子操作记录
-   * @returns {void}
-   * @private
-   */
-  #revertOpEffect(record, affectedChunks) {
-    const { type, payload } = record;
-    switch (type) {
-      case OPERATION_TYPES.ADD_OBJECT:
-        this.#removeObjectEffect(payload.objectId, affectedChunks);
-        break;
-      case OPERATION_TYPES.MODIFY_OBJECT: {
-        const obj = this.#boardCore.getObjectById(payload.objectId);
-        if (obj) {
-          this.#collectObjectChunks(obj, affectedChunks);
-          this.#applyObjectPatch(obj, payload.before);
-          this.#collectObjectChunks(obj, affectedChunks);
-          // 跨区块移动的逆放：同步迁移静态图节点与覆盖索引
-          this.#syncObjectChunkMembership(obj, affectedChunks);
-          // 携带层位边的修改（擦除回写）：逆放恢复修改前的边并按后到者居上缝合
-          if (
-            payload.chunks?.before !== undefined &&
-            !this.#boardCore.activeObjectManager.has(payload.objectId)
-          ) {
-            this.#restoreRecordedLayerEdges(payload.objectId, payload.chunks.before, affectedChunks);
-          }
-          this.#markRemoteChoicesDirtyIfRemoteActive(payload.objectId);
-        } else if (
-          !this.#patchTrashSnapshot(payload.objectId, payload.before)
-        ) {
-          console.warn(
-            `[board-api] 逆放 MODIFY 时对象不可用，已跳过：${payload.objectId}`,
-          );
-        }
-        break;
-      }
-      case OPERATION_TYPES.DELETE_OBJECT:
-        this.#restoreDeletedObjectEffect(payload.objectId, affectedChunks);
-        break;
-      case OPERATION_TYPES.CHOOSE_OBJECT:
-        this.#leaveAomEffect(
-          payload.objectId,
-          affectedChunks,
-          record.source,
-        );
-        // 恢复选择时刻的提取边并缝合：撤销选择（或整个会话）后对象回到选择前的层位
-        if (
-          payload.chunks !== undefined &&
-          !this.#boardCore.activeObjectManager.has(payload.objectId)
-        ) {
-          this.#restoreRecordedLayerEdges(payload.objectId, payload.chunks, affectedChunks);
-        }
-        break;
-      case OPERATION_TYPES.UNCHOOSE_OBJECT:
-        this.#enterAomEffect(
-          payload.objectId,
-          affectedChunks,
-          record.source,
-          payload.choice,
-        );
-        break;
-      default:
-        break;
+    if (!rect) {
+      this.#boardCore.unsetObjectCoverChunks(obj.id);
+      return;
     }
+    this.#boardCore.setObjectCoverChunks(
+      obj.id,
+      ChunkObjectManager.calculateCoveredChunkIdsForRange(
+        rect,
+        this.#boardCore.width,
+        this.#boardCore.height,
+      ),
+    );
   }
 
   /**
@@ -2654,6 +3316,7 @@ class BoardApi {
       this.#remoteChoicesDirtyIds.add(objectId);
     }
     boardCore.objectLoaded.delete(objectId);
+    this.#pendingObjectCreations.delete(objectId);
     boardCore.unsetObjectCoverChunks(objectId);
     boardCore.markObjectRemoved(objectId);
   }
@@ -2905,48 +3568,34 @@ class BoardApi {
   }
 
   /**
-   * 取节点的成员记录
-   * @param {import("../hit/undo-tree-core.js").MolecularNode} node - 树节点
-   * @returns {import("../hit/operation.js").OperationRecord[]} 成员记录数组（独立分子为单件，增量式分子为同 molId 记录组，聚合节点为折叠段全组）
-   * @private
-   */
-  #recordsOfNode(node) {
-    const log = this.#boardCore.operationLog;
-    return node.memberIds.map((id) => log.get(id)).filter(Boolean);
-  }
-
-  /**
    * 执行重做
-   * @description 发射即生效：先凭树侧登记解析本端可重做的撤销（栈顶语义），无可重做时
-   * 不发记录；发射的记录携带目标撤销 id，各端按纯日志谓词一致生效。生效效果为撤销
-   * 目标节点按时间标记重新激活（插回活动链），再经链过渡对齐白板效果。
+   * @description 从目标事件流解析本端可重做的撤销，无可重做时不发记录；
+   * Redo 携带目标撤销 id，各端按相同事件流求值，目标对象操作恢复参与投影。
    * @returns {{ redone: boolean, targetNodeId: ?string }} 重做结果
    */
   redo() {
+    this.#assertWriteAllowed();
     const boardCore = this.#boardCore;
-    const tree = boardCore.undoTree;
-    const target = tree.getRedoTargetForSource(boardCore.hitCommitter.source);
-    if (target === null) {
+    const registry = resolveUndoRegistry(this.#currentHistoryOperationSet(), boardCore.operationLog);
+    const source = boardCore.hitCommitter.source;
+    const candidates = [...registry.entries()]
+      .filter(([, state]) => state.source === source && state.effective && !state.redone && !state.washed)
+      .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    const target = candidates.at(-1);
+    if (target === undefined) {
       return { redone: false, targetNodeId: null };
     }
-    const beforeRecords = this.#recordsOfChain(tree.getActiveChain());
-    boardCore.hitCommitter.commitRedo({ targetUndoId: target.undoId });
-    const afterChain = tree.getActiveChain();
-    this.#transitionEffects(
-      beforeRecords,
-      this.#recordsOfChain(afterChain),
-    );
-    // 过渡可能正放远端 modify（远程活动对象几何变化）：冲刷选择装饰刷新通知
+    const [targetUndoId, state] = target;
+    boardCore.hitCommitter.commitRedo({ targetUndoId });
     this.#flushRemoteChoicesNotification();
-    return { redone: true, targetNodeId: target.targetId };
+    return { redone: true, targetNodeId: state.targets[0] ?? null };
   }
 
   /**
    * 应用远端到达的分子操作记录
    * @description 同步插件的入口：先校验/去重并确保记录点名的区块共驻留，
-   * 再入日志并按「插入与重放的边界」分流——纯插入/纯应用走增量；
-   * 旧操作落在上下文敏感操作之前时全量重建（f(日志) 兜底），再经链过渡对齐白板效果。
-   * 同批的超分子成员聚合为一组应用。
+   * 再追加到 OperationLog。HistoryGraph、FollowGroupRegistry、当前 cursor 与投影按追加顺序
+   * 更新当前组白板，目标事件的反向索引负责唤醒迟到 Undo/Redo 的关联记录。
    * @param {import("../hit/operation.js").OperationRecord[]} records - 分子操作记录
    * @returns {Promise<{ applied: number }>} 应用条数
    */
@@ -2970,6 +3619,7 @@ class BoardApi {
     const log = this.#boardCore.operationLog;
     const input = Array.isArray(records) ? records : [];
     const list = [];
+    const stagedHistory = this.#historyGraph.clone();
     for (const record of input) {
       const errors = validateOperation(record);
       if (errors.length > 0) {
@@ -2982,6 +3632,7 @@ class BoardApi {
         }
         continue;
       }
+      stagedHistory.applyRecord(record);
       list.push(record);
     }
     return list;
@@ -3032,7 +3683,6 @@ class BoardApi {
     const hasTreeOperation = records.some(
       (record) =>
         record.type === OPERATION_TYPES.UNDO ||
-        record.type === OPERATION_TYPES.MOVE_HEAD ||
         record.type === OPERATION_TYPES.REDO,
     );
     if (hasTreeOperation) return;
@@ -3067,7 +3717,6 @@ class BoardApi {
   #applyIncomingRecords(list) {
     const boardCore = this.#boardCore;
     const log = boardCore.operationLog;
-    const tree = boardCore.undoTree;
     const groups = [];
     const bySupra = new Map();
     for (const record of list) {
@@ -3083,39 +3732,32 @@ class BoardApi {
         group.push(record);
       }
     }
-    for (const group of groups) {
-      for (const record of group) {
-        const errors = log.append(record);
-        if (errors.length > 0) {
-          throw new Error(errors.join("；"));
-        }
-        boardCore.hitCommitter.observeRemoteTime(record);
-        // 远端 add-object 推进对象 id 计数（单调取大）：
-        // 同 source 双写端（GUI 直连 + daemon 托管的 CLI add）各自从计数续号，
-        // 不推进则 daemon 侧从 0 分配与 GUI 已创建对象撞号
-        if (record.type === "add-object") {
-          const objectId = record?.payload?.objectId;
-          if (typeof objectId === "string") {
-            const slash = objectId.lastIndexOf("/");
-            const seq = Number(objectId.slice(slash + 1));
-            if (slash > 0 && Number.isInteger(seq)) {
-              boardCore.reportObjectIdCounter(objectId.slice(0, slash), seq);
+    this.#remoteRecordDepth += 1;
+    try {
+      for (const group of groups) {
+        for (const record of group) {
+          const errors = log.append(record);
+          if (errors.length > 0) {
+            throw new Error(errors.join("；"));
+          }
+          boardCore.hitCommitter.observeRemoteTime(record);
+          // 远端 add-object 推进对象 id 计数（单调取大）：
+          // 同 source 双写端（GUI 直连 + daemon 托管的 CLI add）各自从计数续号，
+          // 不推进则 daemon 侧从 0 分配与 GUI 已创建对象撞号
+          if (record.type === "add-object") {
+            const objectId = record?.payload?.objectId;
+            if (typeof objectId === "string") {
+              const slash = objectId.lastIndexOf("/");
+              const seq = Number(objectId.slice(slash + 1));
+              if (slash > 0 && Number.isInteger(seq)) {
+                boardCore.reportObjectIdCounter(objectId.slice(0, slash), seq);
+              }
             }
           }
         }
       }
-      const beforeRecords = this.#recordsOfChain(tree.getActiveChain());
-      if (this.#needsReplay(group[group.length - 1])) {
-        tree.rebuild();
-      } else if (group[0].supraOpId == null) {
-        tree.applyRecord(group[0]);
-      } else {
-        tree.applySupraNode(group);
-      }
-      this.#transitionEffects(
-        beforeRecords,
-        this.#recordsOfChain(tree.getActiveChain()),
-      );
+    } finally {
+      this.#remoteRecordDepth -= 1;
     }
     // 链过渡可能含远程 choose/unchoose 效果：合批冲刷一次变更通知
     this.#flushRemoteChoicesNotification();
@@ -3130,7 +3772,7 @@ class BoardApi {
   }
 
   /**
-   * 同步应用远端记录（scratch 重放，无共驻留预热）
+   * 同步应用远端记录（调用方负责共驻留预热）
    * @param {import("../hit/operation.js").OperationRecord[]} records - 分子操作记录
    * @returns {{ applied: number }} 应用条数
    * @private
@@ -3139,25 +3781,6 @@ class BoardApi {
     return this.#applyIncomingRecords(this.#filterIncomingRecords(records));
   }
 
-  /**
-   * 判定到达记录是否需要全量重建（「插入与重放的边界」判定表）
-   * @description 增加节点类与撤销在插入点之后只有增加节点类时纯插入/纯应用；
-   * 重做与更改 HEAD 在插入点之后有任何已应用操作时一律重建。
-   * @param {import("../hit/operation.js").OperationRecord} record - 到达记录（超分子取末分子）
-   * @returns {boolean} 是否需要全量重建
-   * @private
-   */
-  #needsReplay(record) {
-    const sorted = this.#boardCore.operationLog.toSortedArray();
-    const index = sorted.findIndex((r) => compareRecords(r, record) > 0);
-    const after = index === -1 ? [] : sorted.slice(index);
-    if (record.type === OPERATION_TYPES.REDO || record.type === OPERATION_TYPES.MOVE_HEAD) {
-      return after.length > 0;
-    }
-    return after.some(
-      (r) => getOperationEffectKind(r.type) !== OPERATION_EFFECT_KINDS.APPEND_NODE,
-    );
-  }
 }
 
 export { BoardApi };

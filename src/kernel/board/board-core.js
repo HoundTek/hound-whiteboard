@@ -17,8 +17,9 @@ import { logBus } from "../../utils/log/log-bus.js";
 import { ActiveObjectManager } from "./active-object-manager.js";
 import { createDefaultAomRenderHooks } from "./aom-render-hooks.js";
 import { OperationLog } from "../hit/operation-log.js";
-import { UndoTree } from "../hit/undo-tree-core.js";
 import { HitCommitter } from "../hit/hit-committer.js";
+import { HistoryGraph } from "../history/history-graph.js";
+import { compareRecords } from "../hit/operation.js";
 import {
   CHUNK_LOAD_EVENTS,
   CHUNK_LOAD_STRATEGIES,
@@ -73,6 +74,62 @@ const DEFAULT_CHUNK_SIZE = 1024;
  */
 function normalizeChunkSize(size) {
   return Number.isFinite(size) && size > 0 ? size : DEFAULT_CHUNK_SIZE;
+}
+
+/**
+ * 按版本依赖重建共享历史 DAG
+ * @param {OperationLog} operationLog - 已恢复的权威操作日志
+ * @param {HistoryGraph} historyGraph - 待填充的历史图
+ * @returns {void}
+ */
+function restoreHistoryGraph(operationLog, historyGraph) {
+  const records = operationLog.toArray().sort(compareRecords);
+  const recordById = new Map(records.map((record) => [record.id, record]));
+  const dependents = new Map();
+  const indegrees = new Map();
+  const ready = [];
+  for (const record of records) {
+    const parentIds = [...new Set(record.parentIds ?? (record.parentId ? [record.parentId] : []))];
+    indegrees.set(record.id, parentIds.length);
+    if (parentIds.length === 0) ready.push(record.id);
+    for (const parentId of parentIds) {
+      if (!recordById.has(parentId)) {
+        throw new Error(`版本 ${record.id} 的父记录不存在：${parentId}`);
+      }
+      const children = dependents.get(parentId) ?? [];
+      children.push(record.id);
+      dependents.set(parentId, children);
+    }
+  }
+
+  let previousVersionId = null;
+  let processed = 0;
+  for (let index = 0; index < ready.length; index += 1) {
+    const id = ready[index];
+    const record = recordById.get(id);
+    const declaredParents = record.parentIds ?? (record.parentId ? [record.parentId] : []);
+    const parentIds = declaredParents.length > 0
+      ? declaredParents
+      : record.parentId && historyGraph.getVersion(record.parentId)
+        ? [record.parentId]
+        : previousVersionId === null ? [] : [previousVersionId];
+    historyGraph.addVersion({
+      id,
+      parentIds,
+      sourceWatermark: record.sourceWatermark ?? {},
+      operationSetRoot: record.operationSetRoot ?? undefined,
+    });
+    previousVersionId = id;
+    processed += 1;
+    for (const childId of dependents.get(id) ?? []) {
+      const remaining = indegrees.get(childId) - 1;
+      indegrees.set(childId, remaining);
+      if (remaining === 0) ready.push(childId);
+    }
+  }
+  if (processed !== records.length) {
+    throw new Error("历史版本父依赖存在循环");
+  }
 }
 
 /**
@@ -164,10 +221,10 @@ class BoardCore {
   operationLog;
 
   /**
-   * 时间回溯树
-   * @type {UndoTree}
+   * 共享历史 DAG
+   * @type {HistoryGraph}
    */
-  undoTree;
+  historyGraph;
 
   /**
    * hit 提交器（分子操作的 commit 边界单点）
@@ -262,10 +319,17 @@ class BoardCore {
   #now;
 
   /**
-   * 按 source 缓存的 HitCommitter（共享日志与回溯树）
+   * 按 source 缓存的 HitCommitter（共享日志与历史版本上下文）
    * @type {Map<string, HitCommitter>}
    */
   #committerTable = new Map();
+
+  /**
+   * 版本上下文提供器
+   * @type {?Function}
+   * @private
+   */
+  #versionContextProvider = null;
 
   /**
    * @param {{
@@ -315,17 +379,15 @@ class BoardCore {
     this.operationLog = options.hitRecords
       ? OperationLog.fromJSON(options.hitRecords)
       : new OperationLog();
-    this.undoTree = new UndoTree(this.operationLog);
-    if (options.hitRecords) {
-      this.undoTree.rebuild();
-    }
+    this.historyGraph = new HistoryGraph();
+    restoreHistoryGraph(this.operationLog, this.historyGraph);
     this.hitCommitter = new HitCommitter({
       source: options.source ?? "core",
       log: this.operationLog,
-      tree: this.undoTree,
       now: options.now,
       lastTime: options.lastTime,
     });
+    this.hitCommitter.setVersionContextProvider(this.#versionContextProvider);
     for (const [source, counter] of Object.entries(
       options.coreIdCounters ?? {},
     )) {
@@ -872,7 +934,7 @@ class BoardCore {
   /**
    * 获取指定 source 的 HitCommitter
    * @param {string} source - 来源标识
-   * @returns {HitCommitter} 共享日志与回溯树的提交器
+   * @returns {HitCommitter} 共享日志与历史版本上下文的提交器
    */
   getCommitterForSource(source) {
     if (source === this.hitCommitter.source) return this.hitCommitter;
@@ -881,13 +943,26 @@ class BoardCore {
       committer = new HitCommitter({
         source,
         log: this.operationLog,
-        tree: this.undoTree,
         now: this.#now,
         lastTime: this.operationLog.getLastTime(source),
       });
+      committer.setVersionContextProvider(this.#versionContextProvider);
       this.#committerTable.set(source, committer);
     }
     return committer;
+  }
+
+  /**
+   * 设置全部提交器的版本上下文提供器
+   * @param {?Function} provider - 版本上下文提供器
+   * @returns {void}
+   */
+  setVersionContextProvider(provider) {
+    this.#versionContextProvider = provider;
+    this.hitCommitter.setVersionContextProvider(provider);
+    for (const committer of this.#committerTable.values()) {
+      committer.setVersionContextProvider(provider);
+    }
   }
 
   /**
@@ -1128,9 +1203,8 @@ class BoardCore {
 
     if (!chunk || !effectiveBoardRootPath) return loadedObjects;
 
-    const objectIds = [
-      ...(chunk.objectManager?.staticGraph?.getNodes?.() ?? []),
-    ];
+    const objectIds = [...this.getKnownObjectIds()]
+      .filter((objectId) => this.getObjectCoverChunks(objectId)?.has(chunk.id));
     const objectDataList =
       objectIds.length > 0
         ? await this.persistenceAdapter.loadObjects(objectIds)
@@ -1715,4 +1789,4 @@ function isValidBoardRootPath(boardRootPath) {
   return typeof boardRootPath === "string" && boardRootPath.trim() !== "";
 }
 
-export { BoardCore, DEFAULT_CHUNK_SIZE };
+export { BoardCore, DEFAULT_CHUNK_SIZE, restoreHistoryGraph };

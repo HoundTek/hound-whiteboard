@@ -1,6 +1,6 @@
 /**
  * @file 会话录制回放一致性测试
- * @description 混合操作脚本（增改删、擦除分裂、撤销重做与截断）经落盘重开后，树、HEAD、对象、trash、层叠图与计数器逐项一致。
+ * @description 混合操作脚本（增改删、擦除分裂、撤销重做与分支）经落盘重开后，历史、对象、trash、层叠图与计数器逐项一致。
  * @module kernel/store/tests/session-replay.test
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
@@ -15,6 +15,7 @@ import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter
 import { Vector } from "../../utils/math.js";
 import { createSessionStore } from "../session-store.js";
 import { createJournaler } from "../journaler.js";
+import { compareRecords } from "../../hit/operation.js";
 
 /**
  * 创建白板核心（可带会话恢复选项）
@@ -57,7 +58,7 @@ async function createStaticStroke(api, id, y) {
 }
 
 /**
- * 混合操作脚本：覆盖增、改、擦除分裂、删、撤销、截断与 HEAD 回移
+ * 混合操作脚本：覆盖增、改、擦除分裂、删、撤销、分支与重做
  * @param {BoardApi} api - 内核 API
  * @returns {Promise<void>}
  */
@@ -86,18 +87,17 @@ async function runScript(api) {
   api.modifyObject("demo/3", { position: { x: 7, y: 0 } });
   await api.commitObjects(["demo/3"]);
 
-  api.undo(); // HEAD 回移一格（停在选择提交之前）
+  api.undo(); // 撤销最近会话，保留可重做的历史版本
 }
 
 /**
- * 计算板状态摘要（树、HEAD、对象、trash、层叠图、计数器）
+ * 计算板状态摘要（历史、对象、trash、层叠图、计数器）
  * @param {BoardCore} boardCore - 白板核心
  * @returns {Object} 状态摘要
  */
 function digestOf(boardCore) {
   return {
-    chain: boardCore.undoTree.getActiveChain(),
-    head: boardCore.undoTree.head.shareId,
+    historyHash: boardCore.historyGraph.historyHash,
     objects: Object.fromEntries(
       boardCore.getAllObjects().map((o) => [o.id, o.serialize()]),
     ),
@@ -145,7 +145,7 @@ describe("会话录制回放一致性", () => {
     expect(digestOf(b)).toEqual(digestOf(a));
   });
 
-  test("重开后 HEAD 位置保持，重做仍可用；继续操作 id 连续", async () => {
+  test("重开后历史保持，重做仍可用；继续操作 id 连续", async () => {
     const driver = createMemoryDriver({ rootId: "mem" });
     const store = createSessionStore(bindRoot(driver, "mem"));
     await store.create();
@@ -172,7 +172,7 @@ describe("会话录制回放一致性", () => {
     b.restoreSession(session);
     const apiB = new BoardApi(b);
 
-    // HEAD 停在撤销位：demo/3 处于提交前位置，重做把它移回提交位置
+    // 撤销状态随日志恢复：demo/3 处于提交前位置，重做把它移回提交位置
     expect(b.getObjectById("demo/3").position.x).toBe(0);
     apiB.redo();
     expect(b.getObjectById("demo/3").position.x).toBe(7);
@@ -181,5 +181,101 @@ describe("会话录制回放一致性", () => {
     await createStaticStroke(apiB, "demo/5", 500);
     const tail = b.operationLog.toArray().at(-1);
     expect(tail.id).toBe(`core/op-${b.operationLog.size}`);
+  });
+
+  test("跨来源子记录全序领先时仍按拓扑恢复全部 group、successor 与 frontier", async () => {
+    const driver = createMemoryDriver({ rootId: "mem" });
+    const store = createSessionStore(bindRoot(driver, "mem"));
+    await store.create();
+    const a = createBoard({ source: "a", now: () => 100 });
+    const b = createBoard({ source: "b", now: () => 200 });
+    const apiA = new BoardApi(a);
+    const apiB = new BoardApi(b);
+    const journaler = createJournaler({
+      boardCore: a,
+      store,
+      collectMeta: () => a.collectSessionMeta(),
+    });
+    journaler.attach();
+
+    await createStaticStroke(apiB, "b/base", 100);
+    const base = b.operationLog.get("b/op-1");
+    await apiA.applyRemoteOperations([base]);
+    const feature = await apiA.branchFromVersion(base.id);
+    const branch = a.operationLog.get(feature.branchId);
+    await apiB.applyRemoteOperations([branch]);
+
+    await createStaticStroke(apiA, "a/left", 200);
+    await createStaticStroke(apiB, "b/right", 300);
+    const left = a.operationLog.get("a/op-2");
+    const right = b.operationLog.get("b/op-2");
+    await apiA.applyRemoteOperations([right]);
+    await apiB.applyRemoteOperations([left]);
+    expect(apiA.queryHistory().writeParentIds).toEqual([left.id, right.id].sort());
+
+    const successor = await apiA.branchFromVersion(left.id);
+    const successorBranch = a.operationLog.get(successor.branchId);
+    await apiB.applyRemoteOperations([successorBranch]);
+    await createStaticStroke(apiA, "a/successor-left", 400);
+    await createStaticStroke(apiB, "b/successor-right", 500);
+    const successorLeft = a.operationLog.get("a/op-4");
+    const successorRight = b.operationLog.get("b/op-3");
+    await apiA.applyRemoteOperations([successorRight]);
+    await apiB.applyRemoteOperations([successorLeft]);
+    const mergeResult = await apiA.mergeVersions([successorRight.id]);
+    const merge = a.operationLog.get(mergeResult.mergeId);
+    await apiB.applyRemoteOperations([merge]);
+    await apiA.unfollowGroup();
+    await journaler.flush();
+    await journaler.detach();
+
+    const session = await store.loadAll();
+    const storedById = new Map(session.records.map((record) => [record.id, record]));
+    expect(compareRecords(branch, base)).toBeLessThan(0);
+    expect(session.records.findIndex((record) => record.id === branch.id))
+      .toBeLessThan(session.records.findIndex((record) => record.id === base.id));
+    expect(storedById.get(branch.id)).toMatchObject({
+      type: "branch-group",
+      groupId: feature.groupId,
+      parentIds: [base.id],
+    });
+    expect(storedById.get(merge.id)).toMatchObject({
+      type: "merge-version",
+      groupId: successor.groupId,
+      parentIds: [successorLeft.id, successorRight.id].sort(),
+    });
+    expect(session.records.filter((record) => record.type === "merge-version"))
+      .toHaveLength(1);
+
+    const reopened = createBoard({
+      source: "reopened",
+      hitRecords: session.records,
+      lastTime: session.meta?.lastTime ?? 0,
+      coreIdCounters: session.meta?.coreIdCounters ?? {},
+      objectIdCounters: session.meta?.objectIdCounters ?? {},
+    });
+    reopened.restoreSession(session);
+    const reopenedApi = new BoardApi(reopened);
+
+    expect(reopened.historyGraph.getOperationSet(branch.id).has(base.id)).toBe(true);
+    expect(reopenedApi.queryHistory()).toMatchObject({
+      following: true,
+      groupId: successor.groupId,
+      writeParentIds: [merge.id],
+      previewing: false,
+    });
+    const main = await reopenedApi.refollowGroup("main");
+    expect(main.viewCursor.parentIds).toEqual([base.id]);
+    const featureView = await reopenedApi.refollowGroup(feature.groupId);
+    expect(featureView.viewCursor.parentIds).toEqual([left.id, right.id].sort());
+    expect(reopenedApi.queryObject("a/left").id).toBe("a/left");
+    expect(reopenedApi.queryObject("b/right").id).toBe("b/right");
+    const successorView = await reopenedApi.refollowGroup(successor.groupId);
+    expect(successorView.viewCursor.parentIds).toEqual([merge.id]);
+    expect(reopenedApi.queryObject("a/successor-left").id).toBe("a/successor-left");
+    expect(reopenedApi.queryObject("b/successor-right").id).toBe("b/successor-right");
+    const followed = await reopenedApi.followGroup("main");
+    expect(followed.groupId).toBe(successor.groupId);
+    expect(followed.viewCursor.parentIds).toEqual([merge.id]);
   });
 });

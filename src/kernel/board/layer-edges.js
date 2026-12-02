@@ -8,20 +8,37 @@
 
 import { canonicalJson } from "../utils/canonical-json.js";
 import { hashString } from "../utils/hash.js";
+import { HashTrie } from "../utils/hash-trie.js";
 
 /**
  * 计算静态层叠图的确定性内容哈希
  * @param {import("../utils/directed-graph.js").DirectedGraph<string>} graph - 静态状态图
  * @returns {string} 图内容哈希
  */
-function hashLayerGraph(graph) {
-  const nodes = [...graph.getNodes()].sort();
-  const edges = nodes.flatMap((id) =>
-    [...(graph.neighborsUnsafe(id) ?? [])].map((to) => [id, to]),
-  ).sort(([aFrom, aTo], [bFrom, bTo]) =>
-    aFrom === bFrom ? (aTo < bTo ? -1 : aTo > bTo ? 1 : 0) : (aFrom < bFrom ? -1 : 1),
-  );
-  return hashString(canonicalJson({ nodes, edges }));
+function hashLayerGraph(graph, chunkId = 0) {
+  const index = new HashTrie();
+  updateLayerGraphHash(index, graph, chunkId, graph.getNodes());
+  return index.rootHash;
+}
+
+/**
+ * 增量更新区块内指定对象的层序哈希叶子
+ * @param {HashTrie} index - 层序哈希索引
+ * @param {import("../utils/directed-graph.js").DirectedGraph<string>} graph - 静态状态图
+ * @param {number} chunkId - 区块 id
+ * @param {Iterable<string>} objectIds - 发生变化的对象及相邻对象 id
+ * @returns {void}
+ */
+function updateLayerGraphHash(index, graph, chunkId, objectIds) {
+  for (const objectId of objectIds) {
+    const key = `${chunkId}\u0000${objectId}`;
+    if (!graph.hasNode(objectId)) {
+      index.delete(key);
+      continue;
+    }
+    const neighbors = [...(graph.neighborsUnsafe(objectId) ?? [])].sort();
+    index.set(key, hashString(canonicalJson([objectId, neighbors])));
+  }
 }
 
 /**
@@ -51,4 +68,4 @@ function addLayerEdgeIfAcyclic(graph, from, to) {
   return true;
 }
 
-export { addLayerEdgeIfAcyclic, hashLayerGraph };
+export { addLayerEdgeIfAcyclic, hashLayerGraph, updateLayerGraphHash };

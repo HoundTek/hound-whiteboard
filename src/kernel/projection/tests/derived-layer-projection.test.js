@@ -3,6 +3,8 @@
 import { BoardCore } from "../../board/board-core.js";
 import { BoardApi } from "../../api/board-api.js";
 import { DerivedBoardProjection } from "../derived-board-projection.js";
+import { WHITEBOARD_OPERATION_TYPES, compareRecords } from "../../hit/operation.js";
+import { resolveOperationActivation } from "../../history/operation-activation.js";
 
 /**
  * 创建白板端
@@ -36,9 +38,13 @@ async function createStroke(api, id) {
  * @returns {Object[]} 活动记录
  */
 function activeRecords(boardCore) {
-  return boardCore.undoTree.getActiveChain().flatMap((node) =>
-    node.memberIds.map((id) => boardCore.operationLog.get(id)).filter(Boolean),
-  );
+  const operationSet = boardCore.historyGraph.getMergedOperationSet();
+  const active = resolveOperationActivation(operationSet, boardCore.operationLog);
+  return operationSet.ids()
+    .map((id) => boardCore.operationLog.get(id))
+    .filter(Boolean)
+    .filter((record) => WHITEBOARD_OPERATION_TYPES.includes(record.type) && active.get(record.id) === true)
+    .sort(compareRecords);
 }
 
 /**
@@ -84,7 +90,11 @@ describe("DerivedBoardProjection 层序", () => {
     const after = activeRecords(a.boardCore);
     let diverge = 0;
     while (before[diverge]?.id === after[diverge]?.id) diverge += 1;
-    projection.applyTransition({ removed: before.slice(diverge), added: after.slice(diverge) });
+    projection.applyTransition({
+      removed: before.slice(diverge),
+      added: after.slice(diverge),
+      remaining: after.slice(0, diverge),
+    });
     expect(graphSignatures(projection)).toEqual(graphSignatures(b.boardCore));
   });
 });

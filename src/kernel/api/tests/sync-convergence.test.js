@@ -53,7 +53,9 @@ function createEnd(source, now) {
 function digestOf(end) {
   const { boardCore, api } = end;
   const objects = {};
-  for (const obj of boardCore.getAllObjects()) {
+  const allObjects = boardCore.getAllObjects()
+    .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+  for (const obj of allObjects) {
     objects[obj.id] = JSON.stringify(obj.serialize());
   }
   return {
@@ -61,7 +63,7 @@ function digestOf(end) {
       .toJSON()
       .map((record) => record.id)
       .sort(),
-    head: boardCore.undoTree.head?.shareId ?? null,
+    historyHash: api.queryHistoryHash(),
     objects,
     trash: [...boardCore.trash.keys()].sort(),
     stateHash: api.queryStateHash(),
@@ -195,7 +197,8 @@ describe("同步收敛性质", () => {
             const stream = streams.get(source);
             if (cursor >= stream.length) continue;
             const next = stream[cursor];
-            if (next.parentId === null || log.has(next.parentId)) {
+            const parentIds = next.parentIds ?? (next.parentId === null ? [] : [next.parentId]);
+            if (parentIds.every((id) => log.has(id))) {
               eligible.push([receiver, source]);
             }
           }
@@ -259,6 +262,15 @@ describe("同步收敛性质", () => {
           if (!(await deliverOne())) break;
         }
       }
+      await drainAll();
+
+      // Undo 可能重新激活本地选择；闭合这些会话并再次同步后再比较稳态投影。
+      for (const end of ends) {
+        const activeIds = end.boardCore.activeObjectManager.queryLocalActivity()
+          .flatMap((hold) => hold.ids);
+        if (activeIds.length > 0) await end.api.commitObjects(activeIds);
+      }
+      harvest();
       await drainAll();
 
       const [first, ...rest] = ends.map((end) =>

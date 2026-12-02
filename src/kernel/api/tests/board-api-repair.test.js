@@ -6,6 +6,7 @@ import { BoardCore } from "../../board/board-core.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";
 import { CHUNK_LOAD_EVENTS } from "../../chunk/chunk-loader.js";
+import { HistoryGraph } from "../../history/history-graph.js";
 
 /**
  * 创建一个端（独立的 BoardCore 与 BoardApi）
@@ -76,17 +77,107 @@ describe("日志重放自愈（效果层分歧修复）", () => {
     const toJSON = jest.spyOn(A.boardCore.operationLog, "toJSON");
     const toArray = jest.spyOn(A.boardCore.operationLog, "toArray");
     const toSortedArray = jest.spyOn(A.boardCore.operationLog, "toSortedArray");
-    const rebuild = jest.spyOn(A.boardCore.undoTree, "rebuild");
     const result = A.api.repairStateFromLog();
     expect(result.repaired).toBe(true);
     expect(result.fixedIds).toEqual(expect.arrayContaining(["a/1", "a/2"]));
     expect(toJSON).not.toHaveBeenCalled();
     expect(toArray).not.toHaveBeenCalled();
     expect(toSortedArray).not.toHaveBeenCalled();
-    expect(rebuild).not.toHaveBeenCalled();
     expect(A.api.queryObject("a/1").position).toEqual({ x: 200, y: 100 });
     expect(A.api.queryObject("a/2").position).toEqual({ x: 200, y: 300 });
     expect(A.api.queryStateHash()).toBe(wantHash);
+  });
+
+  test.each(["repairHistoryFromLog", "repairStateFromLog"])(
+    "%s 使用当前展示 JoinCursor 而非写入 frontier",
+    async (method) => {
+      const A = createEnd("a");
+      await createStaticStroke(A.api, "a/1", 100);
+      const first = A.api.queryHistory().writeParentIds[0];
+      await createStaticStroke(A.api, "a/2", 300);
+      const preview = await A.api.previewVersion(first);
+
+      expect(A.api[method]()).toEqual({ repaired: true, fixedIds: ["a/2"] });
+      expect(A.api.queryDerivedStateHash()).toBe(preview.stateHash);
+      expect(A.api.queryDerivedLayerHash()).toBe(preview.layerHash);
+      expect(A.api.queryHistory().viewCursor.key).toBe(first);
+    },
+  );
+
+  test("historyHash 分歧按权威日志重建真实 DAG 并保留图对象身份", async () => {
+    const authoritative = createEnd("a");
+    await createStaticStroke(authoritative.api, "a/1", 100);
+    await createStaticStroke(authoritative.api, "a/2", 300);
+    const records = authoritative.boardCore.operationLog.toArray();
+    const targetId = records[1].id;
+    const targetRecord = records[1];
+    expect(targetRecord.parentIds.length).toBeGreaterThan(0);
+
+    const corrupted = new HistoryGraph();
+    for (const record of records) {
+      corrupted.addVersion({
+        id: record.id,
+        parentIds: record.id === targetId ? [] : record.parentIds,
+        sourceWatermark: record.sourceWatermark,
+      });
+    }
+    corrupted.addVersion({
+      id: "rogue/op-1",
+      parentIds: [],
+      sourceWatermark: { rogue: 1 },
+    });
+    const boardCore = new BoardCore({
+      width: 800,
+      height: 600,
+      source: "a",
+      hitRecords: records,
+      aomRenderHooks: createDefaultAomRenderHooks(),
+      persistenceAdapter: createDefaultPersistenceAdapter(),
+    });
+    boardCore.historyGraph = corrupted;
+    const api = new BoardApi(boardCore);
+    expect(api.queryHistoryHash()).not.toBe(authoritative.api.queryHistoryHash());
+
+    api.repairHistoryFromLog();
+
+    expect(boardCore.historyGraph).toBe(corrupted);
+    expect(corrupted.getVersion("rogue/op-1")).toBeUndefined();
+    const repaired = corrupted.getVersion(targetId);
+    const expected = authoritative.boardCore.historyGraph.getVersion(targetId);
+    expect(repaired.parentIds).toEqual(targetRecord.parentIds);
+    expect(repaired.parentIds).toEqual(expected.parentIds);
+    expect(repaired.operationSetRoot).toBe(expected.operationSetRoot);
+    expect(repaired.operationSetRoot).toBe(targetRecord.operationSetRoot);
+    expect(api.queryHistoryHash()).toBe(authoritative.api.queryHistoryHash());
+    expect(api.queryHistory().versions.find((version) => version.id === targetId)).toMatchObject({
+      parentIds: expected.parentIds,
+      operationSetRoot: expected.operationSetRoot,
+    });
+  });
+
+  test("rogue 预览目标被 DAG 修复移除时安全返回 current", async () => {
+    const A = createEnd("a");
+    await createStaticStroke(A.api, "a/1", 100);
+    const authoritativeHash = A.api.queryHistoryHash();
+    const currentParentIds = A.api.queryHistory().writeParentIds;
+    A.boardCore.historyGraph.addVersion({
+      id: "rogue/op-1",
+      parentIds: [],
+      sourceWatermark: { rogue: 1 },
+    });
+    await A.api.previewVersion("rogue/op-1");
+    expect(A.api.queryHistory().previewing).toBe(true);
+
+    expect(() => A.api.repairHistoryFromLog()).not.toThrow();
+
+    const history = A.api.queryHistory();
+    expect(history.previewing).toBe(false);
+    expect(history.writeParentIds).toEqual(currentParentIds);
+    expect(history.viewCursor.parentIds).toEqual(currentParentIds);
+    expect(history.viewCursor.key).toBe(history.writeParentIds[0]);
+    expect(A.api.getBoardCore()).toBe(A.boardCore);
+    expect(A.boardCore.historyGraph.getVersion("rogue/op-1")).toBeUndefined();
+    expect(A.api.queryHistoryHash()).toBe(authoritativeHash);
   });
 
   test("trash 分歧：条目丢失经修复对齐", async () => {
@@ -133,7 +224,7 @@ describe("日志重放自愈（效果层分歧修复）", () => {
     const before = A.api.queryStateHash();
 
     expect(A.api.repairStateFromLog()).toEqual({ repaired: false, fixedIds: [] });
-    expect(A.api.repairChainFromLog()).toEqual({ repaired: false, fixedIds: [] });
+    expect(A.api.repairHistoryFromLog()).toEqual({ repaired: false, fixedIds: [] });
     expect(A.api.queryStateHash()).toBe(before);
     expect(A.api.queryObject("a/1").position).toEqual({ x: 99, y: 88 });
     expect(A.boardCore.activeObjectManager.isActive("a/1")).toBe(true);
@@ -203,7 +294,6 @@ describe("局部投影修复的复杂度与延期路径", () => {
     const toJSON = jest.spyOn(A.boardCore.operationLog, "toJSON");
     const toArray = jest.spyOn(A.boardCore.operationLog, "toArray");
     const toSortedArray = jest.spyOn(A.boardCore.operationLog, "toSortedArray");
-    const rebuild = jest.spyOn(A.boardCore.undoTree, "rebuild");
     const getAllObjects = jest.spyOn(A.boardCore, "getAllObjects");
 
     const result = A.api.repairStateFromLog();
@@ -214,7 +304,6 @@ describe("局部投影修复的复杂度与延期路径", () => {
     expect(toJSON).not.toHaveBeenCalled();
     expect(toArray).not.toHaveBeenCalled();
     expect(toSortedArray).not.toHaveBeenCalled();
-    expect(rebuild).not.toHaveBeenCalled();
     expect(getAllObjects).not.toHaveBeenCalled();
   });
 
@@ -242,20 +331,20 @@ describe("局部投影修复的复杂度与延期路径", () => {
   });
 });
 
-describe("活动链校验和（驻留无关）", () => {
-  test("链校验和随活动链变化，对象驻留变化不影响", async () => {
+describe("历史校验和（驻留无关）", () => {
+  test("历史校验和随新 Undo 版本变化，对象驻留变化不影响", async () => {
     const A = createEnd("a");
     const B = createEnd("b");
     await createStaticStroke(A.api, "a/1");
     await B.api.applyRemoteOperations(A.boardCore.operationLog.toJSON());
-    expect(A.api.queryChainHash()).toBe(B.api.queryChainHash());
+    expect(A.api.queryHistoryHash()).toBe(B.api.queryHistoryHash());
 
-    // 对象实例离场（驻留变化）不影响链校验和
+    // 对象实例离场（驻留变化）不影响历史校验和
     A.boardCore.objectLoaded.delete("a/1");
-    expect(A.api.queryChainHash()).toBe(B.api.queryChainHash());
+    expect(A.api.queryHistoryHash()).toBe(B.api.queryHistoryHash());
 
-    // 撤销改变活动链：校验和变化（与内容校验和无关的独立口径）
+    // 新 Undo 版本改变历史元数据：校验和变化（与对象状态无关的独立口径）
     A.api.undo();
-    expect(A.api.queryChainHash()).not.toBe(B.api.queryChainHash());
+    expect(A.api.queryHistoryHash()).not.toBe(B.api.queryHistoryHash());
   });
 });

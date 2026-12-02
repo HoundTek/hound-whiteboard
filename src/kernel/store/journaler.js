@@ -185,18 +185,32 @@ function createJournaler({ boardCore, store, collectMeta, persistStream, writeMe
     for (const { chunk } of boardCore.chunkLoaded.values()) {
       if (!chunk?.objectManager) continue;
       const objectTypes = [];
-      for (const objectId of chunk.objectManager.staticGraph.getNodes()) {
+      const objectCoverIndex = [];
+      const appendObjectIndex = (objectId) => {
         const type = boardCore.getObjectType?.(objectId);
         if (typeof type === "string" && type !== "") {
           objectTypes.push([String(objectId), type]);
+        }
+        const covered = boardCore.getObjectCoverChunks(objectId);
+        if (covered?.has(chunk.id)) {
+          objectCoverIndex.push([objectId, [...covered].sort((a, b) => a - b)]);
+        }
+      };
+      for (const objectId of chunk.objectManager.staticGraph.getNodes()) {
+        appendObjectIndex(objectId);
+      }
+      for (const objectId of boardCore.activeObjectManager.queryMemberIds()) {
+        if (!chunk.objectManager.staticGraph.hasNode(objectId)) {
+          appendObjectIndex(objectId);
         }
       }
       objectTypes.sort((left, right) =>
         left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0,
       );
+      objectCoverIndex.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
       const metadata = {
         tierGraph: chunk.objectManager.staticGraph.toArray(),
-        objectCoverIndex: chunk.objectManager.serializeObjectCoverChunks(),
+        objectCoverIndex,
         objectTypes,
       };
       const json = JSON.stringify(metadata);

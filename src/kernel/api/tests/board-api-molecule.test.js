@@ -108,9 +108,9 @@ describe("增量式分子生命周期", () => {
     api.endMol(molId);
 
     expect(boardCore.operationLog.getMoleculeMembers(molId)).toHaveLength(2);
-    const head = boardCore.undoTree.head;
-    expect(head.molId).toBe(molId);
-    expect(head.memberIds).toHaveLength(2);
+    const members = boardCore.operationLog.getMoleculeMembers(molId);
+    expect(members).toHaveLength(2);
+    expect(members.every((record) => record.molId === molId)).toBe(true);
 
     api.undo();
     expect(api.queryObject("s1").position).toEqual({ x: 0, y: 0 });
@@ -240,10 +240,8 @@ describe("撤销语义三分（场景推演）", () => {
     await api.commitObjects(["s1"], { supraKey: "S" });
     api.endSupra("S");
 
-    // 闭合折叠：add、聚合节点{choose, mov1, mov2, unchoose}
-    const chain = boardCore.undoTree.getActiveChain();
-    expect(chain).toHaveLength(2);
-    expect(chain[1].memberIds).toHaveLength(4);
+    // {choose, mov1, mov2, unchoose} 按 supraId 组成逻辑撤销单元
+    expect(boardCore.operationLog.getSupraIdMembers("core/supra-2")).toHaveLength(4);
     expect(api.queryObject("s1").position).toEqual({ x: 80, y: 0 });
     expect(boardCore.activeObjectManager.has("s1")).toBe(false);
 
@@ -274,15 +272,16 @@ describe("撤销语义三分（场景推演）", () => {
     expect(unchoose.discard).toBe(true);
     expect(recordTypes(boardCore)).not.toContain("undo");
 
-    // tree 视图：聚合节点成员展开，discard 型取消选择带 (discard) 后缀
-    const treeView = api.queryUndoTree();
-    const supraNode = treeView.nodes.find((n) => n.memberTypes != null);
-    expect(supraNode.supraId).not.toBeNull();
-    expect(supraNode.memberTypes).toEqual([
+    // History DAG 展示保留 discard 后缀与 supraId 归属
+    const history = api.queryHistory();
+    const discard = history.nodes.find((node) => node.type === "unchoose-object(discard)");
+    expect(discard).toBeDefined();
+    expect(discard.supraId).toBe("core/supra-2");
+    expect(boardCore.operationLog.getSupraIdMembers("core/supra-2").map((record) => record.type)).toEqual([
       "choose-object",
       "modify-object",
       "modify-object",
-      "unchoose-object(discard)",
+      "unchoose-object",
     ]);
 
     // 事后 Ctrl+Z 撤整个聚合节点：与 Enter 闭合的撤销殊途同归
@@ -322,11 +321,9 @@ describe("撤销语义三分（场景推演）", () => {
     await api.commitObjects(["s1"], { supraKey: "S2" });
     api.endSupra("S2");
 
-    // 折叠段恰好 {choose, mov1, mov2, unchoose}，无 discard 泄漏进段首
-    const aggregate = boardCore.undoTree.getActiveChain().at(-1);
-    expect(
-      aggregate.memberIds.map((id) => boardCore.operationLog.get(id).type),
-    ).toEqual([
+    // 新会话恰好 {choose, mov1, mov2, unchoose}，无 discard 泄漏
+    const members = boardCore.operationLog.getSupraIdMembers("core/supra-3");
+    expect(members.map((record) => record.type)).toEqual([
       "choose-object",
       "modify-object",
       "modify-object",
@@ -362,7 +359,7 @@ describe("撤销语义三分（场景推演）", () => {
     expect(recordTypes(boardCore).at(-1)).toBe("unchoose-object");
   });
 
-  test("场景 6/7：未闭合撤销分子后再拖并闭合，折叠只取活动链成员", async () => {
+  test("场景 6/7：未闭合撤销分子后再拖，历史保留全部成员且已撤销分子不重新激活", async () => {
     const { boardCore, api } = createEnd();
     await createStaticStroke(api, "s1");
     api.beginSupra("S");
@@ -377,19 +374,20 @@ describe("撤销语义三分（场景推演）", () => {
     await api.commitObjects(["s1"], { supraKey: "S" });
     api.endSupra("S");
 
-    const head = boardCore.undoTree.head;
-    const members = head.memberIds.map((id) => boardCore.operationLog.get(id));
-    expect(members.map((r) => r.type)).toEqual([
+    const members = boardCore.operationLog.getSupraIdMembers("core/supra-2");
+    expect(members.map((record) => record.type)).toEqual([
       "choose-object",
+      "modify-object",
       "modify-object",
       "modify-object",
       "unchoose-object",
     ]);
-    // mov2 在已撤销分支，不参与折叠
+    // mov2 留在历史中，但不重新参与当前投影
     const mov2Records = boardCore.operationLog.getMoleculeMembers(mol2);
-    expect(head.memberIds).not.toContain(mov2Records[0].id);
+    expect(members.map((record) => record.id)).toContain(mov2Records[0].id);
+    expect(api.queryHistory().activeOperationIds).not.toContain(mov2Records[0].id);
     // mov3 的 before = mov1 后的位置
-    expect(members[2].payload.before.position).toEqual({ x: 30, y: 0 });
+    expect(members[3].payload.before.position).toEqual({ x: 30, y: 0 });
 
     api.undo();
     expect(api.queryObject("s1").position).toEqual({ x: 0, y: 0 });
@@ -397,7 +395,7 @@ describe("撤销语义三分（场景推演）", () => {
     expect(api.queryObject("s1").position).toEqual({ x: 60, y: 0 });
   });
 
-  test("场景 9：成员被并发异节点分隔时分段折叠（退化规则）", async () => {
+  test("场景 9：成员被并发操作分隔时仍按 supraId 整体撤销", async () => {
     const alice = createEnd("alice", [100, 110, 120, 130, 140, 150]);
     const bob = createEnd("bob", [125]);
     await createStaticStroke(alice.api, "s1");
@@ -413,17 +411,14 @@ describe("撤销语义三分（场景推演）", () => {
     await alice.api.commitObjects(["s1"], { supraKey: "S" });
     alice.api.endSupra("S");
 
-    // 分段折叠：{choose, mov1} 与 {mov2, unchoose} 两个聚合节点，bob 的节点介于其间
-    const chain = alice.boardCore.undoTree.getActiveChain();
-    expect(chain).toHaveLength(4);
-    expect(chain[1].memberIds).toHaveLength(2);
-    expect(chain[2].shareId).toBe("bob/op-1");
-    expect(chain[3].memberIds).toHaveLength(2);
+    // 并发记录保留在独立版本分支，不改变 supraId 的逻辑聚合边界。
+    expect(alice.boardCore.historyGraph.getVersion("bob/op-1")).toBeDefined();
+    expect(alice.boardCore.operationLog.get("alice/op-5").supraId).toBe("alice/supra-2");
 
-    // 各撤各的：本端最近节点 = 末端聚合节点 {mov2, unchoose}
+    // 各撤各的：撤销本端最近会话，直接展开全部 supraId 成员，不要求全局序号连续。
     alice.api.undo();
-    expect(alice.api.queryObject("s1").position).toEqual({ x: 30, y: 0 });
-    expect(alice.boardCore.activeObjectManager.isActive("s1")).toBe(true);
+    expect(alice.api.queryObject("s1").position).toEqual({ x: 0, y: 0 });
+    expect(alice.boardCore.activeObjectManager.has("s1")).toBe(false);
     // 对端操作不受影响
     expect(alice.boardCore.getObjectById("b1")).toBeDefined();
   });
@@ -446,7 +441,7 @@ describe("撤销语义三分（场景推演）", () => {
     expect(boardCore.operationLog.getMoleculeMembers(molOpen)).toHaveLength(0);
     const undoRecords = boardCore.operationLog.toArray().filter((r) => r.type === "undo");
     expect(undoRecords).toHaveLength(2);
-    expect(boardCore.undoTree.getActiveChain()).toHaveLength(1);
+    expect(api.queryHistory().activeOperationIds).toEqual(["core/op-1"]);
   });
 
   test("场景 14：增量式与即时分子混合在同一超分子内折叠", async () => {
@@ -466,9 +461,8 @@ describe("撤销语义三分（场景推演）", () => {
     await api.commitObjects(["s1"], { supraKey: "S" });
     api.endSupra("S");
 
-    const head = boardCore.undoTree.head;
-    const members = head.memberIds.map((id) => boardCore.operationLog.get(id));
-    // 折叠只认 supraId：增量式（带 molId）与即时式（无 molId）混合成员全部在内
+    const members = boardCore.operationLog.getSupraIdMembers("core/supra-3");
+    // 逻辑聚合只认 supraId：增量式（带 molId）与即时式（无 molId）混合成员全部在内
     expect(members.length).toBeGreaterThanOrEqual(5);
     expect(members[0].type).toBe("choose-object");
     expect(members.at(-1).type).toBe("unchoose-object");
@@ -480,7 +474,7 @@ describe("撤销语义三分（场景推演）", () => {
 });
 
 describe("恢复重建与旧日志兼容", () => {
-  test("重放日志重建后折叠形态与撤销语义一致", async () => {
+  test("重放日志重建后逻辑成员与撤销语义一致", async () => {
     const { boardCore, api } = createEnd("alice");
     await createStaticStroke(api, "s1");
     api.beginSupra("S");
@@ -491,7 +485,7 @@ describe("恢复重建与旧日志兼容", () => {
     api.endSupra("S");
     const records = boardCore.operationLog.toJSON();
 
-    // 模拟恢复：从日志重放重建树
+    // 模拟恢复：从日志重建共享历史 DAG
     const rebuilt = new BoardCore({
       width: 800,
       height: 600,
@@ -500,11 +494,10 @@ describe("恢复重建与旧日志兼容", () => {
       aomRenderHooks: createDefaultAomRenderHooks(),
       persistenceAdapter: createDefaultPersistenceAdapter(),
     });
-    const chain = rebuilt.undoTree.getActiveChain();
-    expect(chain).toHaveLength(2);
-    expect(chain[1].memberIds).toHaveLength(4);
-    // 会话超分子 id（supra-1 为创建时的内部匿名超分子）
-    expect(chain[1].supraId).toBe("alice/supra-2");
+    const members = rebuilt.operationLog.getSupraIdMembers("alice/supra-2");
+    expect(members).toHaveLength(4);
+    expect(rebuilt.historyGraph.getVersion("alice/op-6").operationSet.ids()).toContain("alice/op-5");
+    expect(rebuilt.operationLog.getSupraClose("alice/supra-2")).not.toBeNull();
     // 续号不撞号（两个拖动分子 + 两个超分子已占号）
     expect(rebuilt.hitCommitter.allocateMolId()).toBe("alice/mol-3");
     rebuilt.hitCommitter.beginSupra("S2");
@@ -557,10 +550,16 @@ describe("恢复重建与旧日志兼容", () => {
       aomRenderHooks: createDefaultAomRenderHooks(),
       persistenceAdapter: createDefaultPersistenceAdapter(),
     });
-    // 旧形态超分子（supraOpId 首分子自指）重建为单节点，成员序列可展开
-    const chain = rebuilt.undoTree.getActiveChain();
-    expect(chain).toHaveLength(2);
-    expect(chain[1].memberIds).toEqual(["alice/op-2", "alice/op-3"]);
+    // 旧形态超分子（supraOpId 首分子自指）成员序列仍可展开
+    expect(rebuilt.operationLog.getSupraMembers("alice/op-2").map((record) => record.id)).toEqual([
+      "alice/op-2",
+      "alice/op-3",
+    ]);
+    expect(rebuilt.historyGraph.getMergedOperationSet().ids()).toEqual([
+      "alice/op-1",
+      "alice/op-2",
+      "alice/op-3",
+    ]);
     // 读入归一化：新字段补默认值
     const record = rebuilt.operationLog.get("alice/op-2");
     expect(record.molId).toBeNull();
@@ -576,9 +575,8 @@ describe("分子归并与物化边界", () => {
     await api.addActiveObjects(["s1"]);
     dragOnce(api, "s1", { x: 30, y: 0 });
     dragOnce(api, "s1", { x: 80, y: 0 });
-    // 两次手势 = 两个独立分子节点（未闭合超分子内撤销粒度是分子）
-    const chain = boardCore.undoTree.getActiveChain();
-    expect(chain).toHaveLength(4);
+    // 两次手势各自拥有独立 molId，未闭合超分子内按分子撤销
+    expect(boardCore.operationLog.size).toBe(4);
     api.undo();
     expect(api.queryObject("s1").position).toEqual({ x: 30, y: 0 });
   });
@@ -594,9 +592,7 @@ describe("分子归并与物化边界", () => {
 
     expect(api.queryOpenMols()).toHaveLength(0);
     expect(boardCore.operationLog.getMoleculeMembers(molId)).toHaveLength(1);
-    // choose + modify 折叠为聚合节点
-    const chain = boardCore.undoTree.getActiveChain();
-    expect(chain).toHaveLength(2);
-    expect(chain[1].memberIds).toHaveLength(2);
+    // choose + modify 同属一个逻辑撤销单元
+    expect(boardCore.operationLog.getSupraIdMembers("core/supra-2")).toHaveLength(2);
   });
 });

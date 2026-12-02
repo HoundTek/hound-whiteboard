@@ -9,13 +9,16 @@ import {
   createUndoOperation,
   createRedoOperation,
   makeOperationId,
+  compareRecords,
+  WHITEBOARD_OPERATION_TYPES,
 } from "../../hit/operation.js";
+import { resolveOperationActivation } from "../../history/operation-activation.js";
 import { Chunk } from "../../chunk/chunk.js";
 
 /**
- * 双端同步回归：完全按 docs/undo-tree-kernel-example.md 各端的到达顺序互喂记录，
- * 验证「插入与重放的边界」分流与全量重建兜底下两端收敛到同一棵树、同一 HEAD、同一状态。
- * 节点 id 形如 "a/op-1"（a/b/c 对应情景中的 A/B/C）。
+ * 双端同步回归：按各端不同的到达顺序互喂记录，
+ * 验证离线操作与 Undo/Redo 在不同父就绪顺序下收敛到同一历史、激活操作集和板面。
+ * 操作 id 形如 "a/op-1"（a/b/c 对应情景中的 A/B/C）。
  */
 
 /**
@@ -108,36 +111,33 @@ const feed = async (api, records) => {
 };
 
 /**
- * 树结构签名（含分支与共享节点的全部出现位置）
- * @param {import("../../hit/undo-tree-core.js").UndoTree} tree - 树
- * @returns {string} 结构签名
+ * 按操作全序导出仍参与板面投影的记录 id
+ * @param {BoardCore} boardCore - 白板核心
+ * @returns {string[]} 活动操作 id 序列
  */
-const signatureOf = (tree) => {
-  const walk = (node) => `${node.shareId ?? "root"}[${node.children.map(walk).join(",")}]`;
-  return walk(tree.root);
+const activeOperationIds = (boardCore) => {
+  const operationSet = boardCore.historyGraph.getMergedOperationSet();
+  const active = resolveOperationActivation(operationSet, boardCore.operationLog);
+  return operationSet.ids()
+    .map((id) => boardCore.operationLog.get(id))
+    .filter(Boolean)
+    .filter((record) => WHITEBOARD_OPERATION_TYPES.includes(record.type) && active.get(record.id) === true)
+    .sort(compareRecords)
+    .map((record) => record.id);
 };
 
 /**
- * 活动链的节点 id 序列
- * @param {import("../../hit/undo-tree-core.js").UndoTree} tree - 树
- * @returns {string[]} 节点 id 序列
- */
-const chainOf = (tree) => tree.getActiveChain().map((node) => node.shareId);
-
-/**
- * 断言多端收敛：同一结构签名、同一 HEAD、同一对象状态集
- * @param {Array<{ boardCore: BoardCore }>} ends - 端集合
- * @param {string[]} expectedChain - 期望的活动链 id 序列
+ * 断言多端收敛：同一历史、同一活动操作集、同一对象状态集
+ * @param {Array<{ boardCore: BoardCore, api: BoardApi }>} ends - 端集合
+ * @param {string[]} expectedActive - 期望的活动操作 id 序列
  * @param {string[]} expectedObjects - 期望在场对象 id 集合
  * @returns {void}
  */
-const expectConverged = (ends, expectedChain, expectedObjects) => {
-  const signatures = ends.map((end) => signatureOf(end.boardCore.undoTree));
-  for (const signature of signatures) {
-    expect(signature).toBe(signatures[0]);
-  }
+const expectConverged = (ends, expectedActive, expectedObjects) => {
+  const historyHash = ends[0].api.queryHistoryHash();
   for (const end of ends) {
-    expect(chainOf(end.boardCore.undoTree)).toEqual(expectedChain);
+    expect(end.api.queryHistoryHash()).toBe(historyHash);
+    expect(activeOperationIds(end.boardCore)).toEqual(expectedActive);
     expect([...end.boardCore.objectLoaded.keys()].sort()).toEqual([...expectedObjects].sort());
   }
 };
@@ -164,8 +164,9 @@ describe("情景四：全程离线，最后一次性完全同步", () => {
       ["a/op-1", "b/op-1", "b/op-2", "b/op-3"],
       ["a1", "b1", "b2", "b3"],
     );
-    // U 重估为一般形态：A2 携原位置 B2 留在旧分支
-    expect(endA.boardCore.undoTree.isOnActiveChain("a/op-2")).toBe(false);
+    // A2 保留在历史 DAG 中，但不再参与当前板面投影。
+    expect(endA.boardCore.historyGraph.getVersion("a/op-2")).toBeDefined();
+    expect(activeOperationIds(endA.boardCore)).not.toContain("a/op-2");
   });
 
   test("B 端增量视角：本地 B1、B2、B3，后收 A1、A2、U（U 纯应用）", async () => {
@@ -204,10 +205,10 @@ describe("情景五：撤销与迟到的改挂范围内节点", () => {
       ["a/op-1", "b/op-1", "b/op-2", "b/op-3"],
       ["a1", "b1", "b2", "b3"],
     );
-    // 原位置：A2 → B2 → X 完整保留（截断以撤销时间为准，与到达时刻无关）
-    const a2Node = endA.boardCore.undoTree.findNode("a/op-2");
-    expect(a2Node.children.map((n) => n.shareId)).toEqual(["b/op-2"]);
-    expect(a2Node.children[0].children.map((n) => n.shareId)).toEqual(["b/op-3"]);
+    // X 的原始父版本与完整操作集保留，不依赖撤销时的全局写入位置。
+    const x = endA.boardCore.historyGraph.getVersion("b/op-3");
+    expect(x.parentIds).toEqual(["b/op-2"]);
+    expect(x.operationSet.has("a/op-2")).toBe(true);
   });
 });
 
@@ -231,7 +232,7 @@ describe("情景八：三方撤销、重做与新增赛跑", () => {
     await feed(endA.api, [r.a1, r.b1, r.c1, r.o1, r.o2, r.o3, r.o4]);
     await feed(endB.api, [r.a1, r.b1, r.c1, r.o3, r.o1, r.o2, r.o4]);
     await feed(endC.api, [r.a1, r.b1, r.c1, r.o4, r.o1, r.o2, r.o3]);
-    // 撤 → 重做 → 再撤：B 的撤销是最后生效的意图；C2 的父不在活动链按时间插入
+    // 撤 → 重做 → 再撤：B 的撤销是最后生效的意图；C2 的父不属于当前操作集时按事件流求值
     expectConverged(
       [endA, endB, endC],
       ["a/op-1", "b/op-1", "c/op-2"],
@@ -322,7 +323,7 @@ describe("重做与并发新增的投递交错（回归）", () => {
       JSON.stringify({
         ids: end.boardCore.getAllObjects().map((o) => o.id).sort(),
         logIds: end.boardCore.operationLog.toJSON().map((r) => r.id).sort(),
-        head: end.boardCore.undoTree.head?.shareId ?? null,
+        historyHash: end.api.queryHistoryHash(),
       });
     expect(digest(B)).toBe(digest(A));
     expect(B.boardCore.getObjectById("a/1")).toBeDefined();
@@ -581,7 +582,7 @@ describe("远端记录写入边界", () => {
     expect(A.boardCore.getObjectById("a1")).toBeDefined();
   });
 
-  test("旧形态超分子迟到成员并入既有节点并补齐对象效果", async () => {
+  test("超分子迟到成员并入历史并补齐对象效果", async () => {
     const A = createEnd("a");
     const first = add("a", 1, 100);
     const second = add("a", 2, 200, "a/op-1");
@@ -590,16 +591,16 @@ describe("远端记录写入边界", () => {
 
     await A.api.applyRemoteOperations([first]);
     await A.api.applyRemoteOperations([second]);
-    expect(A.boardCore.undoTree.head.memberIds).toEqual(["a/op-1", "a/op-2"]);
+    expect(A.boardCore.historyGraph.getMergedOperationSet().ids()).toEqual(["a/op-1", "a/op-2"]);
     expect(A.boardCore.getObjectById("a1")).toBeDefined();
     expect(A.boardCore.getObjectById("a2")).toBeDefined();
   });
 
-  test("undo 目标迟到造成的派生链分歧可从相同日志重建", async () => {
+  test("undo 目标迟到时按相同日志重估并收敛", async () => {
     const a1 = add("a", 1, 10000);
     const c1 = add("c", 1, 20000);
     const b1 = add("b", 1, 100);
-    const b2 = undo("b", 2, 200, "a/op-1", "c/op-1");
+    const b2 = undo("b", 2, 30000, "a/op-1", "c/op-1");
     b2.parentId = "c/op-1";
     const canonical = createEnd("canonical");
     const divergent = createEnd("divergent");
@@ -610,9 +611,8 @@ describe("远端记录写入边界", () => {
     expect(divergent.boardCore.operationLog.toJSON().map((r) => r.id).sort()).toEqual(
       canonical.boardCore.operationLog.toJSON().map((r) => r.id).sort(),
     );
-    expect(divergent.api.queryChainHash()).not.toBe(canonical.api.queryChainHash());
-    expect(divergent.api.repairChainFromLog().repaired).toBe(true);
-    expect(divergent.api.queryChainHash()).toBe(canonical.api.queryChainHash());
+    expect(divergent.api.queryHistoryHash()).toBe(canonical.api.queryHistoryHash());
+    expect(divergent.api.queryDerivedStateHash()).toBe(canonical.api.queryDerivedStateHash());
     expect(divergent.api.queryStateHash()).toBe(canonical.api.queryStateHash());
     expect(divergent.boardCore.getObjectById("a1") == null).toBe(true);
   });
@@ -638,5 +638,20 @@ describe("远端记录写入边界", () => {
 
     expect(boardCore.operationLog.get("a/op-2").time).toBe(200);
     expect(boardCore.getObjectById("a/local")).toBeDefined();
+  });
+
+  test("声明操作集根错误的远端记录在入日志前拒绝", async () => {
+    const { boardCore, api } = createEnd("a");
+    const record = add("b", 1, 100);
+    record.operationSetRoot = "bad-root";
+
+    await expect(api.applyRemoteOperations([record])).rejects.toThrow("操作集根不匹配");
+    expect(boardCore.operationLog.has("b/op-1")).toBe(false);
+    expect(boardCore.historyGraph.getVersion("b/op-1")).toBeUndefined();
+
+    record.operationSetRoot = null;
+    await api.applyRemoteOperations([record]);
+    expect(boardCore.operationLog.has("b/op-1")).toBe(true);
+    expect(boardCore.getObjectById("b1")).toBeDefined();
   });
 });

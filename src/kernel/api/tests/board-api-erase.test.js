@@ -33,7 +33,7 @@ function createStaticStroke(api, id, points = horizontalPoints(), property = {})
     property: { width: 2, ...property },
     data: { points },
   });
-  api.commitObjects([id]);
+  return api.commitObjects([id]);
 }
 
 describe("BoardApi.eraseData", () => {
@@ -82,14 +82,14 @@ describe("BoardApi.eraseData", () => {
     ]);
   });
 
-  test("指定会话 key：同一擦除手势的多次擦除即时物化、闭合折叠为一个节点", async () => {
+  test("指定会话 key：同一擦除手势的多次擦除即时物化并整组撤销", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     const densePoints = [];
     for (let x = 0; x <= 80; x += 10) {
       densePoints.push({ x, y: 100 });
     }
-    createStaticStroke(api, "s1", densePoints);
+    await createStaticStroke(api, "s1", densePoints);
 
     api.beginSupra("eraser/1");
     await api.eraseData({
@@ -97,8 +97,8 @@ describe("BoardApi.eraseData", () => {
       radius: 1,
       source: "test",
     }, { supraKey: "eraser/1" });
-    // 三级容器模型：成员即时物化上链（modify + add 两个分子节点），不再缓冲
-    expect(boardCore.undoTree.getActiveChain()).toHaveLength(3);
+    // modify + add 两个成员即时物化，不再缓冲
+    expect(boardCore.operationLog.size).toBe(3);
     await api.eraseData({
       points: [new Vector(65, 95), new Vector(65, 105)],
       radius: 1,
@@ -106,11 +106,8 @@ describe("BoardApi.eraseData", () => {
     }, { supraKey: "eraser/1" });
     api.endSupra("eraser/1");
 
-    // 两次擦除的成员同属一个超分子，闭合折叠为一个聚合节点：
     // modify(原笔回写首段) + add(中段分裂) + modify(中段二刀回写) + add(末段分裂)
-    expect(boardCore.undoTree.getActiveChain()).toHaveLength(2);
-    const head = boardCore.undoTree.head;
-    const members = head.memberIds.map((id) => boardCore.operationLog.get(id));
+    const members = boardCore.operationLog.getSupraIdMembers("core/supra-2");
     expect(members).toHaveLength(4);
     expect(new Set(members.map((r) => r.supraId)).size).toBe(1);
 

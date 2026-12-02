@@ -17,35 +17,29 @@ import {
  * @returns {Object} 板核心替身
  */
 function createFakeCore() {
-  const node = {
-    shareId: "a/op-1",
-    memberIds: ["a/op-1"],
-    children: [],
-  };
-  const tree = {
-    head: node,
-    root: { shareId: null },
-    getActiveChain: () => [node],
-    isOnActiveChain: (shareId) => shareId === node.shareId,
-    findNode: (shareId) => (shareId === node.shareId ? node : null),
-    getChildrenOf: () => [],
-    getRedoTargetForSource: () => null,
-  };
   const record = {
     id: "a/op-1",
-    type: "ADD_OBJECT",
+    type: "add-object",
     source: "a",
+    time: 1,
     payload: { chunkId: "1", objectId: "a/1" },
   };
   return {
     width: 100,
     height: 100,
     memoryMode: () => false,
-    undoTree: tree,
+    historyGraph: {
+      getMergedOperationSet: () => ({
+        ids: () => [record.id],
+        has: (id) => id === record.id,
+      }),
+    },
     operationLog: {
       get: (id) => (id === record.id ? record : null),
       getSupraIdMembers: (supraId) =>
         supraId === "a/supra-1" ? [record] : [],
+      getSupraClose: () => null,
+      getMoleculeMembers: () => [],
     },
     hitCommitter: {
       source: "a",
@@ -160,6 +154,21 @@ describe("invokeBoardApiRoute", () => {
     expect(result).toBe("ok");
     expect(order).toEqual(["invoke", "release"]);
     expect(api.deleteObjects).toHaveBeenCalledWith(["a/1"], undefined);
+  });
+
+  test("undo 驻留准备使用当前 cursor 集合而非全局合并集", async () => {
+    const core = createFakeCore();
+    core.ensureChunksResident = jest.fn(async () => () => {});
+    const api = {
+      queryHistory: jest.fn(() => ({ writeParentIds: [] })),
+      undo: jest.fn(() => ({ undone: false, targetNodeId: null })),
+    };
+
+    const result = await invokeBoardApiRoute(core, api, "undo");
+
+    expect(result.undone).toBe(false);
+    expect(core.ensureChunksResident).not.toHaveBeenCalled();
+    expect(api.undo).toHaveBeenCalledWith(undefined);
   });
 
   test("准备失败时不调用 route", async () => {

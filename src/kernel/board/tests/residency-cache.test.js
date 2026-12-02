@@ -57,6 +57,10 @@ async function reopenWithCache(store, adapter, maxChunks) {
     aomRenderHooks: createDefaultAomRenderHooks(),
     persistenceAdapter: adapter,
     chunkUnload: true,
+    hitRecords: session.records,
+    lastTime: session.meta?.lastTime ?? 0,
+    coreIdCounters: session.meta?.coreIdCounters ?? {},
+    objectIdCounters: session.meta?.objectIdCounters ?? {},
   });
   boardCore.setObjectIndexLoader(() => store.readObjectTypeIndex());
   boardCore.restoreSession(session, { chunksTemp: true });
@@ -129,6 +133,8 @@ describe("OwnerResidencyCache", () => {
     expect(cache.stats().pinnedChunks).toBeGreaterThanOrEqual(1);
 
     await cache.ensureObjects([idB]);
+    expect(cache.stats().pinnedChunks).toBeGreaterThanOrEqual(1);
+    expect(boardCore.activeObjectManager.has(idA)).toBe(true);
     expect(boardCore.getObjectById(idA)).toBeDefined();
     expect(boardCore.getObjectById(idB)).toBeDefined();
     expect(cache.stats().fullChunks).toBeGreaterThan(1);

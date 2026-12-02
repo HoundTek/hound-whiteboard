@@ -7,6 +7,7 @@
  */
 
 import { BOARD_API_ROUTES } from "./board-api-routes.js";
+import { PersistentOperationSet } from "../history/operation-set.js";
 import {
   collectRecordChunkIds,
   collectRedoTransitionRecords,
@@ -53,9 +54,10 @@ function ensureTransitionResident(boardCore, records) {
  * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
  * @param {string} route - RPC route 名
  * @param {Object} [params={}] - RPC 参数
+ * @param {import("../history/operation-set.js").PersistentOperationSet} [operationSet] - 当前游标操作集
  * @returns {Promise<(() => void)|null>} 临时 loader 的释放函数；缓存或无需加载时为 null
  */
-async function prepareRouteResidency(boardCore, route, params = {}) {
+async function prepareRouteResidency(boardCore, route, params = {}, operationSet) {
   if (boardCore === null || boardCore === undefined) return null;
   if (typeof boardCore.memoryMode === "function" && boardCore.memoryMode()) {
     return null;
@@ -71,13 +73,13 @@ async function prepareRouteResidency(boardCore, route, params = {}) {
   if (route === "undo") {
     return ensureTransitionResident(
       boardCore,
-      collectUndoTransitionRecords(boardCore, params.targetNodeId),
+      collectUndoTransitionRecords(boardCore, params.targetNodeId, operationSet),
     );
   }
   if (route === "redo") {
     return ensureTransitionResident(
       boardCore,
-      collectRedoTransitionRecords(boardCore),
+      collectRedoTransitionRecords(boardCore, operationSet),
     );
   }
   if (route === "abortSupra") {
@@ -89,8 +91,8 @@ async function prepareRouteResidency(boardCore, route, params = {}) {
       boardCore.operationLog?.getSupraIdMembers?.(supraId) ?? [],
     );
   }
-  if (route === "repairChainFromLog") {
-    // 重建后的链可能包含旧链之外的记录；修复是低频路径，直接按全量日志准备区块
+  if (route === "repairHistoryFromLog") {
+    // 历史恢复可能涉及当前驻留之外的记录；修复是低频路径，按日志准备区块
     return ensureTransitionResident(
       boardCore,
       boardCore.operationLog?.toJSON?.() ?? [],
@@ -118,7 +120,17 @@ async function invokeBoardApiRoute(boardCore, api, route, params = {}) {
   if (!entry) {
     throw new Error(`未知 route：${route}`);
   }
-  const release = await prepareRouteResidency(boardCore, route, params);
+  let operationSet;
+  if (route === "undo" || route === "redo") {
+    const writeParentIds = api.queryHistory?.().writeParentIds;
+    if (Array.isArray(writeParentIds)) {
+      operationSet = new PersistentOperationSet();
+      for (const parentId of writeParentIds) {
+        operationSet = operationSet.union(boardCore.historyGraph.getOperationSet(parentId));
+      }
+    }
+  }
+  const release = await prepareRouteResidency(boardCore, route, params, operationSet);
   try {
     return await entry.invoke(api, params);
   } finally {

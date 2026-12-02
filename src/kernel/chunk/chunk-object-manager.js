@@ -200,7 +200,7 @@ class ChunkObjectManager {
 
   /**
    * 从可持久化结构恢复对象覆盖区块索引
-   * @description 覆盖索引由 BoardCore 集中持有；盘上 `objectCoverIndex` 恒为空数组，逐条写回 BoardCore 索引。
+   * @description 覆盖索引由 BoardCore 集中持有并逐条写回；静态图成员关系用于补齐已提交对象归属，AOM 索引由 journaler 补充。
    * @param {Array<[string, number[]]>} coverIndexData - 覆盖索引数据
    */
   loadObjectCoverChunksFromData(coverIndexData) {

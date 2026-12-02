@@ -1,12 +1,13 @@
 /**
  * @file 白板投影协调器
- * @description 连接活动链应然投影与 BoardCore 物化摘要，提供局部分歧定位和定点重捕。
+ * @description 连接操作集应然投影与 BoardCore 物化摘要，提供局部分歧定位和定点重捕。
  * @module kernel/projection/board-projection
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */
 
 import { DerivedBoardProjection } from "./derived-board-projection.js";
+import { HistoryProjection } from "../history/history-projection.js";
 import { MaterializedBoardProjection } from "./materialized-board-projection.js";
 import { collectRecordChunkIds } from "../api/undo-transition.js";
 import { CHUNK_LOAD_EVENTS } from "../chunk/chunk-loader.js";
@@ -53,6 +54,13 @@ class BoardProjection {
   #pendingChunkIds = new Set();
 
   /**
+   * 待重捕层序影响对象 id
+   * @type {Set<string>}
+   * @private
+   */
+  #pendingLayerObjectIds = new Set();
+
+  /**
    * 已排定的微任务重捕
    * @type {Promise<void>|null}
    * @private
@@ -60,23 +68,45 @@ class BoardProjection {
   #scheduledCapture = null;
 
   /**
+   * 历史版本投影器
+   * @type {HistoryProjection}
+   * @private
+   */
+  #historyProjection;
+
+  /**
+   * 当前应然投影对应版本
+   * @type {?Object}
+   * @private
+   */
+  #derivedOperationSet = null;
+
+  /**
+   * 应然投影变化回调
+   * @type {?Function}
+   * @private
+   */
+  #onDerivedChange = null;
+
+  /**
    * 构造投影协调器
    * @param {import("../board/board-core.js").BoardCore} boardCore - 白板核心
-   * @param {{onChunkLoad?: (chunkId: number) => void}} [options] - 区块加载回调
+   * @param {{operationSet?: import("../history/operation-set.js").PersistentOperationSet, onChunkLoad?: (chunkId: number) => void, onDerivedChange?: () => void}} [options] - 当前操作集与区块加载、应然变化回调
    */
-  constructor(boardCore, { onChunkLoad } = {}) {
+  constructor(boardCore, { operationSet, onChunkLoad, onDerivedChange } = {}) {
     this.#boardCore = boardCore;
-    this.#derived = new DerivedBoardProjection({
+    this.#onDerivedChange = onDerivedChange ?? null;
+    this.#historyProjection = new HistoryProjection({
+      log: boardCore.operationLog,
       width: boardCore.width,
       height: boardCore.height,
     });
-    this.#derived.rebuild(this.#activeRecords());
+    this.#derivedOperationSet = operationSet ?? null;
+    this.#derived = operationSet === undefined
+      ? new DerivedBoardProjection({ width: boardCore.width, height: boardCore.height })
+      : this.#historyProjection.project(operationSet);
     this.#materialized = new MaterializedBoardProjection(boardCore, this.#derived);
     this.refreshMaterialized();
-    boardCore.undoTree.onActiveChainChange((change) => {
-      this.#derived.applyTransition(change);
-      this.#scheduleCapture([...change.removed, ...change.added]);
-    });
     boardCore.chunkLoadEventBus.on(CHUNK_LOAD_EVENTS.LOAD_COMPLETE, ({ chunkId }) => {
       onChunkLoad?.(chunkId);
       const chunk = boardCore.getChunkById(chunkId);
@@ -140,11 +170,49 @@ class BoardProjection {
   }
 
   /**
-   * 从当前活动链重建应然投影
+   * 按当前游标的新操作集增量更新应然投影
+   * @param {{record: Object, operationSet: import("../history/operation-set.js").PersistentOperationSet}} change - 新记录与当前游标操作集
+   * @returns {void}
+   */
+  applyHistoryChange({ record, operationSet }) {
+    const previousSet = this.#derivedOperationSet;
+    if (previousSet?.rootHash === operationSet.rootHash) return;
+    let layerObjectIds = new Set();
+    this.#derived = previousSet
+      ? this.#historyProjection.projectChangedObjects(
+        { operationSet: previousSet },
+        operationSet,
+        { onLayerObjects: (ids) => { layerObjectIds = ids; } },
+      )
+      : this.#historyProjection.project(operationSet);
+    this.#derivedOperationSet = operationSet;
+    this.#onDerivedChange?.();
+    this.#scheduleCapture([record], layerObjectIds);
+  }
+
+  /**
+   * 从当前操作集重建应然投影
    * @returns {void}
    */
   rebuildDerived() {
-    this.#derived.rebuild(this.#activeRecords());
+    this.#derived = this.#derivedOperationSet
+      ? this.#historyProjection.project(this.#derivedOperationSet)
+      : new DerivedBoardProjection({
+        width: this.#boardCore.width,
+        height: this.#boardCore.height,
+      });
+    this.refreshMaterialized();
+  }
+
+  /**
+   * 从纯数据快照恢复应然投影并重捕物化状态
+   * @param {{objects?: Object[], trash?: Object[], chunkMetadataList?: Array}} snapshot - 完整快照
+   * @param {import("../history/operation-set.js").PersistentOperationSet} [operationSet] - 快照对应的操作集
+   * @returns {void}
+   */
+  restoreDerived(snapshot, operationSet) {
+    this.#derived.restore(snapshot);
+    if (operationSet !== undefined) this.#derivedOperationSet = operationSet;
     this.refreshMaterialized();
   }
 
@@ -172,7 +240,14 @@ class BoardProjection {
    * @returns {void}
    */
   refreshMaterialized(options = {}) {
-    this.#materialized.refresh(options);
+    if (Object.keys(options).length === 0) {
+      this.#materialized.refresh();
+      return;
+    }
+    this.#materialized.refresh({
+      ...options,
+      layerObjectIds: options.layerObjectIds ?? options.objectIds,
+    });
   }
 
   /**
@@ -185,24 +260,14 @@ class BoardProjection {
   }
 
   /**
-   * 导出当前活动记录
-   * @returns {import("../hit/operation.js").OperationRecord[]} 活动记录
-   * @private
-   */
-  #activeRecords() {
-    const { undoTree, operationLog } = this.#boardCore;
-    return undoTree.getActiveChain().flatMap((node) =>
-      node.memberIds.map((id) => operationLog.get(id)).filter(Boolean),
-    );
-  }
-
-  /**
    * 将记录影响范围排入微任务重捕
    * @param {import("../hit/operation.js").OperationRecord[]} records - 变化记录
+   * @param {Iterable<string>} [layerObjectIds] - 应然投影重算的层序影响对象
    * @returns {void}
    * @private
    */
-  #scheduleCapture(records) {
+  #scheduleCapture(records, layerObjectIds = []) {
+    for (const id of layerObjectIds) this.#pendingLayerObjectIds.add(id);
     for (const record of records) {
       if (typeof record.payload?.objectId === "string") {
         this.#pendingObjectIds.add(record.payload.objectId);
@@ -226,12 +291,18 @@ class BoardProjection {
    * @private
    */
   #capturePendingNow() {
-    if (this.#pendingObjectIds.size === 0 && this.#pendingChunkIds.size === 0) return;
+    if (
+      this.#pendingObjectIds.size === 0 &&
+      this.#pendingChunkIds.size === 0 &&
+      this.#pendingLayerObjectIds.size === 0
+    ) return;
     const objectIds = [...this.#pendingObjectIds];
     const chunkIds = [...this.#pendingChunkIds];
+    const layerObjectIds = [...this.#pendingLayerObjectIds];
     this.#pendingObjectIds.clear();
     this.#pendingChunkIds.clear();
-    this.refreshMaterialized({ objectIds, chunkIds });
+    this.#pendingLayerObjectIds.clear();
+    this.refreshMaterialized({ objectIds, chunkIds, layerObjectIds });
   }
 }
 

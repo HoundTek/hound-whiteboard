@@ -127,8 +127,8 @@ describe("hit commit 边界", () => {
     ).toBe(true);
     // 生于 AOM 的对象没有配对的选择/取消选择
     expect(recordTypes(boardCore)).toEqual(["add-object"]);
-    // 树与日志一致：HEAD 即最新记录
-    expect(boardCore.undoTree.head.shareId).toBe(add.id);
+    // 写入 cursor 指向刚提交的版本
+    expect(api.queryHistory().writeParentIds).toEqual([add.id]);
   });
 
   test("选择 → 修改 → 提交物化为选择、修改、取消选择分子与闭合记录", async () => {
@@ -151,9 +151,9 @@ describe("hit commit 边界", () => {
     expect(modify.payload.before.position).toEqual({ x: 0, y: 0 });
     expect(modify.payload.after.position).toEqual({ x: 50, y: 50 });
     expect(modify.properties).toContain("position");
-    // modify+unchoose 同属内部匿名超分子，闭合折叠为一个聚合节点
+    // modify+unchoose 同属内部匿名超分子
     expect(modify.supraId).toMatch(/^core\/supra-\d+$/);
-    expect(boardCore.undoTree.getActiveChain()).toHaveLength(3);
+    expect(boardCore.operationLog.getSupraIdMembers(modify.supraId)).toHaveLength(2);
   });
 
   test("放弃更改只产生选择与取消选择，不产生修改", async () => {
@@ -261,7 +261,7 @@ describe("hit commit 边界", () => {
     expect(modify.supraId).toMatch(/^core\/supra-\d+$/);
   });
 
-  test("一笔擦成两笔：修改与增加分子同属一个超分子并折叠为一个节点", async () => {
+  test("一笔擦成两笔：修改与增加分子同属一个超分子", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
@@ -278,10 +278,10 @@ describe("hit commit 边界", () => {
     const records = boardCore.operationLog.toArray();
     const supraIds = new Set(records.slice(1, 3).map((r) => r.supraId));
     expect(supraIds.size).toBe(1);
-    // 闭合折叠：擦除成员凝聚为一个聚合节点（一次撤销回退整次擦除）
-    const chain = boardCore.undoTree.getActiveChain();
-    expect(chain).toHaveLength(2);
-    expect(chain[1].memberIds).toHaveLength(2);
+    // 擦除成员可通过 supraId 整组撤销
+    const [supraId] = supraIds;
+    expect(boardCore.operationLog.getSupraIdMembers(supraId)).toHaveLength(2);
+    expect(boardCore.operationLog.getSupraClose(supraId)).not.toBeNull();
   });
 
   test("整笔擦没：删除分子记录携带内部超分子 supraId", async () => {
@@ -303,7 +303,7 @@ describe("hit commit 边界", () => {
     expect(del.supraId).toMatch(/^core\/supra-\d+$/);
   });
 
-  test("活动链与日志同序，HEAD 指向最新记录", async () => {
+  test("历史版本覆盖全部日志，写入 cursor 指向最新版本", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
@@ -311,11 +311,11 @@ describe("hit commit 边界", () => {
     api.deleteObjects(["s1"]);
 
     const log = boardCore.operationLog;
-    const tree = boardCore.undoTree;
-    expect(tree.getActiveChain().map((node) => node.shareId)).toEqual(
+    const history = api.queryHistory();
+    expect(history.nodes.map((node) => node.id)).toEqual(
       log.toArray().map((record) => record.id),
     );
-    expect(tree.head.shareId).toBe(log.toArray().at(-1).id);
+    expect(history.writeParentIds).toEqual([log.toArray().at(-1).id]);
   });
 });
 
@@ -331,14 +331,14 @@ describe("撤销", () => {
     expect(api.undo()).toEqual({ undone: false, targetNodeId: null, forcedEndMolIds: [] });
   });
 
-  test("撤销增加对象：对象从白板移除，HEAD 回退", async () => {
+  test("撤销增加对象：对象从白板移除且不再参与投影", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
 
     expect(api.undo()).toEqual({ undone: true, targetNodeId: "core/op-1", forcedEndMolIds: [] });
     expect(boardCore.getObjectById("s1")).toBeUndefined();
-    expect(boardCore.undoTree.head).toBe(boardCore.undoTree.root);
+    expect(api.queryHistory().activeOperationIds).toEqual([]);
     expect(boardCore.operationLog.toArray().at(-1).type).toBe("undo");
   });
 
@@ -384,26 +384,24 @@ describe("撤销", () => {
     expect(api.undo().undone).toBe(false);
   });
 
-  test("指定同一会话 key：成员即时物化，闭合后折叠为一个聚合节点", async () => {
+  test("指定同一会话 key：成员即时物化并组成逻辑撤销单元", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
 
     api.beginSupra("session/1");
     await api.addActiveObjects(["s1"], { supraKey: "session/1" });
-    // 三级容器模型：成员即时物化上链（不再是草稿），会话期间 choose 已在链上
-    expect(boardCore.undoTree.getActiveChain()).toHaveLength(2);
+    // 成员即时物化：创建与 choose 均已写入日志
+    expect(boardCore.operationLog.size).toBe(2);
     api.modifyObject("s1", { position: { x: 50, y: 50 } });
     await api.commitObjects(["s1"], { supraKey: "session/1" });
-    // modify 与 unchoose 即时物化，各自是链上独立节点
-    expect(boardCore.undoTree.getActiveChain()).toHaveLength(4);
+    // modify 与 unchoose 各自独立成录
+    expect(boardCore.operationLog.size).toBe(4);
     api.endSupra("session/1");
 
-    // 闭合折叠：add、（choose+modify+unchoose）聚合节点——整次会话一步撤销
-    expect(boardCore.undoTree.getActiveChain()).toHaveLength(2);
-    const head = boardCore.undoTree.head;
-    expect(head.memberIds).toHaveLength(3);
-    const members = head.memberIds.map((id) => boardCore.operationLog.get(id));
+    // choose+modify+unchoose 按 supraId 组成一个逻辑撤销单元
+    const members = boardCore.operationLog.getSupraIdMembers("core/supra-2");
+    expect(members).toHaveLength(3);
     expect(members.map((r) => r.type)).toEqual([
       "choose-object",
       "modify-object",
@@ -431,14 +429,14 @@ describe("撤销", () => {
       source: "test",
     });
     expect(boardCore.operationLog.size).toBe(4);
-    expect(boardCore.undoTree.getActiveChain()).toHaveLength(2);
+    expect(api.queryHistory().activeOperationIds).toHaveLength(3);
     const splitId = "test/core/1";
     expect(boardCore.getObjectById(splitId)).toBeDefined();
 
     api.undo();
     expect(boardCore.getObjectById(splitId)).toBeUndefined();
     expect(boardCore.getObjectById("s1").data.points).toHaveLength(5);
-    expect(boardCore.undoTree.getActiveChain()).toHaveLength(1);
+    expect(api.queryHistory().activeOperationIds).toEqual(["core/op-1"]);
   });
 
   test("一次拖拽折叠为一个节点：会话内逐帧修改各自物化，一次撤销回退整次拖拽", async () => {
@@ -463,8 +461,7 @@ describe("撤销", () => {
       "choose-object", "modify-object", "unchoose-object",
       "close-supra",
     ]);
-    expect(boardCore.undoTree.getActiveChain()).toHaveLength(2);
-    expect(boardCore.undoTree.head.memberIds).toHaveLength(9);
+    expect(boardCore.operationLog.getSupraIdMembers("core/supra-2")).toHaveLength(9);
 
     // 一次撤销回退整次拖拽
     expect(api.undo().undone).toBe(true);
@@ -480,11 +477,10 @@ describe("撤销", () => {
     await createStaticStroke(api, "s2", [{ x: 300, y: 300 }, { x: 320, y: 300 }]);
 
     await api.addActiveObjects(["s1", "s2"]);
-    const chain = boardCore.undoTree.getActiveChain();
-    expect(chain).toHaveLength(3);
-    const chooseNode = chain[2];
-    const members = chooseNode.memberIds.map((id) => boardCore.operationLog.get(id));
-    expect(members.map((r) => r.type)).toEqual(["choose-object", "choose-object"]);
+    expect(boardCore.operationLog.size).toBe(5);
+    const chooses = boardCore.operationLog.toArray()
+      .filter((record) => record.type === "choose-object");
+    expect(chooses.map((record) => record.payload.objectId)).toEqual(["s1", "s2"]);
   });
 
   test("撤销删除对象：对象与层位边从回收站恢复", async () => {
@@ -507,18 +503,21 @@ describe("撤销", () => {
     expect(hasStaticEdge(boardCore, "s1", "s2")).toBe(true);
   });
 
-  test("撤销后再操作长成新分支，旧分支保留", async () => {
+  test("撤销后显式从旧版分支，Undo 与新工作都保留在 DAG", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
     api.undo();
+    await api.branchFromVersion("core/op-1");
     await createStaticStroke(api, "s2");
 
-    const tree = boardCore.undoTree;
-    expect(tree.getChildrenOf(tree.root)).toHaveLength(2);
-    expect(tree.getActiveChain()).toHaveLength(1);
+    const history = api.queryHistory();
+    expect(history.nodes.find((node) => node.id === "core/op-2").parentIds).toEqual(["core/op-1"]);
+    expect(history.nodes.find((node) => node.id === "core/op-3").parentIds).toEqual(["core/op-1"]);
+    expect(history.nodes.find((node) => node.id === "core/op-4").parentIds).toEqual(["core/op-3"]);
+    expect(history.activeOperationIds).toEqual(["core/op-1", "core/op-4"]);
     expect(boardCore.getObjectById("s2")).toBeDefined();
-    expect(boardCore.getObjectById("s1")).toBeUndefined();
+    expect(boardCore.getObjectById("s1")).toBeDefined();
   });
 });
 

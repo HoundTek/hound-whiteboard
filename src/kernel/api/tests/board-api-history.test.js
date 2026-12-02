@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: MIT
+
+import { BoardCore } from "../../board/board-core.js";
+import { BoardApi } from "../board-api.js";
+
+/**
+ * 创建白板端
+ * @param {string} [source="a"] - 记录来源
+ * @returns {{boardCore: BoardCore, api: BoardApi}} 白板端
+ */
+function createEnd(source = "a") {
+  const boardCore = new BoardCore({ source, width: 800, height: 600 });
+  return { boardCore, api: new BoardApi(boardCore) };
+}
+
+/**
+ * 创建并提交静态笔画
+ * @param {BoardApi} api - 内核 API
+ * @param {string} id - 对象 id
+ * @returns {Promise<void>}
+ */
+async function createStroke(api, id) {
+  api.createObject("StrokeObject", {
+    id,
+    position: { x: 100, y: 100 },
+    property: { width: 2 },
+    data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+  });
+  await api.commitObjects([id]);
+}
+
+describe("历史版本预览、分支与恢复", () => {
+  test("preview 只读且不写日志，returnToCurrent 后恢复写入", async () => {
+    const { boardCore, api } = createEnd();
+    await createStroke(api, "a/1");
+    const logSize = boardCore.operationLog.size;
+
+    const preview = await api.previewVersion("a/op-1");
+    expect(preview.versionId).toBe("a/op-1");
+    expect(boardCore.operationLog.size).toBe(logSize);
+    expect(api.queryHistory().previewing).toBe(true);
+    expect(api.queryHistory().writeParentIds).toEqual(["a/op-1"]);
+    expect(api.queryHistory().viewCursor.key).toBe("a/op-1");
+    expect(() => api.createObject("StrokeObject", {
+      id: "a/2",
+      position: { x: 0, y: 0 },
+      data: { points: [] },
+    })).toThrow("只读");
+
+    await api.returnToCurrent();
+    expect(api.queryHistory().previewing).toBe(false);
+    await createStroke(api, "a/2");
+    expect(boardCore.getObjectById("a/2")).toBeDefined();
+  });
+
+  test("preview 查询使用独立核心，权威 BoardCore 与写入 frontier 保留当前状态", async () => {
+    const { boardCore, api } = createEnd();
+    await createStroke(api, "a/1");
+    await createStroke(api, "a/2");
+
+    await api.previewVersion("a/op-1");
+
+    expect(api.queryObject("a/2")).toBeNull();
+    expect(api.queryObject("a/1")).toBeDefined();
+    expect(api.hasOperationInView("a/op-1")).toBe(true);
+    expect(api.hasOperationInView("a/op-2")).toBe(false);
+    expect(api.queryHistory().viewCursor.key).toBe("a/op-1");
+    expect(api.queryHistory().writeParentIds).toEqual(["a/op-2"]);
+    expect(boardCore.getObjectById("a/2")).toBeDefined();
+    expect(() => JSON.stringify(api.queryHistory())).not.toThrow();
+  });
+
+  test("branch 创建真实新组，后续提交只包含分支操作集", async () => {
+    const { boardCore, api } = createEnd();
+    await createStroke(api, "a/1");
+    await createStroke(api, "a/2");
+
+    const result = await api.branchFromVersion("a/op-1");
+    expect(result).toEqual({
+      targetVersionId: "a/op-1",
+      branchId: "a/op-3",
+      groupId: "group:a/op-3",
+    });
+    expect(api.queryHistory().writeParentIds).toEqual(["a/op-3"]);
+    expect(result.writeVersionId).toBeUndefined();
+    expect(boardCore.getObjectById("a/2")).toBeUndefined();
+    expect(api.queryHistory().groupId).toBe("group:a/op-3");
+    await createStroke(api, "a/3");
+    const branch = api.queryHistory().versions.find((version) => version.id === "a/op-4");
+
+    expect(branch.parentIds).toEqual(["a/op-3"]);
+    expect(branch.operationIds).toContain("a/op-1");
+    expect(branch.operationIds).toContain("a/op-3");
+    expect(branch.operationIds).toContain("a/op-4");
+    expect(branch.operationIds).not.toContain("a/op-2");
+    expect(boardCore.operationLog.get("a/op-3").type).toBe("branch-group");
+    expect(boardCore.getObjectById("a/3")).toBeDefined();
+  });
+
+  test("restore 在当前写入位置追加新基线", async () => {
+    const { boardCore, api } = createEnd();
+    await createStroke(api, "a/1");
+    await createStroke(api, "a/2");
+
+    const result = await api.restoreVersion("a/op-1");
+    expect(result.targetVersionId).toBe("a/op-1");
+    expect(result.restoreId).not.toBe("a/op-1");
+    const restore = boardCore.operationLog.get(result.restoreId);
+    expect(restore.parentIds).toEqual(["a/op-2"]);
+    expect(boardCore.getObjectById("a/2")).toBeUndefined();
+  });
+
+  test("preview 中 restore 后退出预览并指向更新后的 restore 记录", async () => {
+    const { boardCore, api } = createEnd();
+    await createStroke(api, "a/1");
+    await createStroke(api, "a/2");
+    await api.previewVersion("a/op-1");
+    expect(api.queryObject("a/2")).toBeNull();
+    expect(api.hasOperationInView("a/op-2")).toBe(false);
+
+    const result = await api.restoreVersion("a/op-2");
+
+    expect(result.restoreId).toBe("a/op-3");
+    expect(api.queryHistory().previewing).toBe(false);
+    expect(api.queryHistory().viewCursor.key).toBe(result.restoreId);
+    expect(api.queryHistory().writeParentIds).toEqual([result.restoreId]);
+    expect(api.hasOperationInView("a/op-2")).toBe(true);
+    expect(api.hasOperationInView(result.restoreId)).toBe(true);
+    expect(api.queryObject("a/1")).toBeDefined();
+    expect(api.queryObject("a/2")).toBeDefined();
+    expect(boardCore.getObjectById("a/2")).toBeDefined();
+  });
+
+  test("默认 main 的 undo/redo 与 queryHistory 新游标字段保持可用", async () => {
+    const { boardCore, api } = createEnd();
+    const empty = api.queryHistory();
+    expect(empty).toMatchObject({
+      following: true,
+      groupId: "main",
+      writeParentIds: [],
+      previewing: false,
+    });
+    expect(empty.viewCursor).toMatchObject({ groupId: "main", parentIds: [] });
+    expect(empty.viewVersionId).toBeUndefined();
+    expect(empty.writeVersionId).toBeUndefined();
+
+    await createStroke(api, "a/1");
+    await createStroke(api, "a/2");
+    api.undo();
+
+    expect(boardCore.getObjectById("a/1")).toBeDefined();
+    expect(boardCore.getObjectById("a/2")).toBeUndefined();
+    const history = api.queryHistory();
+    expect(history.activeOperationIds).toEqual(["a/op-1"]);
+    expect(history.redoStack).toHaveLength(1);
+    expect(history.viewCursor).toMatchObject({
+      groupId: "main",
+      key: "a/op-3",
+      parentIds: ["a/op-3"],
+    });
+    expect(history.writeParentIds).toEqual(["a/op-3"]);
+    expect(history.nodes.find((node) => node.id === "a/op-3")).toMatchObject({
+      isView: true,
+      isWrite: true,
+    });
+
+    api.redo();
+    expect(boardCore.getObjectById("a/2")).toBeDefined();
+  });
+
+  test("默认 main 的并发普通写入通过 Join 汇合，下一次提交不产生自动 merge", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/1");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+
+    await createStroke(a.api, "a/2");
+    await createStroke(b.api, "b/1");
+    const left = a.boardCore.operationLog.get("a/op-2");
+    const right = b.boardCore.operationLog.get("b/op-1");
+    await a.api.applyRemoteOperations([right]);
+    await b.api.applyRemoteOperations([left]);
+
+    for (const end of [a, b]) {
+      expect(end.api.queryHistory().writeParentIds).toEqual([left.id, right.id]);
+      expect(end.api.queryHistory().viewCursor.key).toMatch(/^join:/);
+      expect(end.boardCore.getObjectById("a/2")).toBeDefined();
+      expect(end.boardCore.getObjectById("b/1")).toBeDefined();
+    }
+
+    await createStroke(a.api, "a/3");
+    const joined = a.boardCore.operationLog.get("a/op-3");
+    expect(joined.type).toBe("add-object");
+    expect(joined.parentIds).toEqual([left.id, right.id]);
+    expect(a.boardCore.operationLog.toArray().some((record) => record.type === "merge-version")).toBe(false);
+
+    await b.api.applyRemoteOperations([joined]);
+    expect(b.api.queryHistory().writeParentIds).toEqual([joined.id]);
+    expect(b.boardCore.getObjectById("a/3")).toBeDefined();
+  });
+
+  test("branch 先闭合在途 mol，双端先后看到 V 与 V+A2", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await createStroke(a.api, "a/after-v");
+    await a.api.addActiveObjects(["a/after-v"]);
+    const molId = a.api.beginMol(["a/after-v"]);
+    a.api.amendMol(molId, { "a/after-v": { position: { x: 200, y: 200 } } });
+
+    const result = await a.api.branchFromVersion("a/op-1");
+
+    expect(result).toEqual({
+      branchId: expect.any(String),
+      groupId: expect.any(String),
+      targetVersionId: "a/op-1",
+    });
+    expect(a.api.queryOpenMols()).toEqual([]);
+    expect(a.boardCore.operationLog.getMoleculeMembers(molId)).toHaveLength(1);
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    for (const end of [a, b]) {
+      expect(end.api.queryHistory().groupId).toBe(result.groupId);
+      expect(end.boardCore.getObjectById("a/base")).toBeDefined();
+      expect(end.boardCore.getObjectById("a/after-v")).toBeUndefined();
+    }
+
+    await createStroke(a.api, "a/branch-work");
+    const branchWork = a.boardCore.operationLog.toArray().at(-1);
+    await b.api.applyRemoteOperations([branchWork]);
+    for (const end of [a, b]) {
+      expect(end.boardCore.getObjectById("a/base")).toBeDefined();
+      expect(end.boardCore.getObjectById("a/branch-work")).toBeDefined();
+      expect(end.boardCore.getObjectById("a/after-v")).toBeUndefined();
+    }
+  });
+
+  test("mergeVersions 去重当前 frontier 与显式版本且不闭合在途 mol", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await createStroke(a.api, "a/left");
+    await createStroke(b.api, "b/right");
+    const left = a.boardCore.operationLog.toArray().at(-1);
+    const right = b.boardCore.operationLog.toArray().at(-1);
+    await a.api.applyRemoteOperations([right]);
+    await b.api.applyRemoteOperations([left]);
+    a.api.createObject("StrokeObject", {
+      id: "a/draft",
+      position: { x: 0, y: 0 },
+      data: { points: [] },
+    });
+    const molId = a.api.beginMol(["a/draft"], { create: true });
+    a.api.amendMol(molId, { "a/draft": { position: { x: 20, y: 20 } } });
+
+    const result = await a.api.mergeVersions([right.id, right.id, left.id]);
+
+    expect(result).toEqual({
+      mergeId: "a/op-3",
+      parentIds: [left.id, right.id].sort(),
+      groupId: "main",
+    });
+    expect(a.api.queryHistory().following).toBe(true);
+    expect(a.api.queryHistory().writeParentIds).toEqual([result.mergeId]);
+    expect(a.api.queryOpenMols().map((mol) => mol.molId)).toEqual([molId]);
+    expect(a.boardCore.operationLog.toArray().filter((record) => record.type === "merge-version")).toHaveLength(1);
+    expect(a.boardCore.getObjectById("a/left")).toBeDefined();
+    expect(a.boardCore.getObjectById("b/right")).toBeDefined();
+    expect(a.boardCore.getObjectById("a/draft")).toBeDefined();
+  });
+
+  test("unfollow 后只有本端 null 记录推进冻结视图", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+
+    const unfollowed = await a.api.unfollowGroup();
+    expect(unfollowed.groupId).toBeNull();
+    expect(unfollowed.viewCursor.key).toBe("a/op-1");
+    await createStroke(b.api, "b/grouped");
+    const grouped = b.boardCore.operationLog.toArray().at(-1);
+    await a.api.applyRemoteOperations([grouped]);
+    expect(a.api.queryHistory()).toMatchObject({
+      following: false,
+      groupId: null,
+      writeParentIds: ["a/op-1"],
+    });
+    expect(a.api.queryHistory().viewCursor.key).toBe("a/op-1");
+    expect(a.boardCore.getObjectById("b/grouped")).toBeUndefined();
+
+    await b.api.unfollowGroup();
+    await createStroke(b.api, "b/remote-null");
+    const remoteNull = b.boardCore.operationLog.toArray().at(-1);
+    expect(remoteNull.groupId).toBeNull();
+    await a.api.applyRemoteOperations([remoteNull]);
+    expect(a.api.queryHistory().writeParentIds).toEqual(["a/op-1"]);
+    expect(a.boardCore.getObjectById("b/remote-null")).toBeUndefined();
+
+    await createStroke(a.api, "a/local-null");
+    const localNull = a.boardCore.operationLog.toArray().at(-1);
+    expect(localNull.groupId).toBeNull();
+    expect(localNull.parentIds).toEqual(["a/op-1"]);
+    expect(a.api.queryHistory().writeParentIds).toEqual([localNull.id]);
+    expect(a.api.queryHistory().viewCursor.key).toBe(localNull.id);
+    expect(a.boardCore.getObjectById("a/local-null")).toBeDefined();
+    expect(a.boardCore.getObjectById("b/grouped")).toBeUndefined();
+    expect(a.boardCore.getObjectById("b/remote-null")).toBeUndefined();
+  });
+
+  test("unfollow 由 BoardApi 区分本地 source 与远端同 source 记录", async () => {
+    const a = createEnd("a");
+    const remote = createEnd("a");
+    await createStroke(a.api, "a/base");
+    await remote.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await a.api.unfollowGroup();
+    await remote.api.unfollowGroup();
+    await createStroke(remote.api, "a/remote-null");
+    const remoteNull = remote.boardCore.operationLog.toArray().find(
+      (record) => record.payload?.objectId === "a/remote-null",
+    );
+
+    await a.api.applyRemoteOperations([remoteNull]);
+
+    expect(a.api.queryHistory().writeParentIds).toEqual(["a/op-1"]);
+    expect(a.boardCore.getObjectById("a/remote-null")).toBeUndefined();
+    await a.boardCore.runAsSource("cli", () => createStroke(a.api, "cli/local-null"));
+    const localNull = a.boardCore.operationLog.toArray().find(
+      (record) => record.payload?.objectId === "cli/local-null",
+    );
+    expect(localNull).toMatchObject({ source: "cli", groupId: null });
+    expect(a.api.queryHistory().writeParentIds).toEqual([localNull.id]);
+    expect(a.boardCore.getObjectById("cli/local-null")).toBeDefined();
+  });
+
+  test("refollow 精确选择旧组且不合并 null 工作，follow 才走 successor 链", async () => {
+    const { boardCore, api } = createEnd("a");
+    await createStroke(api, "a/base");
+    const feature = await api.branchFromVersion("a/op-1");
+    await createStroke(api, "a/feature-work");
+    const featureWork = boardCore.operationLog.toArray().at(-1);
+    const successor = await api.branchFromVersion(featureWork.id);
+    await api.unfollowGroup();
+    await createStroke(api, "a/free-work");
+    const freeWork = boardCore.operationLog.toArray().at(-1);
+
+    const refollowed = await api.refollowGroup(feature.groupId);
+
+    expect(refollowed.groupId).toBe(feature.groupId);
+    expect(refollowed.viewCursor.key).toBe(featureWork.id);
+    expect(api.queryHistory().writeParentIds).toEqual([featureWork.id]);
+    expect(api.hasOperationInView(freeWork.id)).toBe(false);
+    expect(boardCore.getObjectById("a/feature-work")).toBeDefined();
+    expect(boardCore.getObjectById("a/free-work")).toBeUndefined();
+
+    const followed = await api.followGroup("main");
+    expect(followed.groupId).toBe(successor.groupId);
+    expect(followed.viewCursor.key).toBe(successor.branchId);
+    expect(api.hasOperationInView(freeWork.id)).toBe(false);
+  });
+
+  test("未分组 branch 保留 null origin 且不迁移 main follower", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await a.api.unfollowGroup();
+    await createStroke(a.api, "a/free");
+
+    const result = await a.api.branchFromVersion("a/op-1");
+    const branch = a.boardCore.operationLog.get(result.branchId);
+
+    expect(branch.originGroupId).toBeUndefined();
+    expect(branch.payload.originGroupId).toBeNull();
+    expect(branch.parentIds).toEqual(["a/op-1"]);
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    expect(b.api.queryHistory().groupId).toBe("main");
+    expect(b.api.queryHistory().viewCursor.key).toBe("a/op-1");
+    expect(b.api.queryHistory().writeParentIds).toEqual(["a/op-1"]);
+  });
+
+  test("未分组 merge 保持 unfollow 且只显式汇合点名版本", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await createStroke(b.api, "b/grouped");
+    const grouped = b.boardCore.operationLog.toArray().at(-1);
+    await a.api.applyRemoteOperations([grouped]);
+    await a.api.unfollowGroup();
+    await createStroke(a.api, "a/free");
+    const free = a.boardCore.operationLog.toArray().at(-1);
+
+    const result = await a.api.mergeVersions([grouped.id]);
+
+    expect(result).toEqual({
+      mergeId: "a/op-3",
+      parentIds: [free.id, grouped.id].sort(),
+      groupId: null,
+    });
+    expect(a.api.queryHistory().following).toBe(false);
+    expect(a.api.queryHistory().groupId).toBeNull();
+    expect(a.boardCore.operationLog.get(result.mergeId).groupId).toBeNull();
+    expect(a.boardCore.getObjectById("a/free")).toBeDefined();
+    expect(a.boardCore.getObjectById("b/grouped")).toBeDefined();
+  });
+
+  test("returnToCurrent 在 unfollow 状态只退出 preview", async () => {
+    const { api } = createEnd("a");
+    await createStroke(api, "a/base");
+    await api.unfollowGroup();
+    await createStroke(api, "a/free");
+    const current = api.queryHistory().viewCursor.key;
+    await api.previewVersion("a/op-1");
+    expect(api.queryHistory().previewing).toBe(true);
+
+    await api.returnToCurrent();
+
+    expect(api.queryHistory()).toMatchObject({
+      following: false,
+      groupId: null,
+      previewing: false,
+      writeParentIds: [current],
+    });
+    expect(api.queryHistory().viewCursor.key).toBe(current);
+  });
+});

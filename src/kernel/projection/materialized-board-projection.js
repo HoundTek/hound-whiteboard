@@ -9,7 +9,7 @@
 import { HashTrie } from "../utils/hash-trie.js";
 import { hashString } from "../utils/hash.js";
 import { canonicalJson } from "../utils/canonical-json.js";
-import { hashLayerGraph } from "../board/layer-edges.js";
+import { updateLayerGraphHash } from "../board/layer-edges.js";
 
 /**
  * 白板物化摘要
@@ -60,6 +60,13 @@ class MaterializedBoardProjection {
   #chunkIds = new Set();
 
   /**
+   * 各区块独立的节点层序哈希索引
+   * @type {Map<number, HashTrie>}
+   * @private
+   */
+  #graphHashes = new Map();
+
+  /**
    * 构造物化摘要
    * @param {import("../board/board-core.js").BoardCore} boardCore - 白板核心
    * @param {import("./derived-board-projection.js").DerivedBoardProjection} derived - 应然投影
@@ -106,7 +113,7 @@ class MaterializedBoardProjection {
    * @param {{objectIds?: Iterable<string>}} [options] - 定点重捕选项
    * @returns {void}
    */
-  refresh({ objectIds, chunkIds } = {}) {
+  refresh({ objectIds, chunkIds, layerObjectIds } = {}) {
     const captureAll = objectIds === undefined && chunkIds === undefined;
     const ids = objectIds ?? (captureAll ? new Set([
       ...this.#objectIds,
@@ -119,26 +126,42 @@ class MaterializedBoardProjection {
       ...this.#boardCore.chunkLoaded.keys(),
       ...this.#derived.getGraphEntries().map(([chunkId]) => chunkId),
     ]) : []);
-    for (const chunkId of layers) this.#captureChunk(chunkId);
+    for (const chunkId of layers) this.#captureChunk(chunkId, layerObjectIds ?? objectIds);
   }
 
   /**
    * 捕获单个区块的实际静态图
    * @param {number|string} chunkId - 区块 id
+   * @param {Iterable<string>} [affectedIds] - 变化对象及相邻对象 id；缺省为全量重捕
    * @returns {void}
    * @private
    */
-  #captureChunk(chunkId) {
+  #captureChunk(chunkId, affectedIds) {
     const id = Number(chunkId);
     const key = String(id);
     const graph = this.#boardCore.chunkLoaded.get(id)?.chunk?.objectManager?.staticGraph;
     if (graph) {
       if (graph.getNodes().length === 0) {
-        this.#chunkIds.delete(key);
+        this.#graphHashes.delete(id);
         this.#layerHashes.delete(key);
+        this.#chunkIds.delete(key);
       } else {
+        let graphIndex = this.#graphHashes.get(id);
+        if (graphIndex === undefined || affectedIds === undefined) {
+          graphIndex = new HashTrie();
+          updateLayerGraphHash(graphIndex, graph, id, graph.getNodes());
+        } else {
+          const changedIds = new Set(affectedIds);
+          for (const objectId of [...changedIds]) {
+            if (!graph.hasNode(objectId)) continue;
+            for (const id of graph.neighborsUnsafe(objectId) ?? []) changedIds.add(id);
+            for (const id of graph.predecessors(objectId)) changedIds.add(id);
+          }
+          updateLayerGraphHash(graphIndex, graph, id, changedIds);
+        }
+        this.#graphHashes.set(id, graphIndex);
+        this.#layerHashes.set(key, graphIndex.rootHash);
         this.#chunkIds.add(key);
-        this.#layerHashes.set(key, hashLayerGraph(graph));
       }
       return;
     }

@@ -3,7 +3,8 @@
 import { BoardCore } from "../../board/board-core.js";
 import { BoardApi } from "../../api/board-api.js";
 import { DerivedBoardProjection } from "../derived-board-projection.js";
-import { createAddObjectOperation, createDeleteObjectOperation, createModifyObjectOperation } from "../../hit/operation.js";
+import { createAddObjectOperation, createDeleteObjectOperation, createModifyObjectOperation, WHITEBOARD_OPERATION_TYPES, compareRecords } from "../../hit/operation.js";
+import { resolveOperationActivation } from "../../history/operation-activation.js";
 
 /**
  * 创建带公共 API 的白板端
@@ -36,13 +37,17 @@ async function createStroke(api, id) {
  * @returns {Object[]} 活动记录
  */
 function activeRecords(boardCore) {
-  return boardCore.undoTree.getActiveChain().flatMap((node) =>
-    node.memberIds.map((id) => boardCore.operationLog.get(id)).filter(Boolean),
-  );
+  const operationSet = boardCore.historyGraph.getMergedOperationSet();
+  const active = resolveOperationActivation(operationSet, boardCore.operationLog);
+  return operationSet.ids()
+    .map((id) => boardCore.operationLog.get(id))
+    .filter(Boolean)
+    .filter((record) => WHITEBOARD_OPERATION_TYPES.includes(record.type) && active.get(record.id) === true)
+    .sort(compareRecords);
 }
 
 /**
- * 计算活动链过渡
+ * 计算活动记录过渡
  * @param {Object[]} before - 旧记录
  * @param {Object[]} after - 新记录
  * @returns {{diverge: number, removed: Object[], added: Object[]}} 过渡

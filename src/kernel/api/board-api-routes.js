@@ -83,10 +83,74 @@ const BOARD_API_ROUTES = {
   },
 
   /**
-   * 查询时间回溯树结构
+   * 以独立只读 BoardCore 预览历史版本
    */
-  queryUndoTree: {
-    invoke: (api) => api.queryUndoTree(),
+  previewVersion: {
+    invoke: (api, p) => api.previewVersion(p.versionId),
+    flush: "sync",
+  },
+
+  /**
+   * 从指定历史版本创建后续写入分支
+   */
+  branchFromVersion: {
+    invoke: (api, p) => api.branchFromVersion(p.versionId),
+    flush: "sync",
+  },
+
+  /**
+   * 将当前 frontier 与显式版本合并为一条历史版本
+   */
+  mergeVersions: {
+    invoke: (api, p) => api.mergeVersions(p.versionIds),
+    flush: "sync",
+  },
+
+  /**
+   * 跟随指定组及其确定性 successor 链
+   */
+  followGroup: {
+    invoke: (api, p) => api.followGroup(p.groupId),
+    flush: "sync",
+  },
+
+  /**
+   * 退出 follow group 并冻结当前写入视图
+   */
+  unfollowGroup: {
+    invoke: (api) => api.unfollowGroup(),
+    flush: "sync",
+  },
+
+  /**
+   * 精确跟随指定组而不重放既有 successor
+   */
+  refollowGroup: {
+    invoke: (api, p) => api.refollowGroup(p.groupId),
+    flush: "sync",
+  },
+
+  /**
+   * 在当前写入位置追加恢复历史版本记录
+   */
+  restoreVersion: {
+    invoke: (api, p) => api.restoreVersion(p.versionId),
+    flush: "sync",
+  },
+
+  /**
+   * 退出独立只读预览并返回当前写入视图
+   */
+  returnToCurrent: {
+    invoke: (api) => api.returnToCurrent(),
+    flush: "sync",
+  },
+
+  /**
+   * 查询共享历史 DAG 与本地 cursor
+   */
+  queryHistory: {
+    invoke: (api) => api.queryHistory(),
     flush: "none",
   },
 
@@ -355,7 +419,7 @@ const BOARD_API_ROUTES = {
   },
 
   /**
-   * 查询活动链派生的应然层序根哈希
+   * 查询操作集派生的应然层序根哈希
    */
   queryDerivedLayerHash: {
     invoke: (api) => api.queryDerivedLayerHash(),
@@ -371,7 +435,7 @@ const BOARD_API_ROUTES = {
   },
 
   /**
-   * 查询活动链派生的应然对象状态根哈希
+   * 查询操作集派生的应然对象状态根哈希
    */
   queryDerivedStateHash: {
     invoke: (api) => api.queryDerivedStateHash(),
@@ -395,7 +459,7 @@ const BOARD_API_ROUTES = {
   },
 
   /**
-   * 从当前活动链重建应然投影（索引失效兜底）
+   * 从当前操作集重建应然投影（索引失效兜底）
    */
   rebuildDerivedProjection: {
     invoke: (api) => api.rebuildDerivedProjection(),
@@ -411,23 +475,48 @@ const BOARD_API_ROUTES = {
   },
 
   /**
-   * 计算活动链的确定性校验和（驻留无关，同步 digest 用）
+   * 按本端日志重算 follow group 注册表与当前游标
    */
-  queryChainHash: {
-    invoke: (api) => api.queryChainHash(),
+  rebuildHistoryCursorFromLog: {
+    invoke: (api) => api.rebuildHistoryCursorFromLog(),
     flush: "none",
   },
 
   /**
-   * 从权威日志重建时间回溯树并对齐白板效果
+   * 查询同步与预览使用的当前视图摘要
    */
-  repairChainFromLog: {
-    invoke: (api) => api.repairChainFromLog(),
-    flush: "sync",
+  queryViewDigest: {
+    invoke: (api) => api.queryViewDigest(),
+    flush: "none",
   },
 
   /**
-   * 从活动链派生投影局部修复物化对象与静态图（效果层分歧自愈）
+   * 判断操作是否属于当前视图的历史操作集
+   */
+  hasOperationInView: {
+    invoke: (api, p) => api.hasOperationInView(p.operationId),
+    flush: "none",
+  },
+
+  /**
+   * 查询共享历史 DAG 的元数据校验和
+   */
+  queryHistoryHash: {
+    invoke: (api) => api.queryHistoryHash(),
+    flush: "none",
+  },
+
+  /**
+   * 从最近检查点恢复历史投影并局部调和物化状态
+   */
+  repairHistoryFromLog: {
+    invoke: (api) => api.repairHistoryFromLog(),
+    flush: "sync",
+  },
+
+
+  /**
+   * 从操作集派生投影局部修复物化对象与静态图（效果层分歧自愈）
    */
   repairStateFromLog: {
     invoke: (api) => api.repairStateFromLog(),

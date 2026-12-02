@@ -7,12 +7,12 @@
  */
 
 import { OPERATION_TYPES } from "../hit/operation.js";
-import { DirectedGraph } from "../utils/directed-graph.js";
+import { PersistentDirectedGraph } from "../utils/persistent-directed-graph.js";
 import { HashTrie } from "../utils/hash-trie.js";
 import { getSerializedObjectWorldRect } from "../objects/object-geometry.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
-import { intersectsRanges } from "../range/index.js";
-import { addLayerEdgeIfAcyclic, hashLayerGraph } from "../board/layer-edges.js";
+import { addLayerEdgeIfAcyclic, updateLayerGraphHash } from "../board/layer-edges.js";
+import { SnapshotSpatialIndex } from "../history/snapshot-spatial-index.js";
 
 /**
  * 白板应然层序投影
@@ -43,17 +43,10 @@ class DerivedLayerProjection {
 
   /**
    * 各区块静态图
-   * @type {Map<number, DirectedGraph<string>>}
+   * @type {Map<number, PersistentDirectedGraph>}
    * @private
    */
   #graphs = new Map();
-
-  /**
-   * 对象覆盖区块索引
-   * @type {Map<string, Set<number>>}
-   * @private
-   */
-  #cover = new Map();
 
   /**
    * 层序哈希索引
@@ -61,6 +54,20 @@ class DerivedLayerProjection {
    * @private
    */
   #layerHashes = new HashTrie();
+
+  /**
+   * 各区块独立的节点层序哈希索引
+   * @type {Map<number, HashTrie>}
+   * @private
+   */
+  #graphHashes = new Map();
+
+  /**
+   * 对象几何空间索引
+   * @type {SnapshotSpatialIndex}
+   * @private
+   */
+  #spatialIndex = new SnapshotSpatialIndex();
 
   /**
    * 构造层序投影
@@ -106,12 +113,65 @@ class DerivedLayerProjection {
   }
 
   /**
+   * 创建共享网格结构的空间索引副本
+   * @returns {SnapshotSpatialIndex} 空间索引副本
+   */
+  getSpatialIndex() {
+    return this.#spatialIndex.clone();
+  }
+
+  /**
    * 读取对象覆盖区块
    * @param {string} objectId - 对象 id
    * @returns {Set<number>} 覆盖区块集合
    */
   getCoverChunks(objectId) {
-    return new Set(this.#cover.get(objectId) ?? []);
+    const covered = new Set();
+    for (const [chunkId, graph] of this.#graphs) {
+      if (graph.hasNode(objectId)) covered.add(chunkId);
+    }
+    return covered;
+  }
+
+  /**
+   * 替换单个区块的静态图并同步覆盖索引与哈希
+   * @param {number} chunkId - 区块 id
+   * @param {DirectedGraph<string>|undefined} graph - 新静态图
+   * @returns {void}
+   */
+  replaceGraph(chunkId, graph) {
+    if (graph === undefined) {
+      this.#graphs.delete(chunkId);
+      this.#graphHashes.delete(chunkId);
+      this.#layerHashes.delete(String(chunkId));
+      return;
+    }
+    this.#graphs.set(
+      chunkId,
+      graph instanceof PersistentDirectedGraph ? graph : PersistentDirectedGraph.parse(graph.toArray()),
+    );
+    for (const objectId of graph.getNodes()) this.#syncSpatial(objectId, this.#rect(objectId));
+    this.#syncGraph(chunkId);
+  }
+
+  /**
+   * 创建共享不可变快照的层序副本
+   * @param {(id: string) => Object|undefined} [getSnapshot] - 新副本的对象快照读取器
+   * @returns {DerivedLayerProjection} 层序副本
+   */
+  clone(getSnapshot = this.#getSnapshot) {
+    const clone = new DerivedLayerProjection({
+      width: this.#width,
+      height: this.#height,
+      getSnapshot,
+    });
+    for (const [chunkId, graph] of this.#graphs) {
+      clone.#graphs.set(chunkId, graph.clone());
+    }
+    clone.#layerHashes = this.#layerHashes.clone();
+    clone.#graphHashes = new Map([...this.#graphHashes].map(([chunkId, index]) => [chunkId, index.clone()]));
+    clone.#spatialIndex = this.#spatialIndex.clone();
+    return clone;
   }
 
   /**
@@ -120,8 +180,9 @@ class DerivedLayerProjection {
    */
   reset() {
     this.#graphs = new Map();
-    this.#cover = new Map();
     this.#layerHashes = new HashTrie();
+    this.#graphHashes = new Map();
+    this.#spatialIndex = new SnapshotSpatialIndex();
   }
 
   /**
@@ -190,17 +251,17 @@ class DerivedLayerProjection {
    */
   #add(payload) {
     const rect = this.#rect(payload.objectId);
+    this.#syncSpatial(payload.objectId, rect);
     if (!rect) return;
     const covered = ChunkObjectManager.calculateCoveredChunkIdsForRange(rect, this.#width, this.#height);
-    this.#cover.set(payload.objectId, new Set(covered));
     for (const chunkId of covered) {
       const graph = this.#ensureGraph(chunkId);
       const below = payload.chunks === undefined
-        ? graph.getNodes().filter((id) => this.#intersects(payload.objectId, id, rect))
+        ? this.#intersectingNodes(chunkId, payload.objectId, rect, graph)
         : [];
       if (!graph.hasNode(payload.objectId)) graph.addNodeUnsafe(payload.objectId);
       for (const id of below) addLayerEdgeIfAcyclic(graph, id, payload.objectId);
-      this.#syncGraph(chunkId);
+      this.#syncGraph(chunkId, new Set([payload.objectId, ...below]));
     }
     if (payload.chunks !== undefined) {
       this.#applyRecordedEdges(payload.objectId, payload.chunks);
@@ -231,15 +292,23 @@ class DerivedLayerProjection {
    * @private
    */
   #remove(objectId) {
-    const touched = new Set(this.#cover.get(objectId) ?? []);
+    const touched = this.getCoverChunks(objectId);
+    const affectedByChunk = new Map();
     for (const [chunkId, graph] of this.#graphs) {
       if (graph.hasNode(objectId)) {
+        affectedByChunk.set(chunkId, new Set([
+          objectId,
+          ...(graph.neighborsUnsafe(objectId) ?? []),
+          ...graph.predecessors(objectId),
+        ]));
         graph.deleteNodeUnsafe(objectId);
         touched.add(chunkId);
       }
     }
-    this.#cover.delete(objectId);
-    for (const chunkId of touched) this.#syncGraph(chunkId);
+    for (const chunkId of touched) {
+      this.#syncGraph(chunkId, affectedByChunk.get(chunkId) ?? new Set([objectId]));
+    }
+    this.#syncSpatial(objectId, null);
   }
 
   /**
@@ -250,6 +319,7 @@ class DerivedLayerProjection {
    * @private
    */
   #restore(objectId, chunks) {
+    this.#syncSpatial(objectId, this.#rect(objectId));
     this.#applyRecordedEdges(objectId, chunks);
     this.#stitch(objectId, chunks, "below");
   }
@@ -271,13 +341,13 @@ class DerivedLayerProjection {
       for (const id of entry.below ?? []) addLayerEdgeIfAcyclic(graph, id, objectId);
       for (const id of entry.above ?? []) addLayerEdgeIfAcyclic(graph, objectId, id);
       touched.add(chunkId);
+      this.#syncGraph(chunkId, new Set([
+        objectId,
+        ...(entry.below ?? []),
+        ...(entry.above ?? []),
+      ]));
     }
-    if (touched.size > 0) {
-      const covered = new Set(this.#cover.get(objectId) ?? []);
-      for (const chunkId of touched) covered.add(chunkId);
-      this.#cover.set(objectId, covered);
-    }
-    for (const chunkId of touched) this.#syncGraph(chunkId);
+    for (const chunkId of touched) this.#syncGraph(chunkId, new Set([objectId]));
   }
 
   /**
@@ -296,14 +366,16 @@ class DerivedLayerProjection {
       const graph = this.#graphs.get(chunkId);
       if (!graph?.hasNode(objectId)) continue;
       const recorded = new Set([...(entry.below ?? []), ...(entry.above ?? [])]);
-      let changed = false;
-      for (const nodeId of graph.getNodes()) {
-        if (nodeId === objectId || recorded.has(nodeId)) continue;
-        if (!this.#intersects(objectId, nodeId, rect)) continue;
+      const affected = new Set([objectId]);
+      for (const nodeId of this.#spatialIndex.query(chunkId, rect)) {
+        if (nodeId === objectId || recorded.has(nodeId) || !graph.hasNode(nodeId)) continue;
         const [from, to] = position === "above" ? [nodeId, objectId] : [objectId, nodeId];
-        if (addLayerEdgeIfAcyclic(graph, from, to)) changed = true;
+        if (addLayerEdgeIfAcyclic(graph, from, to)) {
+          affected.add(from);
+          affected.add(to);
+        }
       }
-      if (changed) this.#syncGraph(chunkId);
+      this.#syncGraph(chunkId, affected);
     }
   }
 
@@ -315,28 +387,35 @@ class DerivedLayerProjection {
    */
   #syncMembership(objectId) {
     const rect = this.#rect(objectId);
+    this.#syncSpatial(objectId, rect);
     if (!rect) return;
     const next = ChunkObjectManager.calculateCoveredChunkIdsForRange(rect, this.#width, this.#height);
     if (next.size === 0) return;
-    const previous = this.#cover.get(objectId) ?? new Set();
+    const previous = this.getCoverChunks(objectId);
     for (const chunkId of previous) {
       if (next.has(chunkId)) continue;
       const graph = this.#graphs.get(chunkId);
-      if (graph?.hasNode(objectId)) graph.deleteNodeUnsafe(objectId);
-      this.#syncGraph(chunkId);
+      if (graph?.hasNode(objectId)) {
+        const affected = new Set([
+          objectId,
+          ...(graph.neighborsUnsafe(objectId) ?? []),
+          ...graph.predecessors(objectId),
+        ]);
+        graph.deleteNodeUnsafe(objectId);
+        this.#syncGraph(chunkId, affected);
+      }
     }
     for (const chunkId of next) {
       const graph = this.#ensureGraph(chunkId);
       if (graph.hasNode(objectId)) {
-        this.#syncGraph(chunkId);
+        this.#syncGraph(chunkId, new Set([objectId]));
         continue;
       }
-      const below = graph.getNodes().filter((id) => this.#intersects(objectId, id, rect));
+      const below = this.#intersectingNodes(chunkId, objectId, rect, graph);
       graph.addNodeUnsafe(objectId);
       for (const id of below) addLayerEdgeIfAcyclic(graph, id, objectId);
-      this.#syncGraph(chunkId);
+      this.#syncGraph(chunkId, new Set([objectId, ...below]));
     }
-    this.#cover.set(objectId, new Set(next));
   }
 
   /**
@@ -351,17 +430,32 @@ class DerivedLayerProjection {
   }
 
   /**
-   * 判断两个对象是否相交
+   * 查询区块内与对象几何相交的图节点
+   * @param {number} chunkId - 区块 id
    * @param {string} objectId - 主体对象 id
-   * @param {string} otherId - 另一对象 id
    * @param {import("../range/index.js").RectangleRange} rect - 主体矩形
-   * @returns {boolean} 是否相交
+   * @param {PersistentDirectedGraph} graph - 区块静态图
+   * @returns {string[]} 相交的其他节点 id
    * @private
    */
-  #intersects(objectId, otherId, rect) {
-    if (objectId === otherId) return false;
-    const otherRect = this.#rect(otherId);
-    return otherRect ? intersectsRanges(rect, otherRect) : false;
+  #intersectingNodes(chunkId, objectId, rect, graph) {
+    return [...this.#spatialIndex.query(chunkId, rect)]
+      .filter((id) => id !== objectId && graph.hasNode(id));
+  }
+
+  /**
+   * 同步对象的几何空间索引
+   * @param {string} objectId - 对象 id
+   * @param {import("../range/index.js").RectangleRange|null} rect - 当前世界矩形
+   * @returns {void}
+   * @private
+   */
+  #syncSpatial(objectId, rect) {
+    this.#spatialIndex.delete(objectId);
+    if (!rect) return;
+    for (const chunkId of ChunkObjectManager.calculateCoveredChunkIdsForRange(rect, this.#width, this.#height)) {
+      this.#spatialIndex.replace(objectId, chunkId, rect);
+    }
   }
 
   /**
@@ -373,7 +467,7 @@ class DerivedLayerProjection {
   #ensureGraph(chunkId) {
     let graph = this.#graphs.get(chunkId);
     if (graph === undefined) {
-      graph = new DirectedGraph();
+      graph = new PersistentDirectedGraph();
       this.#graphs.set(chunkId, graph);
     }
     return graph;
@@ -382,17 +476,32 @@ class DerivedLayerProjection {
   /**
    * 同步单个区块的图哈希
    * @param {number} chunkId - 区块 id
+   * @param {Set<string>} [affectedIds] - 变化对象及相邻对象 id；缺省为全量替换
    * @returns {void}
    * @private
    */
-  #syncGraph(chunkId) {
+  #syncGraph(chunkId, affectedIds) {
     const graph = this.#graphs.get(chunkId);
     if (!graph || graph.getNodes().length === 0) {
       this.#graphs.delete(chunkId);
+      this.#graphHashes.delete(chunkId);
       this.#layerHashes.delete(String(chunkId));
       return;
     }
-    this.#layerHashes.set(String(chunkId), hashLayerGraph(graph));
+    const graphIndex = this.#graphHashes.get(chunkId) ?? new HashTrie();
+    if (affectedIds === undefined) {
+      updateLayerGraphHash(graphIndex, graph, chunkId, graph.getNodes());
+    } else {
+      const changedIds = new Set(affectedIds);
+      for (const objectId of [...changedIds]) {
+        if (!graph.hasNode(objectId)) continue;
+        for (const id of graph.neighborsUnsafe(objectId) ?? []) changedIds.add(id);
+        for (const id of graph.predecessors(objectId)) changedIds.add(id);
+      }
+      updateLayerGraphHash(graphIndex, graph, chunkId, changedIds);
+    }
+    this.#graphHashes.set(chunkId, graphIndex);
+    this.#layerHashes.set(String(chunkId), graphIndex.rootHash);
   }
 }
 

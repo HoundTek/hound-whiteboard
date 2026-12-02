@@ -93,7 +93,7 @@ chunks/{chunkId}.json
 
 写回同一个 `chunks/{chunkId}.json`。
 
-其中覆盖索引由 `BoardCore` 集中持有，`serializeObjectCoverChunks()` 恒返回空数组，盘上的 `objectCoverIndex` 恒为空；恢复与懒加载时按区块静态图重建，不依赖盘上的空数组。
+其中 `serializeObjectCoverChunks()` 只处理静态图并返回空数组，已提交对象的归属由 `tierGraph` 与 BoardCore 的集中索引表达。`journaler` 另外为 AOM 成员补充 `objectCoverIndex` 与 `objectTypes`，所以盘上索引可以包含未提交创建/修改；恢复与懒加载按这些索引和静态图共同补齐。
 
 ### 重要说明
 

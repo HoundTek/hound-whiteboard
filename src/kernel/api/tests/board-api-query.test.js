@@ -73,14 +73,18 @@ describe("BoardApi.addObject", () => {
 });
 
 describe("BoardApi 查询面", () => {
-  test("queryBoardInfo 汇总 meta、日志规模、HEAD 与计数", async () => {
+  test("queryBoardInfo 汇总 meta、日志规模、历史 cursor 与计数", async () => {
     const { api } = createEnd("test");
     const id = await api.addObject("StrokeObject", { data: { ...STROKE_DATA } });
     const info = api.queryBoardInfo();
     expect(info.records).toBe(1);
     expect(info.objects).toBe(1);
     expect(info.trash).toBe(0);
-    expect(info.head).toBe("test/op-1");
+    expect(info.viewCursor.key).toBe("test/op-1");
+    expect(info.writeParentIds).toEqual(["test/op-1"]);
+    expect(info.groupId).toBe("main");
+    expect(info.following).toBe(true);
+    expect(typeof info.historyHash).toBe("string");
     expect(info.objectIdCounters.test).toBe(1);
   });
 
@@ -210,27 +214,27 @@ describe("BoardApi 查询面", () => {
     );
   });
 
-  test("queryUndoTree 暴露活动链、HEAD、重做栈与已撤销分支", async () => {
+  test("queryHistory 暴露活动操作、本地 cursor、可重做 Undo 与完整 DAG", async () => {
     const { api } = createEnd("test");
-    const empty = api.queryUndoTree();
-    expect(empty.head).toBeNull();
+    const empty = api.queryHistory();
+    expect(empty.viewCursor.parentIds).toEqual([]);
+    expect(empty.writeParentIds).toEqual([]);
     expect(empty.nodes).toEqual([]);
 
-    const id1 = await api.addObject("StrokeObject", { data: { ...STROKE_DATA } });
-    const id2 = await api.addObject("StrokeObject", { data: { ...STROKE_DATA } });
+    await api.addObject("StrokeObject", { data: { ...STROKE_DATA } });
+    await api.addObject("StrokeObject", { data: { ...STROKE_DATA } });
     api.undo("test/op-2");
 
-    const tree = api.queryUndoTree();
-    expect(tree.head).toBe("test/op-1");
-    expect(tree.activeChain).toEqual(["test/op-1"]);
-    expect(tree.redoStack).toHaveLength(1);
-    expect(tree.redoStack[0].targetId).toBe("test/op-2");
-
-    // 被撤销的 op-2 成为活动链外的分支节点
-    expect(tree.nodes).toHaveLength(2);
-    const node1 = tree.nodes.find((n) => n.id === "test/op-1");
-    const node2 = tree.nodes.find((n) => n.id === "test/op-2");
-    expect(node1).toMatchObject({ parentId: null, depth: 1, active: true, isHead: true });
-    expect(node2).toMatchObject({ parentId: "test/op-1", depth: 2, active: false, isHead: false });
+    const history = api.queryHistory();
+    expect(history.activeOperationIds).toEqual(["test/op-1"]);
+    expect(history.redoStack).toHaveLength(1);
+    expect(history.redoStack[0].targetId).toBe("test/op-2");
+    expect(history.nodes).toHaveLength(3);
+    const node1 = history.nodes.find((node) => node.id === "test/op-1");
+    const node2 = history.nodes.find((node) => node.id === "test/op-2");
+    const undo = history.nodes.find((node) => node.id === "test/op-3");
+    expect(node1).toMatchObject({ parentId: null, depth: 1, active: true });
+    expect(node2).toMatchObject({ parentId: "test/op-1", depth: 2, active: false });
+    expect(undo).toMatchObject({ depth: 3, isView: true, isWrite: true });
   });
 });

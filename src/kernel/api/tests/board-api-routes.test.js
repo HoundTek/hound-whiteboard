@@ -12,7 +12,7 @@ import { BOARD_API_ROUTES } from "../board-api-routes.js";
 describe("BOARD_API_ROUTES", () => {
   test("覆盖 BoardApi 全部公共方法", () => {
     const publicMethods = Object.getOwnPropertyNames(BoardApi.prototype).filter(
-      (name) => name !== "constructor",
+      (name) => name !== "constructor" && name !== "getBoardCore",
     );
 
     expect(publicMethods.length).toBeGreaterThan(0);

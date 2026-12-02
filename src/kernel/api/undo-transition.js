@@ -1,88 +1,97 @@
 /**
  * @file 撤销/重做过渡记录
- * @description 解析 undo/redo 目标，收集过渡会触及的记录与区块，供效果应用前准备驻留。
+ * @description 按目标事件流收集 Undo/Redo 关联的记录与区块，供效果应用前准备驻留。
  * @module kernel/api/undo-transition
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */
 
 import { deserialize } from "../objects/object-deserializer.js";
-import { OPERATION_TYPES } from "../hit/operation.js";
+import { OPERATION_TYPES, WHITEBOARD_OPERATION_TYPES, compareRecords } from "../hit/operation.js";
 import { RectangleRange } from "../range/index.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
-
-/**
- * 解析撤销目标
- * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
- * @param {string} [targetNodeId] - 显式撤销目标；缺省按本端来源取活动链最近节点
- * @returns {string|null} 目标节点 shareId；无可撤销目标时为 null
- */
-function resolveUndoTarget(boardCore, targetNodeId) {
-  const tree = boardCore.undoTree;
-  if (tree.head === tree.root) return null;
-  let targetId = targetNodeId ?? null;
-  if (targetId === null) {
-    const source = boardCore.hitCommitter.source;
-    const log = boardCore.operationLog;
-    const chain = tree.getActiveChain();
-    for (let i = chain.length - 1; i >= 0; i--) {
-      if (log.get(chain[i].shareId)?.source === source) {
-        targetId = chain[i].shareId;
-        break;
-      }
-    }
-  }
-  if (targetId === null || !tree.isOnActiveChain(targetId)) return null;
-  return targetId;
-}
-
-/**
- * 取节点成员记录
- * @param {Object} log - 操作日志
- * @param {Object} node - 分子节点
- * @returns {Object[]} 记录数组
- */
-function recordsOfNode(log, node) {
-  return node.memberIds.map((id) => log.get(id)).filter(Boolean);
-}
+import {
+  getUndoTargetOperationIds,
+  resolveOperationActivation,
+  resolveUndoRegistry,
+} from "../history/operation-activation.js";
 
 /**
  * 收集撤销会回退的记录
- * @description 取活动链中目标节点及其后的全部成员记录；保守地多取是安全的。
  * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
- * @param {string} [targetNodeId] - 显式撤销目标
+ * @param {string} [targetNodeId] - 显式目标操作 id
+ * @param {import("../history/operation-set.js").PersistentOperationSet} [operationSet] - 当前游标操作集，缺省兼容全局合并集
  * @returns {Object[]} 将被回退的记录
  */
-function collectUndoTransitionRecords(boardCore, targetNodeId) {
-  const targetId = resolveUndoTarget(boardCore, targetNodeId);
-  if (targetId === null) return [];
-  const chain = boardCore.undoTree.getActiveChain();
-  const index = chain.findIndex((node) => node.shareId === targetId);
-  if (index === -1) return [];
+function collectUndoTransitionRecords(
+  boardCore,
+  targetNodeId,
+  operationSet = boardCore.historyGraph.getMergedOperationSet(),
+) {
   const log = boardCore.operationLog;
-  return chain.slice(index).flatMap((node) => recordsOfNode(log, node));
+  const active = resolveOperationActivation(operationSet, log);
+  let targetId = targetNodeId ?? null;
+  if (targetId === null) {
+    const source = boardCore.hitCommitter.source;
+    const records = operationSet.ids().map((id) => log.get(id)).filter(Boolean).sort(compareRecords);
+    targetId = records.reverse().find((record) =>
+      record.source === source &&
+      WHITEBOARD_OPERATION_TYPES.includes(record.type) &&
+      active.get(record.id) === true,
+    )?.id ?? null;
+  }
+  if (targetId === null || active.get(targetId) !== true) return [];
+  const target = log.get(targetId);
+  if (!target) return [];
+  const close = target.supraId ? log.getSupraClose(target.supraId) : null;
+  if (close && operationSet.has(close.id)) return log.getSupraIdMembers(target.supraId);
+  if (target.molId) return log.getMoleculeMembers(target.molId);
+  return [target];
 }
 
 /**
  * 收集重做会重新应用的记录
- * @description 撤销目标节点可能不在活动链上，取该节点及其子树；保守地多取是安全的。
  * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
+ * @param {import("../history/operation-set.js").PersistentOperationSet} [operationSet] - 当前游标操作集，缺省兼容全局合并集
  * @returns {Object[]} 将被重放的记录
  */
-function collectRedoTransitionRecords(boardCore) {
-  const tree = boardCore.undoTree;
-  const target = tree.getRedoTargetForSource(boardCore.hitCommitter.source);
-  if (target === null) return [];
-  const node = tree.findNode(target.targetId);
-  if (!node) return [];
+function collectRedoTransitionRecords(
+  boardCore,
+  operationSet = boardCore.historyGraph.getMergedOperationSet(),
+) {
   const log = boardCore.operationLog;
-  const records = [];
-  const walk = (current) => {
-    records.push(...recordsOfNode(log, current));
-    for (const child of tree.getChildrenOf(current)) walk(child);
-  };
-  walk(node);
-  return records;
+  const source = boardCore.hitCommitter.source;
+  const candidates = [...resolveUndoRegistry(operationSet, log)]
+    .filter(([, state]) => state.source === source && state.effective && !state.redone && !state.washed)
+    .sort(([left], [right]) => compareRecords(log.get(left), log.get(right)));
+  const target = candidates.at(-1);
+  if (!target) return [];
+  return getUndoTargetOperationIds(log.get(target[0]), log)
+    .map((id) => log.get(id))
+    .filter(Boolean);
+}
+
+/**
+ * 收集 Undo/Redo 记录点名的目标成员记录
+ * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
+ * @param {Object[]} records - 到达记录
+ * @returns {Object[]} 被重放的成员记录
+ */
+function collectRecordsAffectedByHistoryOperations(boardCore, records) {
+  const log = boardCore.operationLog;
+  const affected = [];
+  for (const record of records) {
+    if (record.type !== OPERATION_TYPES.UNDO && record.type !== OPERATION_TYPES.REDO) continue;
+    const undo = record.type === OPERATION_TYPES.UNDO
+      ? record
+      : log.get(record.payload?.targetUndoId);
+    if (!undo) continue;
+    for (const id of getUndoTargetOperationIds(undo, log)) {
+      const target = log.get(id);
+      if (target) affected.push(target);
+    }
+  }
+  return affected;
 }
 
 /**
@@ -98,43 +107,11 @@ function getObjectWorldRect(obj) {
 }
 
 /**
- * 收集撤销/重做/MOVE_HEAD 记录会触及的成员记录
- * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
- * @param {Object[]} records - 到达记录
- * @returns {Object[]} 被回放的成员记录
- */
-function collectRecordsAffectedByTreeOperations(boardCore, records) {
-  const tree = boardCore.undoTree;
-  const log = boardCore.operationLog;
-  const affected = [];
-  const collectNode = (nodeId) => {
-    if (typeof nodeId !== "string") return;
-    const node = tree.findNode(nodeId);
-    if (!node) return;
-    affected.push(...recordsOfNode(log, node));
-  };
-
-  for (const record of records) {
-    if (
-      record.type === OPERATION_TYPES.UNDO ||
-      record.type === OPERATION_TYPES.MOVE_HEAD
-    ) {
-      collectNode(record.payload?.targetNodeId);
-    } else if (record.type === OPERATION_TYPES.REDO) {
-      const undoRecord = log.get(record.payload?.targetUndoId);
-      collectNode(undoRecord?.payload?.targetNodeId);
-    }
-  }
-
-  return affected;
-}
-
-/**
  * 收集记录点名的区块
  * @description 取 payload 的 chunkId/chunks、对象覆盖索引，以及 ADD/DELETE/MODIFY
  * 快照几何覆盖的区块；供回放或撤销前做区块级 FullLoad。
  * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
- * @param {Object[]} records - 分子操作记录
+ * @param {Object[]} records - 操作记录
  * @returns {Set<number>} 区块 id 集合
  */
 function collectRecordChunkIds(boardCore, records) {
@@ -177,8 +154,7 @@ function collectRecordChunkIds(boardCore, records) {
       addChunksEntries(chunks.after);
     }
     if (typeof payload.objectId === "string") {
-      for (const chunkId of boardCore.getObjectCoverChunks(payload.objectId) ??
-        []) {
+      for (const chunkId of boardCore.getObjectCoverChunks(payload.objectId) ?? []) {
         chunkIds.add(chunkId);
       }
     }
@@ -191,26 +167,25 @@ function collectRecordChunkIds(boardCore, records) {
         addSnapshotCover(payload.before);
         addSnapshotCover(payload.after);
         break;
+      case OPERATION_TYPES.RESTORE_VERSION:
+        for (const snapshot of payload.snapshot?.objects ?? []) addSnapshotCover(snapshot);
+        for (const entry of payload.snapshot?.trash ?? []) addSnapshotCover(entry.data);
+        for (const metadata of payload.snapshot?.chunkMetadataList ?? []) addChunkId(metadata.chunkId);
+        break;
       default:
         break;
     }
   };
 
   for (const record of records) collectRecord(record);
-  for (const record of collectRecordsAffectedByTreeOperations(
-    boardCore,
-    records,
-  )) {
+  for (const record of collectRecordsAffectedByHistoryOperations(boardCore, records)) {
     collectRecord(record);
   }
-
   return chunkIds;
 }
 
 export {
-  resolveUndoTarget,
   collectUndoTransitionRecords,
   collectRedoTransitionRecords,
-  collectRecordsAffectedByTreeOperations,
   collectRecordChunkIds,
 };

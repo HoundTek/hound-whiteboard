@@ -2,7 +2,7 @@
 
 ## 概述
 
-`BoardCore` 是白板在 Worker 线程中的纯数据实现，承载对象注册、区块加载、AOM、UndoTree、操作日志与 hit 提交、持久化协调等职责。不依赖 DOM、DevicesDAG、signalsEventBus。
+`BoardCore` 是白板在 Worker 线程中的纯数据实现，承载对象注册、区块加载、AOM、HistoryGraph、操作日志与 hit 提交、持久化协调等职责。不依赖 DOM、DevicesDAG、signalsEventBus。
 
 UI 侧的 `Board` facade 通过 `BoardApiRpc` 与 Worker 侧的 `BoardCore` 通信。测试路径中可创建本地 `BoardCore` 实例。
 
@@ -10,7 +10,7 @@ UI 侧的 `Board` facade 通过 `BoardApiRpc` 与 Worker 侧的 `BoardCore` 通�
 
 | 类             | 线程   | 职责                                           |
 | -------------- | ------ | ---------------------------------------------- |
-| `BoardCore`    | Worker | 对象与区块管理、AOM、UndoTree、持久化协调      |
+| `BoardCore`    | Worker | 对象与区块管理、AOM、HistoryGraph、持久化协调      |
 | `Board`        | UI     | facade、输入分发、viewport 管理、Worker 初始化 |
 | `BoardApiRpc`  | UI     | RPC 客户端，通过 postMessage 与 Worker 侧通信  |
 | `ViewportCore` | Worker | 视口状态、chunk buffer、base/live 渲染         |
@@ -22,7 +22,7 @@ UI 侧的 `Board` facade 通过 `BoardApiRpc` 与 Worker 侧的 `BoardCore` 通�
 | `width` / `height`    | 区块尺寸（像素），用于 worldToChunkId 计算                                            |
 | `rootPath`            | 白板文件根路径，`undefined` 时为内存模式                                              |
 | `operationLog`        | 操作日志（hit 数据池），`OperationLog` 实例                                           |
-| `undoTree`            | UndoTree 实例                                                                         |
+| `historyGraph`        | 共享历史 DAG，保存各版本的 parentIds 与 PersistentOperationSet                            |
 | `hitCommitter`        | hit 提交器，分子操作的 commit 边界单点                                                |
 | `trash`               | 已删除对象的回收站（objectId → 删除时刻的全量序列化与各区块层位边集）                 |
 | `activeObjectManager` | AOM 实例，管理活动对象集合与动态层关系                                                |
@@ -115,7 +115,7 @@ unsetObjectCoverChunks(objectId); // 删除
 `BoardCore` 自身不直接落盘：区块元数据与对象读写经 `persistenceAdapter`（内存模式为 `createDefaultPersistenceAdapter()` 空实现，文件模式为 `createPersistenceAdapter({ driver, rootId })`）；会话级落盘与恢复由 store 层承担（见[会话存储内核文档](../../store/docs/store-document.md)、[文件结构文档](../../../docs/file-structure.md)）：
 
 - **分片落盘（布局 v2）**：日志分片、写权仲裁、元数据分片细则见会话存储内核文档。
-- **会话恢复**：打开既有板时 `restoreSession({ chunkMetadataList, objects, trash }, { chunksTemp })` 先回填各区块层叠图与对象类型，并按各区块静态图重建覆盖索引（盘上 `objectCoverIndex` 仍为空；重建保证恢复后的对象归属与加载计数可算）。默认恢复的区块标记完整加载态并注册活动对象实例；`chunksTemp: true` 时区块只标记 TEMP、不注册对象，供 GUI 与 daemon owner 懒加载。最后恢复 trash 条目（含层位边，供跨会话撤销删除）。
+- **会话恢复**：打开既有板时 `restoreSession({ chunkMetadataList, objects, trash }, { chunksTemp })` 先回填各区块层叠图、对象类型与 AOM 覆盖索引，并按各区块静态图补齐已提交对象的归属。默认恢复的区块标记完整加载态并注册活动对象实例；`chunksTemp: true` 时区块只标记 TEMP、不注册对象，供 GUI 与 daemon owner 懒加载。`loadChunkObjectEntries` 按覆盖索引读取该区块对象，因而未提交创建也能在 FULL 后恢复。最后恢复 trash 条目（含层位边，供跨会话撤销删除）。
 
 内存模式下所有操作无副作用。
 
