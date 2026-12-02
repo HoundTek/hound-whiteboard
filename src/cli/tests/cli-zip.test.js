@@ -144,6 +144,38 @@ describe("CLI .hwb 打包", () => {
     }
   });
 
+  test("import 拒绝路径逃逸的 zip 条目", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    const hwb = path.join(dir, "..", "slip.hwb");
+    const target = path.join(dir, "..", "slip-target");
+    const escapePath = path.join(dir, "..", "escape.txt");
+    try {
+      const zip = new AdmZip();
+      zip.addFile(
+        "board.json",
+        Buffer.from(JSON.stringify({ formatVersion: 1 })),
+      );
+      const entry = zip.addFile("placeholder.txt", Buffer.from("escaped"));
+      entry.entryName = "../escape.txt";
+      zip.writeZip(hwb);
+
+      await expect(
+        runCli(["import", hwb, "--path", target]),
+      ).rejects.toMatchObject({
+        code: 1,
+        stderr: expect.stringContaining("不安全路径"),
+      });
+      await expect(fs.access(escapePath)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await expect(fs.access(target)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
   test("export 不存在板报错", async () => {
     const { dir, cleanup } = tempBoardDir();
     try {

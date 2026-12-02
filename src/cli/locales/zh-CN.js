@@ -377,6 +377,7 @@ hwb unchoose batch --apply --daemon board1`,
       "写命令 {command} 需要 --daemon {name} 或 --path {boardDir} 指定目标。",
     notAZip: "无法打开 .hwb 文件：{file}（不是合法 zip）",
     invalidBoardPackage: "不是合法板包：{file}（zip 内缺少 {metaFile}）",
+    unsafeZipEntry: "板包包含不安全路径：{file}（条目 {entry}）",
     packageMetaCorrupt: "板包元数据损坏：{file}（{metaFile} 不是合法 JSON）",
     formatVersionMismatch:
       "板包格式版本不兼容：{file}（包内 {found}，当前支持 {supported}）",

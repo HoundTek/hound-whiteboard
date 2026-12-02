@@ -25,6 +25,24 @@ const RUNTIME_TEMP_PREFIX = ".owner.json.tmp-";
 const FORMAT_VERSION = 1;
 
 /**
+ * 校验 zip 条目名不会逃逸目标目录
+ * @param {string} entryName - zip 条目名
+ * @returns {boolean} 是否安全
+ *
+ * @description
+ * 归档名统一按正斜杠校验：拒绝绝对路径、Windows 盘符或 UNC、空名与任何 `..` 段；
+ * 反斜杠先归一化，防止 Windows 目标上绕过检查。
+ */
+function isSafeZipEntryName(entryName) {
+  if (typeof entryName !== "string" || entryName === "") return false;
+  if (entryName.includes("\0")) return false;
+  const normalized = entryName.replace(/\\/g, "/");
+  if (normalized.startsWith("/")) return false;
+  if (/^[A-Za-z]:/.test(normalized)) return false;
+  return normalized.split("/").every((segment) => segment !== "..");
+}
+
+/**
  * 递归收集目录内相对路径清单（排除导出时不应包含的文件）
  * @param {string} root - 板目录
  * @param {string} [rel=""] - 当前相对路径前缀
@@ -96,6 +114,17 @@ async function importBoard(zipFile, targetRoot) {
     throw new Error(t("err.notAZip", { file: zipFile }));
   }
   const entries = zip.getEntries();
+  const unsafeEntry = entries.find(
+    (entry) => !isSafeZipEntryName(entry.entryName),
+  );
+  if (unsafeEntry !== undefined) {
+    throw new Error(
+      t("err.unsafeZipEntry", {
+        file: zipFile,
+        entry: unsafeEntry.entryName,
+      }),
+    );
+  }
   if (!entries.some((entry) => entry.entryName === BOARD_META_FILE)) {
     throw new Error(t("err.invalidBoardPackage", { file: zipFile, metaFile: BOARD_META_FILE }));
   }

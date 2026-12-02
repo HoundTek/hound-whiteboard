@@ -379,6 +379,7 @@ hwb unchoose batch --apply --daemon board1`,
       "Write command {command} requires --daemon {name} or --path {boardDir} to address a target.",
     notAZip: "Cannot open .hwb file: {file} (not a valid zip)",
     invalidBoardPackage: "Not a valid board package: {file} (zip is missing {metaFile})",
+    unsafeZipEntry: "Board package contains an unsafe path: {file} (entry {entry})",
     packageMetaCorrupt: "Board package metadata corrupt: {file} ({metaFile} is not valid JSON)",
     formatVersionMismatch:
       "Board package format version incompatible: {file} (package has {found}, current supports {supported})",
