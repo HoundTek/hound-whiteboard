@@ -15,6 +15,7 @@ import {
 import { resolveCliIdentity } from "./cli-identity.js";
 import {
   isValidDaemonName,
+  daemonLogFile,
   readEntry,
   removeEntry,
   isEntryAlive,
@@ -26,11 +27,30 @@ import { OWNER_TRANSPORT_KINDS } from "../kernel/board/owner-claim.js";
 import { resolveBoardPath } from "./board-path.js";
 import { parseArgv } from "./args.js";
 import { initI18n, t } from "./i18n.js";
-import { formatOverview, formatCommandHelp, resolveTopicName } from "./help.js";
-import { COMMANDS, READ_COMMANDS, cmdExport, cmdImport } from "./commands.js";
+import {
+  EXIT_CODES,
+  usageError,
+  notFoundError,
+  conflictError,
+  rpcError,
+} from "./errors.js";
+import {
+  formatOverview,
+  formatCommandHelp,
+  formatHelpJson,
+  resolveTopicName,
+} from "./help.js";
+import { formatCompletion } from "./completion.js";
+import {
+  COMMANDS,
+  READ_COMMANDS,
+  cmdExport,
+  cmdImport,
+  cmdStatus,
+} from "./commands.js";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { access } from "node:fs/promises";
+import { access, mkdir, open, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -51,6 +71,33 @@ const START_DAEMON_PATH = fileURLToPath(new URL("./start-daemon.js", import.meta
 /** 等待后台 daemon 就绪的超时毫秒数 */
 const START_READY_TIMEOUT_MS = 15000;
 
+/** 是否以 JSON 输出错误（由 --json-errors 设置） */
+let errorAsJson = false;
+
+/**
+ * 输出错误并按退出码结束进程
+ * @param {Error & {code?: string, exitCode?: number}} error - 错误
+ * @returns {void}
+ */
+function reportError(error) {
+  const message = error?.message ?? String(error);
+  if (errorAsJson) {
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          error: { code: error?.code ?? "error", message },
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    console.error(message);
+  }
+  process.exit(error?.exitCode ?? EXIT_CODES.GENERAL);
+}
+
 /**
  * 等待后台 daemon 就绪（注册表条目出现且端口可连通）
  * @param {string} name - daemon 名
@@ -69,20 +116,31 @@ async function waitDaemonReady(name) {
 /**
  * daemon start 子命令：后台 spawn 并等待就绪
  * @param {Object} flags - 标志
+ * @param {Object} [options={}] - 内部选项
+ * @param {boolean} [options.restarting=false] - 是否由 daemon restart 调用（仅影响输出）
  * @returns {Promise<void>}
  */
-async function runDaemonStart(flags) {
+async function runDaemonStart(flags, { restarting = false } = {}) {
   const name = flags.name;
   const rootPath = resolveBoardPath(flags.path);
   if (!isValidDaemonName(name)) {
-    throw new Error(t("err.invalidDaemonName", { name }));
+    throw usageError(t("err.invalidDaemonName", { name }));
   }
   // 分支 1：同名存活 daemon → 幂等引用 +1（同板）或报错（换板）
   const registered = await readEntry(name);
   if (registered !== null && (await isEntryAlive(registered))) {
     if (registered.rootPath !== rootPath) {
-      throw new Error(
+      throw conflictError(
         t("err.daemonHoldsOtherBoard", { name, path: registered.rootPath }),
+      );
+    }
+    if (flags.foreground === true) {
+      throw conflictError(
+        t("err.daemonAlreadyRunning", {
+          name,
+          path: registered.rootPath,
+          port: registered.port,
+        }),
       );
     }
     // 重复 start 同板 = 引用 +1（误操作安全：不会因重复 start 报错，也不会被一次 release 误关）
@@ -99,7 +157,7 @@ async function runDaemonStart(flags) {
     // 探活与连接之间 daemon 可能刚好退出，留下僵尸条目。
     // 端口仍通说明是真实连接故障，应当报错；端口已断则清掉条目按新建流程重来
     if (await isEntryAlive(registered)) {
-      throw new Error(
+      throw rpcError(
         t("err.daemonConnectFailed", { name, port: registered.port }),
       );
     }
@@ -110,28 +168,37 @@ async function runDaemonStart(flags) {
   try {
     await access(path.join(rootPath, "board.json"));
   } catch {
-    throw new Error(
-      t("err.boardNotFoundWithHint", { path: rootPath, boardDir: t("ph.boardDir") }),
+    throw notFoundError(
+      t("err.boardNotFoundWithHint", {
+        path: rootPath,
+        boardDir: t("ph.boardDir"),
+      }),
     );
   }
   // 板占用检查：活 daemon owner 拒绝；活 GUI owner 允许启动 proxy daemon
   const existingClaim = await readOwnerClaim(rootPath);
   if (existingClaim !== null && (await isOwnerClaimAlive(existingClaim))) {
     if (existingClaim.transport.kind === OWNER_TRANSPORT_KINDS.DAEMON) {
-      throw new Error(
+      throw conflictError(
         t("err.boardOccupied", { port: existingClaim.transport.port }),
       );
     }
     if (existingClaim.transport.kind !== OWNER_TRANSPORT_KINDS.GUI) {
-      throw new Error(t("err.boardOwnedByOther"));
+      throw conflictError(t("err.boardOwnedByOther"));
     }
   }
+  const logFile =
+    typeof flags["log-file"] === "string" && flags["log-file"] !== ""
+      ? resolveBoardPath(flags["log-file"])
+      : daemonLogFile(name);
   const childArgs = [
     START_DAEMON_PATH,
     "--name",
     name,
     "--path",
     rootPath,
+    "--log-file",
+    logFile,
   ];
   if (typeof flags.source === "string" && flags.source !== "") {
     childArgs.push("--source", flags.source);
@@ -151,25 +218,248 @@ async function runDaemonStart(flags) {
   ) {
     childArgs.push("--resident-chunks", flags["resident-chunks"]);
   }
-  const child = spawn(process.execPath, childArgs, {
-    detached: true,
-    stdio: "ignore",
-  });
+  if (flags.foreground === true) {
+    console.log(
+      t("out.daemonForeground", { name, path: rootPath, log: logFile }),
+    );
+    const child = spawn(process.execPath, childArgs, { stdio: "inherit" });
+    const code = await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (exitCode) => resolve(exitCode ?? 1));
+    });
+    if (code !== 0) {
+      throw rpcError(t("err.daemonForegroundExit", { name, code }));
+    }
+    return;
+  }
+  await mkdir(path.dirname(logFile), { recursive: true });
+  const logHandle = await open(logFile, "a");
+  let child;
+  try {
+    child = spawn(process.execPath, childArgs, {
+      detached: true,
+      stdio: ["ignore", logHandle.fd, logHandle.fd],
+    });
+  } finally {
+    await logHandle.close();
+  }
   child.unref();
   if (!(await waitDaemonReady(name))) {
-    throw new Error(
+    throw rpcError(
       t("err.daemonStartTimeout", { name, ms: START_READY_TIMEOUT_MS }),
     );
   }
   const desc = await readEntry(name);
   console.log(
-    t("out.daemonStarted", {
+    restarting
+      ? t("out.daemonRestarted", {
+          name,
+          path: desc.rootPath,
+          port: desc.port,
+          source: desc.source,
+        })
+      : t("out.daemonStarted", {
+          name,
+          path: desc.rootPath,
+          port: desc.port,
+          source: desc.source,
+        }),
+  );
+  console.log(t("out.daemonLogFile", { file: logFile }));
+}
+
+/**
+ * daemon restart 子命令：停止当前实例并按注册表参数重新启动
+ * @param {Object} flags - 标志（name）
+ * @returns {Promise<void>}
+ */
+async function runDaemonRestart(flags) {
+  const name = flags.name;
+  if (!isValidDaemonName(name)) {
+    throw usageError(t("err.daemonRestartNeedName", { name: t("ph.name") }));
+  }
+  const desc = await readEntry(name);
+  if (desc === null) {
+    throw notFoundError(t("err.daemonNotRunning", { name }));
+  }
+  if (await isEntryAlive(desc)) {
+    const stopped = await shutdownDaemon(name);
+    if (!stopped) {
+      throw rpcError(t("err.daemonStopTimeout", { name }));
+    }
+  } else {
+    await removeEntry(name);
+  }
+  await runDaemonStart(
+    {
       name,
       path: desc.rootPath,
-      port: desc.port,
       source: desc.source,
-    }),
+      relay: desc.relayUrl ?? undefined,
+      "board-id": desc.boardId ?? undefined,
+      port: desc.requestedPort ? String(desc.requestedPort) : undefined,
+      "resident-chunks": desc.residentChunks
+        ? String(desc.residentChunks)
+        : undefined,
+      "log-file": desc.logFile ?? undefined,
+    },
+    { restarting: true },
   );
+}
+
+/**
+ * daemon prune 子命令：清理进程已死的注册表条目
+ * @param {Object} flags - 标志（json）
+ * @returns {Promise<void>}
+ */
+async function runDaemonPrune(flags) {
+  const entries = await listEntries();
+  const removed = [];
+  for (const desc of entries) {
+    if (await isEntryAlive(desc)) continue;
+    await removeEntry(desc.name);
+    removed.push(desc.name);
+  }
+  if (flags.json === true) {
+    console.log(JSON.stringify({ removed }, null, 2));
+    return;
+  }
+  if (removed.length === 0) {
+    console.log(t("out.daemonPruneNone"));
+    return;
+  }
+  console.log(t("out.daemonPruned", { names: removed.join(", ") }));
+}
+
+/**
+ * 读取日志文件尾部
+ * @param {string} file - 日志文件
+ * @param {number} lines - 保留行数（0 表示全部）
+ * @returns {Promise<string>} 尾部分文本
+ */
+async function readLogTail(file, lines) {
+  const text = await readFile(file, "utf-8");
+  if (lines === 0) return text;
+  const rows = text.split("\n");
+  if (rows.length > 0 && rows[rows.length - 1] === "") rows.pop();
+  return rows.length > 0 ? `${rows.slice(-lines).join("\n")}\n` : "";
+}
+
+/**
+ * daemon logs 子命令：打印或跟随 daemon 日志
+ * @param {Object} flags - 标志（name、lines、follow、json）
+ * @returns {Promise<void>}
+ */
+async function runDaemonLogs(flags) {
+  const name = flags.name;
+  if (!isValidDaemonName(name)) {
+    throw usageError(t("err.daemonLogsNeedName", { name: t("ph.name") }));
+  }
+  const lines =
+    typeof flags.lines === "string" ? Number(flags.lines) : 100;
+  if (!Number.isInteger(lines) || lines < 0) {
+    throw usageError(
+      t("err.invalidInteger", { name: "--lines", value: flags.lines, min: 0 }),
+    );
+  }
+  if (flags.follow === true && flags.json === true) {
+    throw usageError(t("err.daemonLogsFollowJson"));
+  }
+  const desc = await readEntry(name);
+  const file = desc?.logFile ?? daemonLogFile(name);
+  let tail;
+  try {
+    tail = await readLogTail(file, lines);
+  } catch {
+    throw notFoundError(t("err.daemonLogNotFound", { name, file }));
+  }
+  if (flags.json === true) {
+    console.log(
+      JSON.stringify(
+        {
+          name,
+          file,
+          lines: tail.split("\n").filter((line) => line !== ""),
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+  process.stdout.write(tail);
+  if (flags.follow !== true) return;
+  let offset = (await stat(file)).size;
+  const timer = setInterval(async () => {
+    try {
+      const info = await stat(file);
+      if (info.size < offset) offset = 0;
+      if (info.size <= offset) return;
+      const handle = await open(file, "r");
+      try {
+        const buffer = Buffer.alloc(info.size - offset);
+        await handle.read(buffer, 0, buffer.length, offset);
+        process.stdout.write(buffer);
+      } finally {
+        await handle.close();
+      }
+      offset = info.size;
+    } catch {
+      // 文件暂时不可读：下一轮再试
+    }
+  }, 300);
+  process.once("SIGINT", () => {
+    clearInterval(timer);
+    process.exit(0);
+  });
+}
+
+/**
+ * daemon stats 子命令：查询运行态与驻留统计
+ * @param {Object} flags - 标志（name、json）
+ * @returns {Promise<void>}
+ */
+async function runDaemonStats(flags) {
+  const name = flags.name;
+  if (!isValidDaemonName(name)) {
+    throw usageError(t("err.daemonStatsNeedName", { name: t("ph.name") }));
+  }
+  const session = await connectDaemonByName(name);
+  if (session === null) {
+    throw rpcError(t("err.daemonUnavailable", { name }));
+  }
+  let stats;
+  try {
+    stats = await session.invoke("daemon-stats", {});
+  } finally {
+    session.close();
+  }
+  if (flags.json === true) {
+    console.log(JSON.stringify(stats, null, 2));
+    return;
+  }
+  const lines = [
+    t("out.daemonStatsLine", {
+      name: stats.name,
+      mode: stats.mode,
+      port: stats.port,
+      refCount: stats.refCount,
+      pid: stats.pid,
+    }),
+  ];
+  if (stats.residency) {
+    lines.push(
+      t("out.daemonStatsResidency", {
+        full: stats.residency.fullChunks,
+        budget: stats.residency.budget,
+        objects: stats.residency.residentObjects,
+        pinned: stats.residency.pinnedChunks,
+      }),
+    );
+  } else {
+    lines.push(t("out.daemonStatsNoResidency"));
+  }
+  console.log(lines.join("\n"));
 }
 
 /**
@@ -180,7 +470,9 @@ async function runDaemonStart(flags) {
 async function runDaemonStatus(flags) {
   if (typeof flags.name === "string" && flags.name !== "") {
     const desc = await readEntry(flags.name);
-    if (desc === null) throw new Error(t("err.daemonNotRunning", { name: flags.name }));
+    if (desc === null) {
+      throw notFoundError(t("err.daemonNotRunning", { name: flags.name }));
+    }
     const alive = await isEntryAlive(desc);
     if (flags.json === true) {
       console.log(JSON.stringify({ ...desc, alive }, null, 2));
@@ -240,14 +532,26 @@ async function runDaemonCommand(args, flags) {
     case "start":
       await runDaemonStart(flags);
       return;
+    case "restart":
+      await runDaemonRestart(flags);
+      return;
+    case "prune":
+      await runDaemonPrune(flags);
+      return;
+    case "logs":
+      await runDaemonLogs(flags);
+      return;
+    case "stats":
+      await runDaemonStats(flags);
+      return;
     case "stop": {
       const name = flags.name;
       if (!isValidDaemonName(name)) {
-        throw new Error(t("err.daemonStopNeedName", { name: t("ph.name") }));
+        throw usageError(t("err.daemonStopNeedName", { name: t("ph.name") }));
       }
       const ok = await shutdownDaemon(name);
       if (!ok) {
-        throw new Error(t("err.daemonStopTimeout", { name }));
+        throw rpcError(t("err.daemonStopTimeout", { name }));
       }
       console.log(t("out.daemonStopped", { name }));
       return;
@@ -255,11 +559,13 @@ async function runDaemonCommand(args, flags) {
     case "release": {
       const name = flags.name;
       if (!isValidDaemonName(name)) {
-        throw new Error(t("err.daemonReleaseNeedName", { name: t("ph.name") }));
+        throw usageError(
+          t("err.daemonReleaseNeedName", { name: t("ph.name") }),
+        );
       }
       const session = await connectDaemonByName(name);
       if (session === null) {
-        throw new Error(t("err.daemonUnavailable", { name }));
+        throw rpcError(t("err.daemonUnavailable", { name }));
       }
       let refCountAfter;
       try {
@@ -279,7 +585,7 @@ async function runDaemonCommand(args, flags) {
           }
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
-        throw new Error(t("err.daemonExitTimeout", { name }));
+        throw rpcError(t("err.daemonExitTimeout", { name }));
       }
       return;
     }
@@ -287,7 +593,7 @@ async function runDaemonCommand(args, flags) {
       await runDaemonStatus(flags);
       return;
     default:
-      throw new Error(t("err.unknownDaemonSub", { sub }));
+      throw usageError(t("err.unknownDaemonSub", { sub }));
   }
 }
 
@@ -299,37 +605,76 @@ async function main() {
   initI18n();
   const parsed = parseArgv(process.argv.slice(2));
   const { command, args, flags } = parsed;
+  errorAsJson = flags["json-errors"] === true;
   if (command === "--version" || flags.version === true) {
     console.log(VERSION);
     process.exit(0);
   }
   // help 路由：help <主题> / <命令> --help 打单命令帮助；无命令打总览
   if (command === "help") {
-    if (args.length === 0) {
+    const topic = args.length === 0 ? undefined : resolveTopicName(args);
+    if (flags.json === true) {
+      const data = formatHelpJson(topic);
+      if (data === null) {
+        reportError(
+          usageError(t("err.unknownHelpTopic", { topic: args.join(" ") })),
+        );
+      }
+      console.log(JSON.stringify(data, null, 2));
+      process.exit(0);
+    }
+    if (topic === undefined) {
       console.log(formatOverview());
       process.exit(0);
     }
-    const topic = resolveTopicName(args);
     const text = formatCommandHelp(topic);
     if (text === null) {
-      console.error(t("err.unknownHelpTopic", { topic: args.join(" ") }));
-      process.exit(1);
+      reportError(
+        usageError(t("err.unknownHelpTopic", { topic: args.join(" ") })),
+      );
     }
     console.log(text);
     process.exit(0);
   }
   if (command === "-h" || command === "--help" || (flags.help === true && !command)) {
+    if (flags.json === true) {
+      console.log(JSON.stringify(formatHelpJson(), null, 2));
+      process.exit(0);
+    }
     console.log(formatOverview());
     process.exit(0);
   }
   if (flags.help === true) {
     const topic = resolveTopicName([command, ...args]);
+    if (flags.json === true) {
+      const data = formatHelpJson(topic);
+      if (data === null) {
+        reportError(
+          usageError(t("err.unknownHelpTopic", { topic: command })),
+        );
+      }
+      console.log(JSON.stringify(data, null, 2));
+      process.exit(0);
+    }
     const text = formatCommandHelp(topic);
     if (text === null) {
-      console.error(t("err.unknownHelpTopic", { topic: command }));
-      process.exit(1);
+      reportError(
+        usageError(t("err.unknownHelpTopic", { topic: command })),
+      );
     }
     console.log(text);
+    process.exit(0);
+  }
+  if (command === "completion") {
+    const shell = args[0];
+    if (typeof shell !== "string" || shell === "") {
+      reportError(usageError(t("err.completionNeedShell")));
+    }
+    const script = formatCompletion(shell);
+    if (script === null) {
+      reportError(usageError(t("err.unknownShell", { shell })));
+    }
+    process.stdout.write(script);
     process.exit(0);
   }
   const spec = COMMANDS[command];
@@ -338,8 +683,7 @@ async function main() {
       try {
         await runDaemonCommand(args, flags);
       } catch (error) {
-        console.error(error.message);
-        process.exit(1);
+        reportError(error);
       }
       return;
     }
@@ -348,8 +692,7 @@ async function main() {
       try {
         await cmdExport(flags);
       } catch (error) {
-        console.error(error.message);
-        process.exit(1);
+        reportError(error);
       }
       return;
     }
@@ -358,16 +701,24 @@ async function main() {
       try {
         await cmdImport(args, flags);
       } catch (error) {
-        console.error(error.message);
-        process.exit(1);
+        reportError(error);
+      }
+      return;
+    }
+    if (command === "status") {
+      // 状态总览：只读 board.json、owner claim 与注册表，不打开板会话
+      try {
+        await cmdStatus(flags);
+      } catch (error) {
+        reportError(error);
       }
       return;
     }
     console.log(formatOverview());
     if (command) {
-      console.error(t("err.unknownCommand", { command }));
+      reportError(usageError(t("err.unknownCommand", { command })));
     }
-    process.exit(!command ? 0 : 1);
+    process.exit(0);
   }
 
   const isRead = READ_COMMANDS.has(command);
@@ -393,20 +744,23 @@ async function main() {
   const hasName = typeof flags.daemon === "string" && flags.daemon !== "";
   const hasPath = typeof flags.path === "string" && flags.path !== "";
   if (hasName && hasPath) {
-    console.error(t("err.daemonPathConflict"));
-    process.exit(1);
+    reportError(usageError(t("err.daemonPathConflict")));
   }
   if (!hasName && !hasPath) {
-    console.error(
-      isRead
-        ? t("err.missingTargetRead", { name: t("ph.name"), boardDir: t("ph.boardDir") })
-        : t("err.missingTargetWrite", {
-            command,
-            name: t("ph.name"),
-            boardDir: t("ph.boardDir"),
-          }),
+    reportError(
+      usageError(
+        isRead
+          ? t("err.missingTargetRead", {
+              name: t("ph.name"),
+              boardDir: t("ph.boardDir"),
+            })
+          : t("err.missingTargetWrite", {
+              command,
+              name: t("ph.name"),
+              boardDir: t("ph.boardDir"),
+            }),
+      ),
     );
-    process.exit(1);
   }
 
   if (hasPath) {
@@ -447,7 +801,7 @@ async function main() {
           source,
         });
         if (owner === null) {
-          throw new Error(t("err.ownerRpcConnectFailed"));
+          throw rpcError(t("err.ownerRpcConnectFailed"));
         }
         owner.mode = "owner";
         try {
@@ -457,7 +811,7 @@ async function main() {
         }
         return;
       }
-      throw new Error(t("err.boardOwnedByOther"));
+      throw conflictError(t("err.boardOwnedByOther"));
     }
     const session = await openBoardSession(board, {
       create: false,
@@ -476,13 +830,14 @@ async function main() {
 
   const session = await connectDaemonByName(flags.daemon);
   if (session === null) {
-    console.error(
-      t("err.daemonUnavailableWithHint", {
-        name: flags.daemon,
-        boardDir: t("ph.boardDir"),
-      }),
+    reportError(
+      rpcError(
+        t("err.daemonUnavailableWithHint", {
+          name: flags.daemon,
+          boardDir: t("ph.boardDir"),
+        }),
+      ),
     );
-    process.exit(1);
   }
   session.mode = "daemon";
   try {
@@ -492,7 +847,4 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error.message);
-  process.exit(1);
-});
+main().catch(reportError);

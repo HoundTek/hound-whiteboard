@@ -1,0 +1,139 @@
+/**
+ * @file CLI 批量与 dry-run 端到端测试
+ * @description 验证 add --file/stdin、batch 操作列表、各命令 dry-run 与 --json-errors。
+ * @author Zhou Chenyu
+ */
+
+import fs from "node:fs/promises";
+import path from "node:path";
+import { jest } from "@jest/globals";
+
+import {
+  runCli,
+  runCliInput,
+  runCliJson,
+  setupCliTestEnv,
+  startTestDaemon,
+  tempBoardDir,
+} from "./cli-test-helper.js";
+
+setupCliTestEnv();
+
+describe("CLI 批量与 dry-run", () => {
+  jest.setTimeout(90000);
+
+  test("add --file/stdin、batch 执行与 dry-run", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    const objectsFile = path.join(dir, "..", "objects.json");
+    const opsFile = path.join(dir, "..", "ops.json");
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon("batch-test", dir, { source: "cli" });
+      await fs.writeFile(
+        objectsFile,
+        JSON.stringify([
+          { type: "CircleObject", data: { radius: 10 }, position: { x: 0, y: 0 } },
+          { type: "CircleObject", data: { radius: 20 }, position: { x: 100, y: 0 } },
+        ]),
+      );
+
+      const dryAdd = await runCli([
+        "add", "--file", objectsFile, "--daemon", "batch-test", "--dry-run",
+      ]);
+      expect(dryAdd.stdout).toContain("2 个对象");
+      expect((await runCliJson(["list", "--daemon", "batch-test"])).objects).toEqual([]);
+
+      const added = await runCli([
+        "add", "--file", objectsFile, "--daemon", "batch-test",
+      ]);
+      expect(added.stdout.trim().split("\n")).toEqual(["cli/1", "cli/2"]);
+
+      const stdinAdded = await runCliInput(
+        ["add", "--type", "CircleObject", "--data", "-", "--daemon", "batch-test"],
+        '{"radius":30}',
+      );
+      expect(stdinAdded.stdout.trim()).toBe("cli/3");
+
+      await fs.writeFile(
+        opsFile,
+        JSON.stringify([
+          { op: "add", type: "CircleObject", data: { radius: 40 }, position: { x: 200, y: 0 } },
+          { op: "modify", objectId: "cli/1", displacement: { x: 5, y: 5 } },
+          { op: "delete", ids: ["cli/2"] },
+          { op: "undo" },
+          { op: "redo" },
+        ]),
+      );
+      const batch = await runCliJson([
+        "batch", "--file", opsFile, "--daemon", "batch-test",
+      ]);
+      expect(batch.results.map((result) => result.op)).toEqual([
+        "add", "modify", "delete", "undo", "redo",
+      ]);
+      expect(batch.results[0].id).toBe("cli/4");
+
+      const moved = await runCliJson(["show", "cli/1", "--daemon", "batch-test"]);
+      expect(moved.position).toEqual({ x: 5, y: 5 });
+      const listed = await runCliJson(["list", "--daemon", "batch-test"]);
+      expect(listed.trash).toEqual(["cli/2"]);
+
+      await fs.writeFile(
+        path.join(dir, "..", "dry-ops.json"),
+        JSON.stringify([{ op: "add", type: "CircleObject", data: { radius: 50 } }]),
+      );
+      const dryOut = await runCli([
+        "batch", "--file", path.join(dir, "..", "dry-ops.json"),
+        "--daemon", "batch-test", "--dry-run",
+      ]);
+      expect(dryOut.stdout).toContain("1 个操作");
+      expect((await runCliJson(["list", "--daemon", "batch-test"])).objects).toHaveLength(3);
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+
+  test("add/delete/modify dry-run 与 --json-errors", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon("dry-test", dir, { source: "cli" });
+      const { stdout: id } = await runCli([
+        "add", "--daemon", "dry-test", "--type", "CircleObject", "--data", "{radius: 10}",
+      ]);
+      const objectId = id.trim();
+
+      const addDry = await runCliJson([
+        "add", "--daemon", "dry-test", "--type", "CircleObject",
+        "--data", "{radius: 20}", "--dry-run",
+      ]);
+      expect(addDry.dryRun).toBe(true);
+      expect(addDry.wouldAdd.type).toBe("CircleObject");
+
+      const deleteDry = await runCliJson([
+        "delete", objectId, "--daemon", "dry-test", "--dry-run",
+      ]);
+      expect(deleteDry.wouldDelete).toEqual([objectId]);
+
+      const modifyDry = await runCliJson([
+        "modify", objectId, "--position", "7,7", "--daemon", "dry-test", "--dry-run",
+      ]);
+      expect(modifyDry.patch).toEqual({ position: { x: 7, y: 7 } });
+
+      const shown = await runCliJson(["show", objectId, "--daemon", "dry-test"]);
+      expect(shown.position).toEqual({ x: 0, y: 0 });
+
+      await expect(
+        runCli(["show", "cli/999", "--daemon", "dry-test", "--json-errors"]),
+      ).rejects.toMatchObject({
+        code: 3,
+        stderr: expect.stringContaining('"code": "not_found"'),
+      });
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+});

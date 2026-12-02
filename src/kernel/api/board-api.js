@@ -2165,6 +2165,33 @@ class BoardApi {
   }
 
   /**
+   * 列出全部 follow group 及其真实版本 frontier
+   * @returns {Array<{groupId: string, originGroupId: ?string, headIds: string[], branchRecordId: ?string}>} 组快照
+   */
+  queryGroups() {
+    return this.#followGroupRegistry.listGroups().map((group) => ({
+      groupId: group.groupId,
+      originGroupId: group.originGroupId,
+      headIds: [...group.headIds],
+      branchRecordId: group.branchRecord?.id ?? null,
+    }));
+  }
+
+  /**
+   * 查询指定历史版本的纯数据快照
+   * @param {string} versionId - 版本 id
+   * @returns {{versionId: string, objects: Object[], trash: Object[]}} 版本对象与 trash 数据
+   */
+  queryVersionObjects(versionId) {
+    const snapshot = this.#snapshotOf(versionId);
+    return {
+      versionId,
+      objects: snapshot.objects ?? [],
+      trash: snapshot.trash ?? [],
+    };
+  }
+
+  /**
    * 导出当前历史视图切换事件的负载
    * @returns {{groupId: ?string, viewKey: string, viewOperationSetRoot: string, previewing: boolean}} 视图事件负载
    * @private

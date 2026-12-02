@@ -43,7 +43,7 @@ describe("CLI daemon 引用计数", () => {
       expect((await runCliJson(["daemon", "status", "--name", DAEMON])).alive).toBe(true);
       // release 归零：daemon 自动关闭（注册表条目消失）
       await runCli(["daemon", "release", "--name", DAEMON]);
-      await expect(runCli(["daemon", "status", "--name", DAEMON])).rejects.toMatchObject({ code: 1 });
+      await expect(runCli(["daemon", "status", "--name", DAEMON])).rejects.toMatchObject({ code: 3 });
     } finally {
       await daemon.close();
       cleanup();
@@ -78,13 +78,13 @@ describe("CLI daemon 引用计数", () => {
       await runCli(["daemon", "start", "--name", DAEMON, "--path", dir]);
       expect((await runCliJson(["daemon", "status", "--name", DAEMON])).refCount).toBe(2);
       await runCli(["daemon", "stop", "--name", DAEMON]);
-      await expect(runCli(["daemon", "status", "--name", DAEMON])).rejects.toMatchObject({ code: 1 });
+      await expect(runCli(["daemon", "status", "--name", DAEMON])).rejects.toMatchObject({ code: 3 });
 
       // 同名重启：引用重置 1
       await runCli(["daemon", "start", "--name", DAEMON, "--path", dir]);
       expect((await runCliJson(["daemon", "status", "--name", DAEMON])).refCount).toBe(1);
       await runCli(["daemon", "stop", "--name", DAEMON]);
-      await expect(runCli(["daemon", "status", "--name", DAEMON])).rejects.toMatchObject({ code: 1 });
+      await expect(runCli(["daemon", "status", "--name", DAEMON])).rejects.toMatchObject({ code: 3 });
     } finally {
       await daemon.close();
       cleanup();

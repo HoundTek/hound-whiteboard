@@ -4,7 +4,7 @@
  * @author Zhou Chenyu
  */
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -64,6 +64,42 @@ export function setupCliTestEnv() {
 export function runCli(argv, env = {}) {
   return execFileAsync(process.execPath, [CLI_PATH, ...argv], {
     env: { ...process.env, ...env },
+  });
+}
+
+/**
+ * 运行一次 CLI 命令并通过 stdin 输入文本
+ * @param {string[]} argv - 命令参数
+ * @param {string} input - stdin 文本
+ * @param {Object} [env] - 环境变量覆盖
+ * @returns {Promise<{stdout: string, stderr: string}>} 进程输出
+ */
+export function runCliInput(argv, input, env = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_PATH, ...argv], {
+      env: { ...process.env, ...env },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve({ stdout, stderr });
+        return;
+      }
+      reject(Object.assign(new Error(stderr || `exit ${code}`), {
+        code,
+        stdout,
+        stderr,
+      }));
+    });
+    child.stdin.end(input);
   });
 }
 

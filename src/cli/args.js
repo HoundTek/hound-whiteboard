@@ -10,7 +10,19 @@
  * @description 布尔标志不消费后续位置参数；未列出的标志仍按 `--key value` 解析。
  * @type {Set<string>}
  */
-const BOOLEAN_FLAGS = new Set(["help", "json", "apply", "discard", "version"]);
+const BOOLEAN_FLAGS = new Set([
+  "help",
+  "json",
+  "json-errors",
+  "apply",
+  "discard",
+  "version",
+  "foreground",
+  "follow",
+  "trash",
+  "all",
+  "dry-run",
+]);
 
 /**
  * 解析布尔标志的显式值

@@ -102,6 +102,7 @@ async function readDaemonDescriptor(rootPath) {
  * @param {string} [options.relayUrl] - 中继地址；省略时 daemon 不参与协作
  * @param {number} [options.port=0] - 监听端口（0 为随机）
  * @param {string} [options.host="127.0.0.1"] - 监听地址
+ * @param {string} [options.logFile] - 日志文件路径（仅登记到注册表，供 daemon logs/restart 使用）
  * @param {number} [options.handoverPollMs=1000] - proxy 模式下轮询 GUI claim 是否消失并接管的间隔（毫秒，0 关闭轮询）
  * @param {number} [options.residentChunks=32] - owner 模式驻留缓存预算（FULL 持有的区块数）
  * @param {boolean} [options.exitOnZero=true] - 引用归零时是否退出进程
@@ -455,6 +456,11 @@ async function startBoardDaemonLocked(options) {
       mode,
       refCount: totalRefs(),
       startedAt: new Date().toISOString(),
+      relayUrl: options.relayUrl ?? null,
+      residentChunks:
+        options.residentChunks ?? DEFAULT_OWNER_RESIDENT_CHUNKS,
+      requestedPort: options.port ?? 0,
+      logFile: options.logFile ?? null,
     };
 
     if (mode === DAEMON_MODE_OWNER) {
@@ -578,6 +584,28 @@ async function startBoardDaemonLocked(options) {
             }),
           );
         }
+        return;
+      }
+      if (message?.route === "daemon-stats") {
+        ws.send(
+          JSON.stringify({
+            id: message.id,
+            ok: true,
+            result: {
+              name,
+              rootPath,
+              port,
+              pid: process.pid,
+              mode,
+              refCount: totalRefs(),
+              startedAt: desc?.startedAt ?? null,
+              relayUrl: options.relayUrl ?? null,
+              boardId: options.boardId ?? null,
+              logFile: options.logFile ?? null,
+              residency: residencyCache?.stats() ?? null,
+            },
+          }),
+        );
         return;
       }
       if (message?.route === "daemon-hold") {

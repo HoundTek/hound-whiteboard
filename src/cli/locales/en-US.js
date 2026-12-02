@@ -18,10 +18,13 @@ export default {
     type: "<type>",
     json: "'<json>'",
     xy: "x,y",
+    rect: "x,y,w,h",
     abcd: "a,b,c,d",
     choice: "<name>",
     n: "N",
     file: "<file.hwb>",
+    logFile: "<log-file>",
+    jsonFile: "<json-file>",
     identity: "<identity>",
     source: "<source>",
     relay: "<relay-url>",
@@ -39,6 +42,7 @@ export default {
       read: "Read commands (--daemon <name> queries via daemon, or --path <board-dir> reads board files directly):",
       history: "History navigation (preview/current need a live owner; branch/merge/restore are writes):",
       write: "Write commands (--daemon <name> executes via daemon; with --path <board-dir>, prefer the holding daemon, otherwise write shards autonomously):",
+      misc: "Utility commands:",
     },
     modifyFlags: `Modify flags:
   --displacement dx,dy        Position delta (choice/single object)
@@ -52,6 +56,7 @@ export default {
   --path <board-dir>  Read commands read board files directly (zero disk writes); write commands without a daemon write shards autonomously; daemon start locates the board
   --source <source>   Operation author namespace (default cli); determines new object id prefix
   --json              Output pure JSON (default is human-readable text)
+  --json-errors       Output errors as JSON ({ok:false,error:{code,message}})
   -h, --help          Print help (use "hwb help <command>" for per-command details)
   --version           Print version`,
     collab: `Collaboration:
@@ -81,18 +86,18 @@ export default {
       data: "Absolute data (single-member choice only); '<json>' or @file",
     },
     daemon: {
-      summary: "Manage board-holding daemons (start/release/stop/status)",
+      summary: "Manage board-holding daemons (start/restart/release/stop/status/logs/stats/prune)",
       usage: "daemon <subcommand> [--name <name>] [--path <board-dir>]",
       description:
-        "Each board is held exclusively by one daemon (persistence + WebSocket RPC). Daemons are reference-counted: start is idempotent (+1), release -1 exits at zero, stop forces shutdown.",
-      subcommands: "start (launch) / release (reference -1) / stop (force shutdown) / status (inspect); use hwb help daemon <subcommand> for details",
+        "Each board is held exclusively by one daemon (persistence + WebSocket RPC). Daemons are reference-counted: start is idempotent (+1), release -1 exits at zero, stop forces shutdown; restart reuses registry options, logs/stats inspect runtime state, and prune removes zombie entries.",
+      subcommands: "start (launch) / restart (restart) / release (reference -1) / stop (force shutdown) / status (inspect) / logs (log tail) / stats (residency stats) / prune (remove zombies); use hwb help daemon <subcommand> for details",
     },
     daemonStart: {
       summary: "Start a board-holding daemon in the background; +1 reference if the same name/board is alive (idempotent)",
       usage:
-        "daemon start --name <name> --path <board-dir> [--source <identity>] [--relay <relay-url>] [--board-id <room>] [--port <port>] [--resident-chunks <count>]",
+        "daemon start --name <name> --path <board-dir> [--source <identity>] [--relay <relay-url>] [--board-id <room>] [--port <port>] [--log-file <log-file>] [--foreground] [--resident-chunks <count>]",
       description:
-        "Spawns a detached daemon and returns once ready. The board must already exist (create it with hwb create first). In owner mode objects load lazily by chunk, with 32 resident chunks by default. Repeating start with the same name and board adds a reference instead of failing; same name with a different board, or a board already held by another daemon, is rejected.",
+        "Spawns a detached daemon and returns once ready; --foreground runs it in the current terminal instead. The board must already exist (create it with hwb create first). In owner mode objects load lazily by chunk, with 32 resident chunks by default. Repeating start with the same name and board adds a reference instead of failing; same name with a different board, or a board already held by another daemon, is rejected.",
       flag: {
         name: "Daemon name (charset [A-Za-z0-9._-], globally unique)",
         path: "Board directory (~ expansion supported); must already be created by create",
@@ -100,11 +105,22 @@ export default {
         relay: "Relay address (e.g. ws://127.0.0.1:8377); connects the daemon to cross-machine collaboration",
         "board-id": "Relay room name (defaults to the board directory path)",
         port: "Listening port (auto-assigned when omitted)",
+        "log-file": "Log file (defaults to ~/.hound-whiteboard/logs/<name>.log)",
+        foreground: "Run in the current terminal instead of detaching",
         "resident-chunks": "Owner residency budget (FULL-held chunks, default 32)",
       },
       examples: `hwb create --path ~/boards/a --chunk-width 1024 --chunk-height 1024
 hwb daemon start --name board1 --path ~/boards/a
-hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --board-id demo`,
+hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --board-id demo
+hwb daemon start --name board1 --path ~/boards/a --foreground`,
+    },
+    daemonRestart: {
+      summary: "Stop and restart a daemon with its registry options",
+      usage: "daemon restart --name <name>",
+      description:
+        "Reads board directory, identity, relay, port, residency budget and log file from the registry, stops the current instance, then starts it again; zombie entries are replaced directly.",
+      flag: { name: "Daemon name" },
+      examples: "hwb daemon restart --name board1",
     },
     daemonRelease: {
       summary: "Reference -1; the daemon exits automatically at zero with no client connections",
@@ -129,6 +145,33 @@ hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --b
         "Shows daemon state from the registry (name/refCount/board dir/port/identity/start time/alive); entries whose process is dead are marked as zombies.",
       flag: { name: "Daemon name (lists all when omitted)" },
       examples: "hwb daemon status\nhwb daemon status --name board1 --json",
+    },
+    daemonLogs: {
+      summary: "Print or follow daemon logs",
+      usage: "daemon logs --name <name> [--lines N] [--follow] [--json]",
+      description:
+        "Reads the daemon log tail (100 lines by default, 0 means all); --follow streams new content and cannot be combined with --json.",
+      flag: {
+        name: "Daemon name",
+        lines: "Number of lines to keep (0 means all)",
+        follow: "Keep streaming appended log content",
+      },
+      examples: "hwb daemon logs --name board1 --lines 50\nhwb daemon logs --name board1 --follow",
+    },
+    daemonStats: {
+      summary: "Show daemon runtime and residency statistics",
+      usage: "daemon stats --name <name> [--json]",
+      description:
+        "Queries mode, port, reference count, pid and owner residency cache stats over daemon RPC; proxy mode holds no board and reports no residency.",
+      flag: { name: "Daemon name" },
+      examples: "hwb daemon stats --name board1 --json",
+    },
+    daemonPrune: {
+      summary: "Remove daemon registry entries whose process is dead",
+      usage: "daemon prune [--json]",
+      description:
+        "Probes each registry entry and removes zombies whose port is unreachable; live daemons are unaffected.",
+      examples: "hwb daemon prune",
     },
     create: {
       summary: "Create an empty board offline; fails if the board directory already exists",
@@ -170,24 +213,60 @@ hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --b
       examples: "hwb info --daemon board1\nhwb info --path ~/boards/a --json",
     },
     list: {
-      summary: "List active and trash objects",
-      usage: "list [--daemon <name> | --path <board-dir>] [--json]",
-      description: "Lists active objects (id, type) and trash entries.",
-      examples: "hwb list --daemon board1",
+      summary: "List active and trash objects, with type filtering and paging",
+      usage:
+        "list [--type <type>] [--limit N] [--offset N] [--trash] [--daemon <name> | --path <board-dir>] [--json]",
+      description:
+        "Lists active objects (id, type) and trash entries. --type shows only that type and hides trash; --limit/--offset apply to active objects; --trash shows trash only.",
+      flag: {
+        type: "Only active objects of this type",
+        limit: "Maximum active objects to show (positive integer)",
+        offset: "Active objects to skip (non-negative integer)",
+        trash: "Show trash entries only",
+      },
+      examples: "hwb list --daemon board1\nhwb list --daemon board1 --type StrokeObject --limit 20",
     },
     show: {
-      summary: "Print an object's serialized data",
-      usage: "show <object-id> [--daemon <name> | --path <board-dir>] [--json]",
+      summary: "Print one or more objects' serialized data",
+      usage: "show <object-id...> [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "Prints the full serialized data of a single object (default mode adds a header line with id and type).",
-      examples: "hwb show cli/1 --daemon board1",
+        "Prints the full serialized data of the given objects (default mode adds id/type headers). A single object keeps the original JSON shape; multiple objects produce an array under --json.",
+      examples: "hwb show cli/1 --daemon board1\nhwb show cli/1 cli/2 --daemon board1 --json",
     },
     inspect: {
       summary: "Print object diagnostics",
-      usage: "inspect <object-id...> [--daemon <name> | --path <board-dir>] [--json]",
+      usage:
+        "inspect (<object-id...> | --all) [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "Prints the runtime state of one or more objects: AOM membership, load count, covered chunks and geometry snapshot. show reports document content; inspect reports how the object sits on the board.",
-      examples: "hwb inspect cli/1 cli/2 --daemon board1",
+        "Prints the runtime state of one or more objects: AOM membership, load count, covered chunks and geometry snapshot. --all inspects every active object. show reports document content; inspect reports how the object sits on the board.",
+      flag: { all: "Inspect every active object (either/or with object ids)" },
+      examples: "hwb inspect cli/1 cli/2 --daemon board1\nhwb inspect --all --daemon board1",
+    },
+    find: {
+      summary: "Find objects hit by a point or rectangle",
+      usage:
+        "find (--point x,y | --rect x,y,w,h) [--daemon <name> | --path <board-dir>] [--json]",
+      description:
+        "Runs board hit testing and returns intersecting object ids and types; --point and --rect are mutually exclusive.",
+      flag: {
+        point: "Point query in world coordinates",
+        rect: "Rectangle query (top-left, width, height) in world coordinates",
+      },
+      examples: "hwb find --point 10,10 --daemon board1\nhwb find --rect 0,0,100,100 --daemon board1",
+    },
+    stats: {
+      summary: "Print object, operation and history statistics",
+      usage: "stats [--daemon <name> | --path <board-dir>] [--json]",
+      description:
+        "Summarizes board config, object type distribution, trash count, operation totals, and operation source/type distribution.",
+      examples: "hwb stats --daemon board1",
+    },
+    status: {
+      summary: "Summarize board, owner claim and daemon registry state",
+      usage: "status (--daemon <name> | --path <board-dir>) [--json]",
+      description:
+        "Reads board.json, .owner.json and the registry without opening a board session; useful for diagnostics, showing owner/daemon liveness, mode, port and reference count.",
+      examples: "hwb status --daemon board1\nhwb status --path ~/boards/a --json",
     },
     ops: {
       summary: "Print operation record details",
@@ -216,12 +295,12 @@ hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --b
       examples: "hwb choices --daemon board1",
     },
     history: {
-      summary: "Navigate the shared history DAG (preview / branch / merge / restore / return to current)",
-      usage: "history <subcommand> <version-id...> [--daemon <name> | --path <board-dir>]",
+      summary: "Navigate the shared history DAG (preview / branch / merge / restore / groups / diff)",
+      usage: "history <subcommand> <args...> [--daemon <name> | --path <board-dir>]",
       description:
-        "Navigates versions on the shared history DAG: preview enters a read-only preview, current leaves it, branch starts a new branch from a version, merge explicitly merges versions, and restore appends a baseline at the current write position. Version ids appear in tree output or in tree --json versions. preview/current are view state inside the owner process and need --daemon or a --path with a live owner; an autonomous file session loses the state on exit.",
+        "Navigates versions on the shared history DAG: preview enters a read-only preview, current leaves it, branch starts a new branch from a version, merge explicitly merges versions, restore appends a baseline at the current write position, groups lists collaboration groups, follow/refollow/unfollow switch the followed group, and diff compares object state between versions. Version ids appear in tree output or in tree --json versions. preview/current/follow/refollow/unfollow are view state inside the owner process and need --daemon or a --path with a live owner; an autonomous file session loses the state on exit.",
       subcommands:
-        "preview (read-only preview) / current (leave preview) / branch (create branch) / merge (explicit merge) / restore (restore baseline); use hwb help history <subcommand> for details",
+        "preview (read-only preview) / current (leave preview) / branch (create branch) / merge (explicit merge) / restore (restore baseline) / groups (list groups) / follow (follow group) / refollow (exact follow) / unfollow (leave group) / diff (version diff); use hwb help history <subcommand> for details",
     },
     historyPreview: {
       summary: "Enter a read-only preview of a history version (owner session state)",
@@ -256,6 +335,13 @@ hwb history current --daemon board1`,
         "Writes a real merge-version whose parents are the union of the current writeParentIds and the given versions; it does not change the followed group. Ordinary concurrent writes and Joins do not create merge-version records. Leave preview first with history current.",
       examples: "hwb history merge cli/op-2 --daemon board1",
     },
+    completion: {
+      summary: "Print a bash/zsh/fish completion script",
+      usage: "completion <bash|zsh|fish>",
+      description:
+        "Generates a completion script from the command spec, covering top-level commands, daemon/history subcommands, and common flags.",
+      examples: "hwb completion bash > ~/.hwb-completion.bash\nhwb completion fish > ~/.config/fish/completions/hwb.fish",
+    },
     historyRestore: {
       summary: "Append a restore baseline at the current write position (original operations are kept)",
       usage:
@@ -264,25 +350,81 @@ hwb history current --daemon board1`,
         "Appends the target version's state as a baseline at the current write position; original operations remain queryable, late operations older than the baseline may be masked, and operations newer than the baseline still apply.",
       examples: "hwb history restore cli/op-1 --daemon board1",
     },
-    add: {
-      summary: "Create and commit an object",
-      usage:
-        "add --type <type> [--data '<json>'|\"@file\"] [--property '<json>'] [--position x,y] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+    historyGroups: {
+      summary: "List all follow groups and their real version frontiers",
+      usage: "history groups [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "Creates and commits an object, printing the new object id (single line, for script capture). --type takes a registry type name (StrokeObject/CircleObject/EllipseObject/PolygonObject). --data accepts lenient JSON (bare keys, single quotes, bare string values) or @file to read from a file.",
+        "Lists every collaboration group derived from the log; the current group is marked [current], with each group's heads and origin group.",
+      examples: "hwb history groups --daemon board1",
+    },
+    historyFollow: {
+      summary: "Follow a group along its deterministic successor chain",
+      usage: "history follow <group-id> [--daemon <name> | --path <board-dir>] [--json]",
+      description:
+        "Switches to the target group and its latest successor and materializes the view; requires a live owner session (--daemon or a --path with a holding owner).",
+      examples: "hwb history follow group:cli/op-3 --daemon board1",
+    },
+    historyRefollow: {
+      summary: "Follow a group exactly without replaying existing successors",
+      usage:
+        "history refollow <group-id> [--daemon <name> | --path <board-dir>] [--json]",
+      description:
+        "Joins the target group exactly without replaying old successors or merging ungrouped work; requires a live owner session.",
+      examples: "hwb history refollow group:cli/op-3 --daemon board1",
+    },
+    historyUnfollow: {
+      summary: "Leave the current follow group and freeze the current view",
+      usage: "history unfollow [--daemon <name> | --path <board-dir>] [--json]",
+      description:
+        "Pauses following, keeps the current view and write frontier, and enters the ungrouped state; requires a live owner session.",
+      examples: "hwb history unfollow --daemon board1",
+    },
+    historyDiff: {
+      summary: "Compare object state between two history versions",
+      usage:
+        "history diff <version-id> [<target-version-id>] [--daemon <name> | --path <board-dir>] [--json]",
+      description:
+        "Uses the current write frontier when the target version is omitted; a multi-parent frontier requires an explicit target. Outputs + added / - removed / ~ changed.",
+      examples: "hwb history diff cli/op-1 cli/op-2 --daemon board1",
+    },
+    add: {
+      summary: "Create and commit objects (batch file and dry-run supported)",
+      usage:
+        "add (--type <type> [--data '<json>'|\"@file\"|\"-\"] | --file <json-file>) [--property '<json>'] [--position x,y] [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+      description:
+        "Creates and commits objects, printing the new id(s) (one per line, for script capture). --type takes a registry type name (StrokeObject/CircleObject/EllipseObject/PolygonObject). --data accepts lenient JSON, @file, or - for stdin; --file reads an object array (or {objects:[...]}) for batch creation; --dry-run validates and prints the plan without writing.",
       flag: {
         type: "Object type name (e.g. StrokeObject)",
-        data: "Geometry data JSON, or @file to read from a file (path supports ~ expansion)",
+        data: "Geometry data JSON, @file, or - for stdin",
+        file: "Batch object file: an array or {objects:[...]}",
         property: "Style property JSON (color/width, e.g. '{color: #f00, width: 3}')",
         position: "Initial position (default 0,0)",
+        "dry-run": "Validate and print the plan without writing",
       },
       examples: `hwb add --daemon board1 --type StrokeObject --data '{"points":[{"x":1,"y":1},{"x":100,"y":100}]}'
-hwb add --daemon board1 --type StrokeObject --data @stroke.json --property '{color: #f00, width: 3}'`,
+hwb add --daemon board1 --type StrokeObject --data @stroke.json --property '{color: #f00, width: 3}'
+hwb add --daemon board1 --file objects.json`,
+    },
+    batch: {
+      summary: "Run a JSON operation list in one session",
+      usage:
+        "batch --file <json-file> [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+      description:
+        "The file is an array or {operations:[...]} supporting add/delete/undo/redo/modify; execution stops at the first error and reports the operation index. modify targets in a choice are rejected; unchoose first. --file - reads stdin, and --dry-run validates and prints the plan without writing.",
+      flag: {
+        file: "Operation file (- for stdin)",
+        "dry-run": "Validate and print the plan without writing",
+      },
+      examples: `hwb batch --daemon board1 --file ops.json
+echo '[{"op":"add","type":"CircleObject","data":{"radius":20}}]' | hwb batch --daemon board1 --file -`,
     },
     delete: {
       summary: "Delete objects (undoable)",
-      usage: "delete <object-id...> [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
-      description: "Moves objects to trash; recoverable via undo.",
+      usage:
+        "delete <object-id...> [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+      description:
+        "Moves objects to trash; recoverable via undo. --dry-run prints the plan only.",
+      flag: { "dry-run": "Print the plan without writing" },
       examples: "hwb delete cli/1 cli/2 --daemon board1",
     },
     undo: {
@@ -318,12 +460,15 @@ hwb add --daemon board1 --type StrokeObject --data @stroke.json --property '{col
       examples: "hwb unchoose batch --apply --daemon board1",
     },
     modify: {
-      summary: "Modify a single object or choice members",
+      summary: "Modify a single object or choice members (dry-run supported)",
       usage:
-        "modify (<object-id> | --choice <name>) <modify flags> [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+        "modify (<object-id> | --choice <name>) <modify flags> [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
       description:
-        "An unselected single object is modified via an automatic choose→modify→commit chain, one atomic record; an object already in a choice follows that choice's semantics. Choice deltas are converted per member; in daemon mode modifications stay resident in the AOM until unchoose --apply commits them at once. Absolute flags (--position/--transform/--property/--data) are allowed only for single-member choices.",
-      flag: { choice: "Modify all members of this choice (either/or with an object id)" },
+        "An unselected single object is modified via an automatic choose→modify→commit chain, one atomic record; an object already in a choice follows that choice's semantics. Choice deltas are converted per member; in daemon mode modifications stay resident in the AOM until unchoose --apply commits them at once. Absolute flags (--position/--transform/--property/--data) are allowed only for single-member choices; --dry-run computes and prints the patch only.",
+      flag: {
+        choice: "Modify all members of this choice (either/or with an object id)",
+        "dry-run": "Compute and print the patch without writing",
+      },
       examples: `hwb modify cli/1 --displacement 10,20 --daemon board1
 hwb modify --choice batch --transform-delta 2,0,0,2 --daemon board1
 hwb unchoose batch --apply --daemon board1`,
@@ -363,6 +508,14 @@ hwb unchoose batch --apply --daemon board1`,
     ownerUnavailable: "The board directory owner is no longer available.",
     daemonStopNeedName: "daemon stop requires --name {name}.",
     daemonReleaseNeedName: "daemon release requires --name {name}.",
+    daemonRestartNeedName: "daemon restart requires --name {name}.",
+    daemonLogsNeedName: "daemon logs requires --name {name}.",
+    daemonStatsNeedName: "daemon stats requires --name {name}.",
+    daemonLogsFollowJson:
+      "daemon logs cannot use --follow together with --json.",
+    daemonLogNotFound: "Log for daemon {name} not found: {file}",
+    daemonForegroundExit:
+      "daemon {name} foreground process exited (code {code}).",
     daemonStopTimeout: "Timed out waiting for daemon {name} shutdown confirmation (registry entry still present).",
     daemonExitTimeout: "Timed out waiting for daemon {name} exit confirmation (registry entry still present).",
     daemonUnavailable: "daemon {name} unavailable: no registry entry or port unreachable.",
@@ -386,18 +539,40 @@ hwb unchoose batch --apply --daemon board1`,
     targetDirNotEmpty: "Target directory is not empty: {path} (import requires an empty or non-existent directory)",
     invalidJson:
       "{flag} is not valid JSON: {message} (for complex data use standard JSON or {flag} @file)",
-    addNeedData: "add requires --data (use --data '<json>' or --data @file).",
+    addNeedData: "add requires --data (use --data '<json>', --data @file, or --data -).",
     addNeedType: "add requires --type.",
+    addFileConflict:
+      "add --file cannot be combined with --type/--data/--position/--property.",
+    addFileShape: "add --file requires an object array or {objects: [...]}.",
+    addSpecInvalid: "add --file item {index} is not a valid object spec.",
+    batchNeedFile: "batch requires --file (use --file - to read stdin).",
+    batchFileShape:
+      "batch --file requires an operation array or {operations: [...]}.",
+    batchOpInvalid: "batch item {index} is not a valid operation.",
+    batchDeleteNeedIds:
+      "batch item {index} delete requires a non-empty ids array.",
+    batchModifyNeedObject: "batch item {index} modify requires objectId.",
+    batchModifyNeedFields:
+      "batch item {index} modify requires at least one modification field.",
+    batchUnknownOp: "batch item {index} has unknown op: {op}",
+    batchModifyChoice:
+      "batch item {index} modify target {id} belongs to choice {choice}; unchoose it first or use modify --choice.",
+    batchFailed: "batch item {index} {op} failed: {message}",
     exportNeedOut: "export requires --out {file}.",
     importNeedFile: "import requires a .hwb file path.",
-    showNeedId: "show requires an object id.",
+    showNeedId: "show requires at least one object id.",
     inspectNeedId: "inspect requires at least one object id.",
+    inspectAllOrIds: "inspect takes either --all or object ids, not both.",
+    findNeedRange: "find requires exactly one of --point or --rect.",
+    statusNeedTarget: "status requires --daemon {name} or --path {boardDir}.",
     objectNotFound: "Object not found: {ids}",
     deleteNeedIds: "delete requires at least one object id.",
     chooseNeedIds: "choose requires at least one object id.",
     invalidLimit: "Invalid limit: {limit} (expected a positive integer)",
+    invalidInteger: "Invalid {name}: {value} (expected an integer >= {min})",
     invalidPair: 'Invalid {name}: {text} (expected "x,y")',
     invalidMatrix: 'Invalid {name}: {text} (expected "a,b,c,d")',
+    invalidRect: 'Invalid {name}: {text} (expected "x,y,w,h" with non-negative width/height)',
     modifyNeedFlag:
       "modify requires at least one modify flag (--displacement/--transform-delta/--position/--transform/--property/--data).",
     choiceNotFound: "Choice not found: {name}",
@@ -410,17 +585,23 @@ hwb unchoose batch --apply --daemon board1`,
     choiceFullPatchMulti:
       "choice {name} has {count} objects; absolute modification (--position/--transform/--property/--data) is only allowed for single-object choices; use delta flags (--displacement/--transform-delta).",
     historyNeedSub:
-      "history requires a subcommand (preview/current/branch/merge/restore).",
+      "history requires a subcommand (preview/current/branch/merge/restore/groups/follow/refollow/unfollow/diff).",
     unknownHistorySub:
-      "Unknown history subcommand: {sub} (supported: preview/current/branch/merge/restore).",
+      "Unknown history subcommand: {sub} (supported: preview/current/branch/merge/restore/groups/follow/refollow/unfollow/diff).",
     historyNeedVersion:
       "history {sub} requires a version id (see versions in tree --json).",
+    historyNeedGroup:
+      "history {sub} requires a group id (see history groups).",
+    historyDiffNeedTarget:
+      "The current write frontier has multiple parents; specify the target version explicitly for history diff.",
     historyMergeNeedVersions: "history merge requires at least one version id.",
     historyVersionNotFound: "History version not found: {ids}",
     historyViewNeedsOwner:
       "history preview/current requires a live owner session (--daemon or --path with a holding owner); an autonomous file session loses the preview state on exit.",
     historyMergeWhilePreviewing:
       "history merge cannot run while previewing; run history current first.",
+    completionNeedShell: "completion requires a shell (bash/zsh/fish).",
+    unknownShell: "Unknown shell: {shell} (supported: bash/zsh/fish).",
   },
 
   // 状态与确认输出
@@ -429,6 +610,17 @@ hwb unchoose batch --apply --daemon board1`,
     daemonRefDown: "daemon {name} reference -1 (now {refCount}).",
     daemonStarted:
       "daemon {name} started (background): {path} (port {port}, identity {source})",
+    daemonRestarted:
+      "daemon {name} restarted (background): {path} (port {port}, identity {source})",
+    daemonLogFile: "Log: {file}",
+    daemonForeground: "daemon {name} running in foreground: {path} (log {log})",
+    daemonPruneNone: "(no zombie daemon entries)",
+    daemonPruned: "Pruned zombie daemons: {names}",
+    daemonStatsLine:
+      "daemon {name} ({mode}, port {port}, refs {refCount}, pid {pid})",
+    daemonStatsResidency:
+      "Residency: FULL chunks {full}/{budget}, resident objects {objects}, pinned chunks {pinned}",
+    daemonStatsNoResidency: "Residency: proxy mode holds no board",
     daemonStopped: "daemon {name} stopped.",
     daemonExited: "daemon {name} exited.",
     noDaemons: "(no daemons)",
@@ -448,7 +640,30 @@ hwb unchoose batch --apply --daemon board1`,
     listObjects: "Objects:",
     listTrash: "trash:",
     emptyBoard: "(empty board)",
+    findNone: "(no matching objects)",
+    statsBoard: "Board config: {config}",
+    statsObjects: "Objects: {total} (trash: {trash})",
+    statsObjectTypes: "Object types:",
+    statsOperations: "Operations: {total} records ({records} entries, history {historyHash})",
+    statsOperationSources: "Operation sources:",
+    statsOperationTypes: "Operation types:",
+    statusBoard: "Board: {path} ({state})",
+    statusConfig: "Config: {config}",
+    statusExists: "exists",
+    statusMissing: "missing",
+    statusOwner: "owner: {source} ({kind}, port {port}, pid {pid}, {state})",
+    statusNoOwner: "owner: none",
+    statusDaemon: "daemon: {name} ({mode}, port {port}, refs {refCount}, {state})",
+    statusNoDaemon: "daemon: none",
     deleted: "deleted: {ids}",
+    addDryRun: "add dry-run: {type} @ {position} (not written)",
+    addFileDryRun: "add dry-run: {count} objects (not written)",
+    deleteDryRun: "delete dry-run: {ids} (not written)",
+    modifyDryRun: "modify dry-run: {id} (not written)",
+    modifyDryRunChoice:
+      "modify dry-run: choice {name} with {count} members (not written)",
+    batchDryRun: "batch dry-run: {count} operations (not written)",
+    batchLine: "[{index}] {op} {detail}",
     undoOk: "undo ok (undid {id})",
     undoNone: "undo: nothing to undo",
     undoNotActive: "({id} is not an active operation that can be undone)",
@@ -462,6 +677,14 @@ hwb unchoose batch --apply --daemon board1`,
     treeWrite: "write",
     treeUndone: "undone",
     redoStack: "Redo stack: {ids}",
+    historyNoGroups: "(no follow groups)",
+    historyGroupCurrent: "[current]",
+    historyGroupHeads: "heads=[{ids}]",
+    historyGroupOrigin: "origin={id}",
+    historyFollowOk: "history {action} ok (group {groupId}, view {view})",
+    historyUnfollowOk: "history unfollow ok (left the group, view {view})",
+    historyDiffHeader: "history diff ({from} → {to})",
+    historyDiffNone: "(no object differences)",
     historyPreviewOk:
       "history preview ok (version {versionId}, stateHash {stateHash}, layerHash {layerHash})",
     historyCurrentOk: "history current ok (left preview)",
@@ -492,7 +715,7 @@ hwb unchoose batch --apply --daemon board1`,
     daemonHandover: "[daemon] GUI exited; took over board directory {path}",
     // start-daemon.js 进程内输出
     sdUsage:
-      "Usage: node start-daemon.js --name <name> --path <board-dir> [--source identity] [--relay relay-url] [--board-id room] [--port port]",
+      "Usage: node start-daemon.js --name <name> --path <board-dir> [--source identity] [--relay relay-url] [--board-id room] [--port port] [--log-file log] [--resident-chunks count]",
     sdStarted: "daemon {name} started: ws://127.0.0.1:{port}",
     sdBoardDir: "Board directory: {path}",
     sdIdentity: "Identity: {source}",

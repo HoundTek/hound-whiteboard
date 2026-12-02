@@ -51,7 +51,7 @@ describe("CLI choice/modify 命令", () => {
       // 缺 --apply/--discard 报错
       await expect(
         runCli(["unchoose", "c1", "--daemon", "choice-test"]),
-      ).rejects.toMatchObject({ code: 1 });
+      ).rejects.toMatchObject({ code: 2 });
     } finally {
       if (daemon) await daemon.close();
       cleanup();
@@ -94,7 +94,7 @@ describe("CLI choice/modify 命令", () => {
 
       await expect(
         runCli(["modify", "--choice", "mv", "--position", "0,0", "--daemon", "choice-test"]),
-      ).rejects.toMatchObject({ code: 1 });
+      ).rejects.toMatchObject({ code: 2 });
 
       // 单对象 choice 允许全量（驻留）
       await runCli(["choose", id2.trim(), "--choice", "solo", "--daemon", "choice-test"]);
@@ -126,10 +126,10 @@ describe("CLI choice/modify 命令", () => {
       // 非法名字：含 "/" 或以 "~" 开头（与线路形态和匿名桶保留字冲突）
       await expect(
         runCli(["choose", id, "--choice", "a/b", "--daemon", "choice-test"]),
-      ).rejects.toMatchObject({ code: 1 });
+      ).rejects.toMatchObject({ code: 2 });
       await expect(
         runCli(["choose", id, "--choice", "~x", "--daemon", "choice-test"]),
-      ).rejects.toMatchObject({ code: 1 });
+      ).rejects.toMatchObject({ code: 2 });
 
       // 命名 choose 的日志记录携带 choice
       await runCli(["choose", id, "--choice", "named", "--daemon", "choice-test"]);

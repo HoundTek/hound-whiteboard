@@ -182,37 +182,106 @@ describe("CLI 历史导航", () => {
     }
   });
 
+  test("history groups/follow/diff：分组列表、跟随切换与版本差异", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon("hnav-groups", dir, { source: "cli" });
+      await runCli([
+        "add", "--daemon", "hnav-groups", "--type", "CircleObject",
+        "--data", "{radius: 10}",
+      ]);
+      await runCli([
+        "add", "--daemon", "hnav-groups", "--type", "CircleObject",
+        "--data", "{radius: 20}",
+      ]);
+
+      const groups = await runCliJson([
+        "history", "groups", "--daemon", "hnav-groups",
+      ]);
+      expect(groups).toHaveLength(1);
+      expect(groups[0]).toMatchObject({ groupId: "main", current: true });
+
+      const diff = await runCliJson([
+        "history", "diff", "cli/op-1", "cli/op-2", "--daemon", "hnav-groups",
+      ]);
+      expect(diff).toMatchObject({
+        from: "cli/op-1",
+        to: "cli/op-2",
+        added: ["cli/2"],
+        removed: [],
+        changed: [],
+      });
+
+      const defaultDiff = await runCliJson([
+        "history", "diff", "cli/op-1", "--daemon", "hnav-groups",
+      ]);
+      expect(defaultDiff.to).toBe("cli/op-2");
+
+      const branch = await runCliJson([
+        "history", "branch", "cli/op-1", "--daemon", "hnav-groups",
+      ]);
+      const afterBranch = await runCliJson([
+        "history", "groups", "--daemon", "hnav-groups",
+      ]);
+      expect(afterBranch.map((group) => group.groupId)).toEqual(
+        expect.arrayContaining(["main", branch.groupId]),
+      );
+
+      const refollow = await runCliJson([
+        "history", "refollow", "main", "--daemon", "hnav-groups",
+      ]);
+      expect(refollow.groupId).toBe("main");
+      expect((await runCliJson(["info", "--daemon", "hnav-groups"])).groupId).toBe("main");
+
+      const follow = await runCliJson([
+        "history", "follow", "main", "--daemon", "hnav-groups",
+      ]);
+      expect(follow.groupId).toBe(branch.groupId);
+
+      const unfollow = await runCliJson([
+        "history", "unfollow", "--daemon", "hnav-groups",
+      ]);
+      expect(unfollow.groupId).toBeNull();
+      expect((await runCliJson(["info", "--daemon", "hnav-groups"])).groupId).toBeNull();
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+
   test("history 错误路径：缺子命令、未知子命令、缺版本、预览需 owner", async () => {
     const { dir, cleanup } = tempBoardDir();
     try {
       await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
 
       await expect(runCli(["history", "--path", dir])).rejects.toMatchObject({
-        code: 1,
+        code: 2,
         stderr: expect.stringContaining("history 需要子命令"),
       });
       await expect(
         runCli(["history", "bogus", "--path", dir]),
       ).rejects.toMatchObject({
-        code: 1,
+        code: 2,
         stderr: expect.stringContaining("未知 history 子命令：bogus"),
       });
       await expect(
         runCli(["history", "branch", "--path", dir]),
       ).rejects.toMatchObject({
-        code: 1,
+        code: 2,
         stderr: expect.stringContaining("history branch 需要版本 id"),
       });
       await expect(
         runCli(["history", "branch", "cli/op-999", "--path", dir]),
       ).rejects.toMatchObject({
-        code: 1,
+        code: 3,
         stderr: expect.stringContaining("历史版本不存在：cli/op-999"),
       });
       await expect(
         runCli(["history", "preview", "cli/op-1", "--path", dir]),
       ).rejects.toMatchObject({
-        code: 1,
+        code: 2,
         stderr: expect.stringContaining("需要活 owner 会话"),
       });
     } finally {

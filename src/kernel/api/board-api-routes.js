@@ -155,6 +155,22 @@ const BOARD_API_ROUTES = {
   },
 
   /**
+   * 列出全部 follow group 与真实版本 frontier
+   */
+  queryGroups: {
+    invoke: (api) => api.queryGroups(),
+    flush: "none",
+  },
+
+  /**
+   * 查询指定历史版本的纯数据快照
+   */
+  queryVersionObjects: {
+    invoke: (api, p) => api.queryVersionObjects(p.versionId),
+    flush: "none",
+  },
+
+  /**
    * 修改单个对象的几何/样式属性
    */
   modifyObject: {

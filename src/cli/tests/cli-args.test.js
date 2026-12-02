@@ -36,7 +36,7 @@ describe("CLI 通用标志", () => {
     try {
       await expect(
         runCli(["bogus", "--path", dir]),
-      ).rejects.toMatchObject({ code: 1 });
+      ).rejects.toMatchObject({ code: 2 });
     } finally {
       cleanup();
     }
@@ -44,7 +44,8 @@ describe("CLI 通用标志", () => {
 
   test("布尔标志不吞位置参数，-- 之后全部按位置参数处理", async () => {
     const { stdout: withJson } = await runCli(["help", "--json", "add"]);
-    expect(withJson).toContain("用法：hwb add");
+    const helpJson = JSON.parse(withJson);
+    expect(helpJson.name).toBe("add");
     const { stdout: withTerminator } = await runCli(["help", "--", "add"]);
     expect(withTerminator).toContain("用法：hwb add");
     const { stdout: version } = await runCli(["--version=true"]);

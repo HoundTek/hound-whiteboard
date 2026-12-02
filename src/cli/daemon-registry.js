@@ -44,6 +44,26 @@ function entryFile(name) {
 }
 
 /**
+ * daemon 日志目录（可用 HWB_DAEMON_LOG_DIR 覆盖，测试隔离用）
+ * @returns {string} 日志目录路径
+ */
+function daemonLogDir() {
+  return (
+    process.env.HWB_DAEMON_LOG_DIR ??
+    path.join(os.homedir(), ".hound-whiteboard", "logs")
+  );
+}
+
+/**
+ * daemon 日志文件路径
+ * @param {string} name - daemon 名
+ * @returns {string} 日志文件路径
+ */
+function daemonLogFile(name) {
+  return path.join(daemonLogDir(), `${name}.log`);
+}
+
+/**
  * 读取注册表条目
  * @param {string} name - daemon 名
  * @returns {Promise<Object|null>} 条目；不存在或损坏时为 null
@@ -176,6 +196,8 @@ async function isEntryAlive(desc) {
 export {
   isValidDaemonName,
   daemonsDir,
+  daemonLogDir,
+  daemonLogFile,
   daemonIdentityFile,
   resolveDaemonIdentity,
   readEntry,

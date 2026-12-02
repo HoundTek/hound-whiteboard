@@ -20,7 +20,7 @@ describe("CLI 帮助", () => {
     expect(helpCmd).toContain("daemon 管理：");
     expect(helpCmd).toContain("历史导航");
     expect(helpCmd).toContain("写命令");
-    expect(helpCmd).toContain("add --type");
+    expect(helpCmd).toContain("add (--type");
     const { stdout: dashHelp } = await runCli(["--help"]);
     expect(dashHelp).toBe(helpCmd);
     const { stdout: dashH } = await runCli(["-h"]);
@@ -29,7 +29,7 @@ describe("CLI 帮助", () => {
 
   test("help <命令> 与 <命令> --help / -h 输出一致的单命令帮助", async () => {
     const { stdout: viaHelp } = await runCli(["help", "add"]);
-    expect(viaHelp).toContain("用法：hwb add --type");
+    expect(viaHelp).toContain("用法：hwb add");
     expect(viaHelp).toContain("标志：");
     expect(viaHelp).toContain("--data");
     expect(viaHelp).toContain("示例：");
@@ -69,18 +69,18 @@ describe("CLI 帮助", () => {
 
   test("未知帮助主题报错退出码 1", async () => {
     await expect(runCli(["help", "nope"])).rejects.toMatchObject({
-      code: 1,
+      code: 2,
       stderr: expect.stringContaining("未知帮助主题：nope"),
     });
     await expect(runCli(["nope", "--help"])).rejects.toMatchObject({
-      code: 1,
+      code: 2,
       stderr: expect.stringContaining("未知帮助主题：nope"),
     });
   });
 
   test("未知命令打印总览并报错退出码 1", async () => {
     await expect(runCli(["bogus"])).rejects.toMatchObject({
-      code: 1,
+      code: 2,
       stdout: expect.stringContaining("用法：hwb"),
       stderr: expect.stringContaining("未知命令：bogus"),
     });
@@ -102,7 +102,7 @@ describe("CLI 国际化", () => {
 
   test("HWB_LANG=en_US 时帮助与错误消息为英文", async () => {
     const { stdout } = await runCli(["help", "add"], { HWB_LANG: "en_US" });
-    expect(stdout).toContain("Usage: hwb add --type");
+    expect(stdout).toContain("Usage: hwb add");
     expect(stdout).toContain("Flags:");
     expect(stdout).toContain("Examples:");
     const { stdout: historyEn } = await runCli(["help", "history"], {
@@ -111,7 +111,7 @@ describe("CLI 国际化", () => {
     expect(historyEn).toContain("Subcommands:");
     expect(historyEn).toContain("history preview");
     await expect(runCli(["add"], { HWB_LANG: "en_US" })).rejects.toMatchObject({
-      code: 1,
+      code: 2,
       stderr: expect.stringContaining("requires --daemon"),
     });
   });

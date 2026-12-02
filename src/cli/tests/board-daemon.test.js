@@ -749,7 +749,7 @@ describe("板 daemon", () => {
           return true;
         }
       });
-      await expect(run(["daemon", "status", "--name", "dt"])).rejects.toMatchObject({ code: 1 });
+      await expect(run(["daemon", "status", "--name", "dt"])).rejects.toMatchObject({ code: 3 });
     } finally {
       await daemon.close();
       await cleanup();

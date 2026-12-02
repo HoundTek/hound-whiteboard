@@ -18,10 +18,13 @@ export default {
     type: "<类型>",
     json: "'<json>'",
     xy: "x,y",
+    rect: "x,y,w,h",
     abcd: "a,b,c,d",
     choice: "<名>",
     n: "N",
     file: "<文件.hwb>",
+    logFile: "<日志文件>",
+    jsonFile: "<json文件>",
     identity: "<身份>",
     source: "<来源>",
     relay: "<中继地址>",
@@ -39,6 +42,7 @@ export default {
       read: "读命令（--daemon <名> 经 daemon 查询，或 --path <板目录> 直读板文件）：",
       history: "历史导航（preview/current 需活 owner；branch/merge/restore 为写操作）：",
       write: "写命令（--daemon <名> 经 daemon 执行；--path <板目录> 时优先走持有 daemon，无 daemon 则自治直写分片）：",
+      misc: "辅助命令：",
     },
     modifyFlags: `修改标志：
   --displacement dx,dy        位置增量（choice/单对象均可）
@@ -52,6 +56,7 @@ export default {
   --path <板目录>  读命令直读板文件（零写盘）；写命令无 daemon 时自治直写分片；daemon start 指定板位置
   --source <来源>  操作作者命名空间（默认 cli），决定新对象 id 前缀
   --json           输出为纯 JSON（默认输出为人类可读文本）
+  --json-errors    错误也输出为 JSON（{ok:false,error:{code,message}}）
   -h, --help       打印帮助（hwb help <命令> 查看单命令详情）
   --version        打印版本号`,
     collab: `协作模式：
@@ -81,18 +86,18 @@ export default {
       data: "全量数据（choice 仅单成员允许）；'<json>' 或 @文件",
     },
     daemon: {
-      summary: "管理持板 daemon（start/release/stop/status）",
+      summary: "管理持板 daemon（start/restart/release/stop/status/logs/stats/prune）",
       usage: "daemon <子命令> [--name <名>] [--path <板目录>]",
       description:
-        "每块板由一个持板 daemon 独占持有（落盘 + WebSocket RPC）。daemon 以引用计数管理生命周期：start 幂等 +1，release -1 归零自动退出，stop 强制关闭。",
-      subcommands: "start（启动）/ release（引用 -1）/ stop（强制关闭）/ status（查看状态）；hwb help daemon <子命令> 查看细节",
+        "每块板由一个持板 daemon 独占持有（落盘 + WebSocket RPC）。daemon 以引用计数管理生命周期：start 幂等 +1，release -1 归零自动退出，stop 强制关闭；restart 按注册表参数重启，logs/stats 查看运行日志与驻留统计，prune 清理僵尸条目。",
+      subcommands: "start（启动）/ restart（重启）/ release（引用 -1）/ stop（强制关闭）/ status（查看状态）/ logs（日志）/ stats（驻留统计）/ prune（清理僵尸条目）；hwb help daemon <子命令> 查看细节",
     },
     daemonStart: {
       summary: "后台启动持板 daemon；同名同板已存活时引用 +1（幂等）",
       usage:
-        "daemon start --name <名> --path <板目录> [--source <身份>] [--relay <中继地址>] [--board-id <房间>] [--port <端口>] [--resident-chunks <区块数>]",
+        "daemon start --name <名> --path <板目录> [--source <身份>] [--relay <中继地址>] [--board-id <房间>] [--port <端口>] [--log-file <日志文件>] [--foreground] [--resident-chunks <区块数>]",
       description:
-        "以 detached 子进程拉起 daemon 并等待就绪后返回。板必须已存在（先用 hwb create 建板）。owner 模式按区块懒加载对象，默认驻留 32 个区块。同名同板重复 start 是引用 +1 而非报错；同名不同板、同板已被其它 daemon 持有均拒绝。",
+        "以 detached 子进程拉起 daemon 并等待就绪后返回；--foreground 改为在当前终端前台运行。板必须已存在（先用 hwb create 建板）。owner 模式按区块懒加载对象，默认驻留 32 个区块。同名同板重复 start 是引用 +1 而非报错；同名不同板、同板已被其它 daemon 持有均拒绝。",
       flag: {
         name: "daemon 名（字符集 [A-Za-z0-9._-]，全局唯一）",
         path: "板目录（支持 ~ 展开），板必须已由 create 创建",
@@ -100,11 +105,22 @@ export default {
         relay: "中继地址（如 ws://127.0.0.1:8377），连接后进入跨机协作",
         "board-id": "中继房间名（省略时取板目录路径）",
         port: "监听端口（省略时自动分配）",
+        "log-file": "日志文件（省略时写 ~/.hound-whiteboard/logs/<名>.log）",
+        foreground: "在当前终端前台运行（不 detach）",
         "resident-chunks": "owner 驻留缓存预算（FULL 持有的区块数，默认 32）",
       },
       examples: `hwb create --path ~/boards/a --chunk-width 1024 --chunk-height 1024
 hwb daemon start --name board1 --path ~/boards/a
-hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --board-id demo`,
+hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --board-id demo
+hwb daemon start --name board1 --path ~/boards/a --foreground`,
+    },
+    daemonRestart: {
+      summary: "按注册表参数停止并重新启动 daemon",
+      usage: "daemon restart --name <名>",
+      description:
+        "读取注册表中的板目录、身份、中继、端口、驻留预算与日志路径，停止当前实例后按原参数重启；僵尸条目直接覆盖。",
+      flag: { name: "daemon 名" },
+      examples: "hwb daemon restart --name board1",
     },
     daemonRelease: {
       summary: "引用 -1；归零且无客户端连接则 daemon 自动退出",
@@ -129,6 +145,33 @@ hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --b
         "按注册表条目展示 daemon 状态（name/refCount/板目录/端口/身份/启动时间/存活）；进程已死的条目标注为僵尸。",
       flag: { name: "daemon 名（省略时列出全部）" },
       examples: "hwb daemon status\nhwb daemon status --name board1 --json",
+    },
+    daemonLogs: {
+      summary: "打印或跟随 daemon 日志",
+      usage: "daemon logs --name <名> [--lines N] [--follow] [--json]",
+      description:
+        "读取 daemon 的日志文件尾部（默认 100 行，0 表示全部）；--follow 持续输出新增内容，--follow 与 --json 不能同时使用。",
+      flag: {
+        name: "daemon 名",
+        lines: "保留的行数（0 表示全部）",
+        follow: "持续跟随日志新增内容",
+      },
+      examples: "hwb daemon logs --name board1 --lines 50\nhwb daemon logs --name board1 --follow",
+    },
+    daemonStats: {
+      summary: "查看 daemon 运行态与驻留统计",
+      usage: "daemon stats --name <名> [--json]",
+      description:
+        "经 daemon RPC 查询模式、端口、引用计数、pid 与 owner 驻留缓存统计；proxy 模式不持有板，驻留为空。",
+      flag: { name: "daemon 名" },
+      examples: "hwb daemon stats --name board1 --json",
+    },
+    daemonPrune: {
+      summary: "清理进程已死的 daemon 注册表条目",
+      usage: "daemon prune [--json]",
+      description:
+        "逐个探活注册表条目，删除端口不可连通的僵尸条目；不影响存活 daemon。",
+      examples: "hwb daemon prune",
     },
     create: {
       summary: "离线创建空板；板目录已存在时报错",
@@ -170,23 +213,60 @@ hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --b
       examples: "hwb info --daemon board1\nhwb info --path ~/boards/a --json",
     },
     list: {
-      summary: "列出活动与 trash 对象",
-      usage: "list [--daemon <名> | --path <板目录>] [--json]",
-      description: "列出活动对象（id、类型）与 trash 条目。",
-      examples: "hwb list --daemon board1",
+      summary: "列出活动与 trash 对象，可按类型过滤或分页",
+      usage:
+        "list [--type <类型>] [--limit N] [--offset N] [--trash] [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "列出活动对象（id、类型）与 trash 条目。--type 只显示该类型对象并隐藏 trash；--limit/--offset 作用于活动对象；--trash 只显示 trash。",
+      flag: {
+        type: "只看该类型的活动对象",
+        limit: "最多显示多少个活动对象（正整数）",
+        offset: "跳过前多少个活动对象（非负整数）",
+        trash: "只显示 trash 条目",
+      },
+      examples: "hwb list --daemon board1\nhwb list --daemon board1 --type StrokeObject --limit 20",
     },
     show: {
-      summary: "打印对象序列化数据",
-      usage: "show <对象id> [--daemon <名> | --path <板目录>] [--json]",
-      description: "打印单个对象的完整序列化数据（默认模式带 id 与类型标题行）。",
-      examples: "hwb show cli/1 --daemon board1",
+      summary: "打印一个或多个对象的序列化数据",
+      usage: "show <对象id...> [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "打印对象的完整序列化数据（默认模式带 id 与类型标题行）。单个对象保持原有 JSON 形状；多个对象时 --json 输出序列化数据数组。",
+      examples: "hwb show cli/1 --daemon board1\nhwb show cli/1 cli/2 --daemon board1 --json",
     },
     inspect: {
       summary: "打印对象诊断详情",
-      usage: "inspect <对象id...> [--daemon <名> | --path <板目录>] [--json]",
+      usage:
+        "inspect (<对象id...> | --all) [--daemon <名> | --path <板目录>] [--json]",
       description:
-        "打印一个或多个对象的运行态：AOM 成员身份、引用计数、覆盖区块与几何数据快照。与 show 的分工是「对象在板上处于什么状态」而非「对象的文档内容」。",
-      examples: "hwb inspect cli/1 cli/2 --daemon board1",
+        "打印一个或多个对象的运行态：AOM 成员身份、引用计数、覆盖区块与几何数据快照。--all 检查全部活动对象。与 show 的分工是「对象在板上处于什么状态」而非「对象的文档内容」。",
+      flag: { all: "检查全部活动对象（与对象 id 二选一）" },
+      examples: "hwb inspect cli/1 cli/2 --daemon board1\nhwb inspect --all --daemon board1",
+    },
+    find: {
+      summary: "按点或矩形范围查询命中对象",
+      usage:
+        "find (--point x,y | --rect x,y,w,h) [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "使用板面命中检测返回与范围相交的对象 id 与类型；--point 与 --rect 二选一。",
+      flag: {
+        point: "点查询（世界坐标）",
+        rect: "矩形查询（左上角与宽高，世界坐标）",
+      },
+      examples: "hwb find --point 10,10 --daemon board1\nhwb find --rect 0,0,100,100 --daemon board1",
+    },
+    stats: {
+      summary: "打印对象、操作与历史统计",
+      usage: "stats [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "汇总板配置、对象类型分布、trash 数量、操作总数、操作来源与操作类型分布。",
+      examples: "hwb stats --daemon board1",
+    },
+    status: {
+      summary: "汇总板、owner claim 与 daemon 注册表状态",
+      usage: "status (--daemon <名> | --path <板目录>) [--json]",
+      description:
+        "不打开板会话，读取 board.json、.owner.json 与注册表，适合排障；可看到 owner/daemon 的存活、模式、端口与引用计数。",
+      examples: "hwb status --daemon board1\nhwb status --path ~/boards/a --json",
     },
     ops: {
       summary: "打印操作记录明细",
@@ -215,12 +295,12 @@ hwb daemon start --name board1 --path ~/boards/a --relay ws://127.0.0.1:8377 --b
       examples: "hwb choices --daemon board1",
     },
     history: {
-      summary: "导航共享历史 DAG（预览 / 分支 / 合并 / 恢复 / 返回当前）",
-      usage: "history <子命令> <版本id...> [--daemon <名> | --path <板目录>]",
+      summary: "导航共享历史 DAG（预览 / 分支 / 合并 / 恢复 / 分组 / 差异）",
+      usage: "history <子命令> <参数...> [--daemon <名> | --path <板目录>]",
       description:
-        "在共享历史 DAG 上导航版本：preview 进入只读预览，current 退出预览，branch 从指定版本另起分支，merge 显式合并版本，restore 在当前写入位置追加恢复基线。版本 id 见 tree 输出或 tree --json 的 versions。preview/current 是 owner 进程内的视图状态，需 --daemon 或持有板的 --path；自治文件会话退出即丢失。",
+        "在共享历史 DAG 上导航版本：preview 进入只读预览，current 退出预览，branch 从指定版本另起分支，merge 显式合并版本，restore 在当前写入位置追加恢复基线，groups 列出协作组，follow/refollow/unfollow 切换跟随组，diff 比较两个版本的对象差异。版本 id 见 tree 输出或 tree --json 的 versions。preview/current/follow/refollow/unfollow 是 owner 进程内的视图状态，需 --daemon 或持有板的 --path；自治文件会话退出即丢失。",
       subcommands:
-        "preview（只读预览）/ current（退出预览）/ branch（建分支）/ merge（显式合并）/ restore（恢复基线）；hwb help history <子命令> 查看细节",
+        "preview（只读预览）/ current（退出预览）/ branch（建分支）/ merge（显式合并）/ restore（恢复基线）/ groups（列出分组）/ follow（跟随组）/ refollow（精确跟随）/ unfollow（退出分组）/ diff（版本差异）；hwb help history <子命令> 查看细节",
     },
     historyPreview: {
       summary: "进入指定历史版本的只读预览（owner 会话状态）",
@@ -255,6 +335,13 @@ hwb history current --daemon board1`,
         "写入一条真实 merge-version，父版本为当前 writeParentIds 与指定版本的并集；不改变跟随组。普通并发写入与 Join 不会自动产生 merge-version。预览期间需先 history current。",
       examples: "hwb history merge cli/op-2 --daemon board1",
     },
+    completion: {
+      summary: "输出 bash/zsh/fish 补全脚本",
+      usage: "completion <bash|zsh|fish>",
+      description:
+        "从命令 spec 生成补全脚本，覆盖顶层命令、daemon/history 子命令与常用标志。",
+      examples: "hwb completion bash > ~/.hwb-completion.bash\nhwb completion fish > ~/.config/fish/completions/hwb.fish",
+    },
     historyRestore: {
       summary: "在当前写入位置追加恢复基线（保留原始操作）",
       usage:
@@ -263,25 +350,81 @@ hwb history current --daemon board1`,
         "把目标版本的状态作为基线追加到当前写入位置；原始操作保留可查，早于基线的迟到操作可能被遮盖，晚于基线的操作继续生效。",
       examples: "hwb history restore cli/op-1 --daemon board1",
     },
-    add: {
-      summary: "创建并提交对象",
-      usage:
-        "add --type <类型> [--data '<json>'|\"@文件\"] [--property '<json>'] [--position x,y] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+    historyGroups: {
+      summary: "列出全部 follow group 与真实版本 frontier",
+      usage: "history groups [--daemon <名> | --path <板目录>] [--json]",
       description:
-        "创建并提交一个对象，打印新对象 id（单行，脚本捕获用）。--type 取对象注册表类型名（StrokeObject/CircleObject/EllipseObject/PolygonObject）。--data 支持宽松 JSON（裸属性名、单引号、裸字符串值）或 @文件 从文件读取。",
+        "列出从日志派生的全部协作组；当前跟随组标 [当前]，并显示各组 head 与来源组。",
+      examples: "hwb history groups --daemon board1",
+    },
+    historyFollow: {
+      summary: "沿确定性 successor 链跟随指定组",
+      usage: "history follow <组id> [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "切换到目标组及其最新 successor 并物化视图；需要活 owner 会话（--daemon 或持有板的 --path）。",
+      examples: "hwb history follow group:cli/op-3 --daemon board1",
+    },
+    historyRefollow: {
+      summary: "精确跟随指定组，不重放既有 successor",
+      usage:
+        "history refollow <组id> [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "精确加入目标组，不重放旧 successor，也不自动合并未分组工作；需要活 owner 会话。",
+      examples: "hwb history refollow group:cli/op-3 --daemon board1",
+    },
+    historyUnfollow: {
+      summary: "退出当前 follow group 并冻结当前视图",
+      usage: "history unfollow [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "暂停跟随，保留当前视图与写入 frontier 并进入未分组状态；需要活 owner 会话。",
+      examples: "hwb history unfollow --daemon board1",
+    },
+    historyDiff: {
+      summary: "比较两个历史版本的对象差异",
+      usage:
+        "history diff <版本id> [<目标版本id>] [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "省略目标版本时使用当前写入 frontier；frontier 有多个父版本时要求显式指定。输出 + 新增 / - 删除 / ~ 修改。",
+      examples: "hwb history diff cli/op-1 cli/op-2 --daemon board1",
+    },
+    add: {
+      summary: "创建并提交对象（支持批量文件与 dry-run）",
+      usage:
+        "add (--type <类型> [--data '<json>'|\"@文件\"|\"-\"] | --file <json文件>) [--property '<json>'] [--position x,y] [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+      description:
+        "创建并提交对象，打印新对象 id（单行，脚本捕获用）。--type 取对象注册表类型名（StrokeObject/CircleObject/EllipseObject/PolygonObject）。--data 支持宽松 JSON、@文件 或 - 从 stdin 读取；--file 读取对象数组（或 {objects:[...]}）批量创建；--dry-run 只校验并打印计划。",
       flag: {
         type: "对象类型名（如 StrokeObject）",
-        data: "几何数据 JSON，或 @文件 从文件读取（路径支持 ~ 展开）",
+        data: "几何数据 JSON、@文件 或 - 从 stdin 读取",
+        file: "批量对象文件：数组或 {objects:[...]}",
         property: "样式属性 JSON（颜色/线宽等，如 '{color: #f00, width: 3}'）",
         position: "初始位置（默认 0,0）",
+        "dry-run": "只校验并打印计划，不写入",
       },
       examples: `hwb add --daemon board1 --type StrokeObject --data '{"points":[{"x":1,"y":1},{"x":100,"y":100}]}'
-hwb add --daemon board1 --type StrokeObject --data @stroke.json --property '{color: #f00, width: 3}'`,
+hwb add --daemon board1 --type StrokeObject --data @stroke.json --property '{color: #f00, width: 3}'
+hwb add --daemon board1 --file objects.json`,
+    },
+    batch: {
+      summary: "按 JSON 操作列表在同一会话内顺序执行",
+      usage:
+        "batch --file <json文件> [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+      description:
+        "操作文件是数组或 {operations:[...]}，支持 add/delete/undo/redo/modify；遇错立即停止并报告操作下标。modify 目标若属于 choice 会拒绝，请先 unchoose。--file - 从 stdin 读取，--dry-run 只校验并打印计划。",
+      flag: {
+        file: "操作文件（- 表示 stdin）",
+        "dry-run": "只校验并打印计划，不写入",
+      },
+      examples: `hwb batch --daemon board1 --file ops.json
+echo '[{"op":"add","type":"CircleObject","data":{"radius":20}}]' | hwb batch --daemon board1 --file -`,
     },
     delete: {
       summary: "删除对象（可撤销）",
-      usage: "delete <对象id...> [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
-      description: "把对象移入 trash，可经 undo 恢复。",
+      usage:
+        "delete <对象id...> [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+      description:
+        "把对象移入 trash，可经 undo 恢复；--dry-run 只打印计划。",
+      flag: { "dry-run": "只打印计划，不写入" },
       examples: "hwb delete cli/1 cli/2 --daemon board1",
     },
     undo: {
@@ -317,12 +460,15 @@ hwb add --daemon board1 --type StrokeObject --data @stroke.json --property '{col
       examples: "hwb unchoose batch --apply --daemon board1",
     },
     modify: {
-      summary: "修改单对象或 choice 成员",
+      summary: "修改单对象或 choice 成员（支持 dry-run）",
       usage:
-        "modify (<对象id> | --choice <名>) <修改标志> [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+        "modify (<对象id> | --choice <名>) <修改标志> [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
       description:
-        "单对象未选中时自动 choose→modify→commit 成链，一条记录原子完成；对象已属某 choice 时按该 choice 语义修改。choice 增量逐成员换算；daemon 模式下修改驻留 AOM，等 unchoose --apply 一次性提交。全量标志（--position/--transform/--property/--data）仅单成员 choice 允许。",
-      flag: { choice: "修改该 choice 的全部成员（与对象 id 二选一）" },
+        "单对象未选中时自动 choose→modify→commit 成链，一条记录原子完成；对象已属某 choice 时按该 choice 语义修改。choice 增量逐成员换算；daemon 模式下修改驻留 AOM，等 unchoose --apply 一次性提交。全量标志（--position/--transform/--property/--data）仅单成员 choice 允许；--dry-run 只计算并打印 patch。",
+      flag: {
+        choice: "修改该 choice 的全部成员（与对象 id 二选一）",
+        "dry-run": "只计算并打印 patch，不写入",
+      },
       examples: `hwb modify cli/1 --displacement 10,20 --daemon board1
 hwb modify --choice batch --transform-delta 2,0,0,2 --daemon board1
 hwb unchoose batch --apply --daemon board1`,
@@ -361,6 +507,12 @@ hwb unchoose batch --apply --daemon board1`,
     ownerUnavailable: "板目录 owner 已不可用。",
     daemonStopNeedName: "daemon stop 需要 --name {name}。",
     daemonReleaseNeedName: "daemon release 需要 --name {name}。",
+    daemonRestartNeedName: "daemon restart 需要 --name {name}。",
+    daemonLogsNeedName: "daemon logs 需要 --name {name}。",
+    daemonStatsNeedName: "daemon stats 需要 --name {name}。",
+    daemonLogsFollowJson: "daemon logs 的 --follow 与 --json 不能同时使用。",
+    daemonLogNotFound: "daemon {name} 的日志不存在：{file}",
+    daemonForegroundExit: "daemon {name} 前台运行退出（退出码 {code}）。",
     daemonStopTimeout: "daemon {name} 停机确认超时（注册表条目仍在）。",
     daemonExitTimeout: "daemon {name} 退出确认超时（注册表条目仍在）。",
     daemonUnavailable: "daemon {name} 不可用：注册表无条目或端口不可连通。",
@@ -384,18 +536,36 @@ hwb unchoose batch --apply --daemon board1`,
     targetDirNotEmpty: "目标目录非空：{path}（导入要求空目录或不存在）",
     invalidJson:
       "{flag} 不是合法 JSON：{message}（复杂数据建议写标准 JSON 或用 {flag} @文件）",
-    addNeedData: "add 需要 --data（可用 --data '<json>' 或 --data @文件）。",
+    addNeedData: "add 需要 --data（可用 --data '<json>'、--data @文件 或 --data -）。",
     addNeedType: "add 需要 --type。",
+    addFileConflict: "add 的 --file 不能与 --type/--data/--position/--property 同时使用。",
+    addFileShape: "add --file 需要对象数组或 {objects: [...]}。",
+    addSpecInvalid: "add --file 第 {index} 项不是合法对象规格。",
+    batchNeedFile: "batch 需要 --file（可用 --file - 从 stdin 读取）。",
+    batchFileShape: "batch --file 需要操作数组或 {operations: [...]}。",
+    batchOpInvalid: "batch 第 {index} 项不是合法操作。",
+    batchDeleteNeedIds: "batch 第 {index} 项 delete 需要非空 ids 数组。",
+    batchModifyNeedObject: "batch 第 {index} 项 modify 需要 objectId。",
+    batchModifyNeedFields: "batch 第 {index} 项 modify 需要至少一个修改字段。",
+    batchUnknownOp: "batch 第 {index} 项操作未知：{op}",
+    batchModifyChoice:
+      "batch 第 {index} 项 modify 的目标 {id} 属于 choice {choice}，请先用 unchoose 或改用 modify --choice。",
+    batchFailed: "batch 第 {index} 项 {op} 失败：{message}",
     exportNeedOut: "export 需要 --out {file}。",
     importNeedFile: "import 需要 .hwb 文件路径。",
-    showNeedId: "show 需要一个对象 id。",
+    showNeedId: "show 需要至少一个对象 id。",
     inspectNeedId: "inspect 需要至少一个对象 id。",
+    inspectAllOrIds: "inspect 的 --all 与对象 id 只能二选一。",
+    findNeedRange: "find 需要且只能传 --point 或 --rect 之一。",
+    statusNeedTarget: "status 需要 --daemon {name} 或 --path {boardDir}。",
     objectNotFound: "对象不存在：{ids}",
     deleteNeedIds: "delete 需要至少一个对象 id。",
     chooseNeedIds: "choose 需要至少一个对象 id。",
     invalidLimit: "无效 limit：{limit}（应为正整数）",
+    invalidInteger: "无效 {name}：{value}（应为不小于 {min} 的整数）",
     invalidPair: '无效 {name}：{text}（应为 "x,y"）',
     invalidMatrix: '无效 {name}：{text}（应为 "a,b,c,d"）',
+    invalidRect: '无效 {name}：{text}（应为 "x,y,w,h" 且宽高非负）',
     modifyNeedFlag:
       "modify 需要至少一个修改标志（--displacement/--transform-delta/--position/--transform/--property/--data）。",
     choiceNotFound: "choice 不存在：{name}",
@@ -408,17 +578,22 @@ hwb unchoose batch --apply --daemon board1`,
     choiceFullPatchMulti:
       "choice {name} 含 {count} 个对象，全量修改（--position/--transform/--property/--data）仅单对象 choice 允许；请用增量标志（--displacement/--transform-delta）。",
     historyNeedSub:
-      "history 需要子命令（preview/current/branch/merge/restore）。",
+      "history 需要子命令（preview/current/branch/merge/restore/groups/follow/refollow/unfollow/diff）。",
     unknownHistorySub:
-      "未知 history 子命令：{sub}（支持 preview/current/branch/merge/restore）。",
+      "未知 history 子命令：{sub}（支持 preview/current/branch/merge/restore/groups/follow/refollow/unfollow/diff）。",
     historyNeedVersion:
       "history {sub} 需要版本 id（可用 tree --json 查看 versions）。",
+    historyNeedGroup: "history {sub} 需要组 id（可用 history groups 查看）。",
+    historyDiffNeedTarget:
+      "当前写入 frontier 有多个父版本，history diff 需要显式指定目标版本。",
     historyMergeNeedVersions: "history merge 需要至少一个版本 id。",
     historyVersionNotFound: "历史版本不存在：{ids}",
     historyViewNeedsOwner:
       "history preview/current 需要活 owner 会话（--daemon 或持有板的 --path）；自治文件会话退出后预览状态即丢失。",
     historyMergeWhilePreviewing:
       "history merge 不能在预览中执行，请先 history current。",
+    completionNeedShell: "completion 需要 shell（bash/zsh/fish）。",
+    unknownShell: "未知 shell：{shell}（支持 bash/zsh/fish）。",
   },
 
   // 状态与确认输出
@@ -427,6 +602,17 @@ hwb unchoose batch --apply --daemon board1`,
     daemonRefDown: "daemon {name} 引用 -1（当前 {refCount}）。",
     daemonStarted:
       "daemon {name} 已启动（后台）：{path}（端口 {port}，身份 {source}）",
+    daemonRestarted:
+      "daemon {name} 已重启（后台）：{path}（端口 {port}，身份 {source}）",
+    daemonLogFile: "日志：{file}",
+    daemonForeground: "daemon {name} 前台运行：{path}（日志 {log}）",
+    daemonPruneNone: "（无僵尸 daemon 条目）",
+    daemonPruned: "已清理僵尸 daemon：{names}",
+    daemonStatsLine:
+      "daemon {name}（{mode}，端口 {port}，引用 {refCount}，pid {pid}）",
+    daemonStatsResidency:
+      "驻留：FULL 区块 {full}/{budget}，常驻对象 {objects}，钉住区块 {pinned}",
+    daemonStatsNoResidency: "驻留：proxy 模式不持有板",
     daemonStopped: "daemon {name} 已停止。",
     daemonExited: "daemon {name} 已退出。",
     noDaemons: "（无 daemon）",
@@ -446,7 +632,29 @@ hwb unchoose batch --apply --daemon board1`,
     listObjects: "对象：",
     listTrash: "trash：",
     emptyBoard: "（空板）",
+    findNone: "（无命中对象）",
+    statsBoard: "板配置：{config}",
+    statsObjects: "对象：{total}（trash：{trash}）",
+    statsObjectTypes: "对象类型：",
+    statsOperations: "操作：{total} 条（记录 {records}，历史 {historyHash}）",
+    statsOperationSources: "操作来源：",
+    statsOperationTypes: "操作类型：",
+    statusBoard: "板：{path}（{state}）",
+    statusConfig: "配置：{config}",
+    statusExists: "存在",
+    statusMissing: "不存在",
+    statusOwner: "owner：{source}（{kind}，端口 {port}，pid {pid}，{state}）",
+    statusNoOwner: "owner：无",
+    statusDaemon: "daemon：{name}（{mode}，端口 {port}，引用 {refCount}，{state}）",
+    statusNoDaemon: "daemon：无",
     deleted: "deleted: {ids}",
+    addDryRun: "add dry-run：{type} @ {position}（未写入）",
+    addFileDryRun: "add dry-run：{count} 个对象（未写入）",
+    deleteDryRun: "delete dry-run：{ids}（未写入）",
+    modifyDryRun: "modify dry-run：{id}（未写入）",
+    modifyDryRunChoice: "modify dry-run：choice {name} 共 {count} 个成员（未写入）",
+    batchDryRun: "batch dry-run：{count} 个操作（未写入）",
+    batchLine: "[{index}] {op} {detail}",
     undoOk: "undo ok（撤销 {id}）",
     undoNone: "undo：无可撤销目标",
     undoNotActive: "（{id} 不是可撤销的活动操作）",
@@ -460,6 +668,14 @@ hwb unchoose batch --apply --daemon board1`,
     treeWrite: "写入",
     treeUndone: "已撤销",
     redoStack: "重做栈：{ids}",
+    historyNoGroups: "（无 follow group）",
+    historyGroupCurrent: "[当前]",
+    historyGroupHeads: "heads=[{ids}]",
+    historyGroupOrigin: "origin={id}",
+    historyFollowOk: "history {action} ok（组 {groupId}，视图 {view}）",
+    historyUnfollowOk: "history unfollow ok（已退出分组，视图 {view}）",
+    historyDiffHeader: "history diff（{from} → {to}）",
+    historyDiffNone: "（无对象差异）",
     historyPreviewOk:
       "history preview ok（版本 {versionId}，stateHash {stateHash}，layerHash {layerHash}）",
     historyCurrentOk: "history current ok（已退出预览）",
@@ -488,7 +704,7 @@ hwb unchoose batch --apply --daemon board1`,
     daemonHandover: "[daemon] GUI 已退出，已接管板目录 {path}",
     // start-daemon.js 进程内输出
     sdUsage:
-      "用法：node start-daemon.js --name <名> --path <板目录> [--source 身份] [--relay 中继地址] [--board-id 房间] [--port 端口]",
+      "用法：node start-daemon.js --name <名> --path <板目录> [--source 身份] [--relay 中继地址] [--board-id 房间] [--port 端口] [--log-file 日志] [--resident-chunks 区块数]",
     sdStarted: "daemon {name} 已启动：ws://127.0.0.1:{port}",
     sdBoardDir: "板目录：{path}",
     sdIdentity: "身份：{source}",

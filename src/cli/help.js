@@ -40,11 +40,28 @@ const TOPICS = [
       f("relay", "ph.relay"),
       f("board-id", "ph.room"),
       f("port", "ph.port"),
+      f("log-file", "ph.logFile"),
+      f("foreground"),
+      f("resident-chunks", "ph.n"),
     ],
   },
+  { name: "daemon.restart", key: "daemonRestart", group: "daemon", flags: [f("name", "ph.name")] },
   { name: "daemon.release", key: "daemonRelease", group: "daemon", flags: [f("name", "ph.name")] },
   { name: "daemon.stop", key: "daemonStop", group: "daemon", flags: [f("name", "ph.name")] },
   { name: "daemon.status", key: "daemonStatus", group: "daemon", flags: [f("name", "ph.name"), f("json")] },
+  {
+    name: "daemon.logs",
+    key: "daemonLogs",
+    group: "daemon",
+    flags: [f("name", "ph.name"), f("lines", "ph.n"), f("follow"), f("json")],
+  },
+  {
+    name: "daemon.stats",
+    key: "daemonStats",
+    group: "daemon",
+    flags: [f("name", "ph.name"), f("json")],
+  },
+  { name: "daemon.prune", key: "daemonPrune", group: "daemon", flags: [f("json")] },
   {
     name: "create",
     key: "create",
@@ -65,9 +82,34 @@ const TOPICS = [
   },
   { name: "import", key: "import", group: "offline", flags: [f("path", "ph.boardDir"), f("json")] },
   { name: "info", key: "info", group: "read", flags: [...TARGETING, f("json")] },
-  { name: "list", key: "list", group: "read", flags: [...TARGETING, f("json")] },
+  {
+    name: "list",
+    key: "list",
+    group: "read",
+    flags: [
+      f("type", "ph.type"),
+      f("limit", "ph.n"),
+      f("offset", "ph.n"),
+      f("trash"),
+      ...TARGETING,
+      f("json"),
+    ],
+  },
   { name: "show", key: "show", group: "read", flags: [...TARGETING, f("json")] },
-  { name: "inspect", key: "inspect", group: "read", flags: [...TARGETING, f("json")] },
+  {
+    name: "inspect",
+    key: "inspect",
+    group: "read",
+    flags: [f("all"), ...TARGETING, f("json")],
+  },
+  {
+    name: "find",
+    key: "find",
+    group: "read",
+    flags: [f("point", "ph.xy"), f("rect", "ph.rect"), ...TARGETING, f("json")],
+  },
+  { name: "stats", key: "stats", group: "read", flags: [...TARGETING, f("json")] },
+  { name: "status", key: "status", group: "read", flags: [...TARGETING, f("json")] },
   {
     name: "ops",
     key: "ops",
@@ -105,6 +147,36 @@ const TOPICS = [
     group: "history",
     flags: [...WRITE_TARGETING, f("json")],
   },
+  {
+    name: "history.groups",
+    key: "historyGroups",
+    group: "history",
+    flags: [...TARGETING, f("json")],
+  },
+  {
+    name: "history.follow",
+    key: "historyFollow",
+    group: "history",
+    flags: [...TARGETING, f("json")],
+  },
+  {
+    name: "history.refollow",
+    key: "historyRefollow",
+    group: "history",
+    flags: [...TARGETING, f("json")],
+  },
+  {
+    name: "history.unfollow",
+    key: "historyUnfollow",
+    group: "history",
+    flags: [...TARGETING, f("json")],
+  },
+  {
+    name: "history.diff",
+    key: "historyDiff",
+    group: "history",
+    flags: [...TARGETING, f("json")],
+  },
   { name: "choices", key: "choices", group: "read", flags: [...TARGETING, f("json")] },
   {
     name: "add",
@@ -113,13 +185,31 @@ const TOPICS = [
     flags: [
       f("type", "ph.type"),
       f("data", "ph.json"),
+      f("file", "ph.jsonFile"),
       f("property", "ph.json"),
       f("position", "ph.xy"),
+      f("dry-run"),
       ...WRITE_TARGETING,
       f("json"),
     ],
   },
-  { name: "delete", key: "delete", group: "write", flags: [...WRITE_TARGETING, f("json")] },
+  {
+    name: "batch",
+    key: "batch",
+    group: "write",
+    flags: [
+      f("file", "ph.jsonFile"),
+      f("dry-run"),
+      ...WRITE_TARGETING,
+      f("json"),
+    ],
+  },
+  {
+    name: "delete",
+    key: "delete",
+    group: "write",
+    flags: [f("dry-run"), ...WRITE_TARGETING, f("json")],
+  },
   { name: "undo", key: "undo", group: "write", flags: [...WRITE_TARGETING, f("json")] },
   { name: "redo", key: "redo", group: "write", flags: [...WRITE_TARGETING, f("json")] },
   { name: "choose", key: "choose", group: "write", flags: [f("choice", "ph.choice"), ...WRITE_TARGETING, f("json")] },
@@ -141,17 +231,19 @@ const TOPICS = [
       f("transform", "ph.abcd"),
       f("property", "ph.json"),
       f("data", "ph.json"),
+      f("dry-run"),
       ...WRITE_TARGETING,
       f("json"),
     ],
   },
+  { name: "completion", key: "completion", group: "misc", flags: [] },
 ];
 
 /**
  * 总览分组顺序
  * @type {string[]}
  */
-const GROUP_ORDER = ["daemon", "offline", "read", "history", "write"];
+const GROUP_ORDER = ["daemon", "offline", "read", "history", "write", "misc"];
 
 /**
  * 带子命令的命令组（帮助按组渲染子命令列表）
@@ -236,6 +328,63 @@ function formatCommandHelp(topic) {
 }
 
 /**
+ * 将命令 spec 渲染为可序列化帮助条目
+ * @param {Object} entry - TOPICS 条目
+ * @returns {Object} 帮助条目
+ */
+function commandHelpEntry(entry) {
+  return {
+    name: entry.name,
+    group: entry.group,
+    summary: t(`help.${entry.key}.summary`),
+    usage: t(`help.${entry.key}.usage`),
+    description: t(`help.${entry.key}.description`),
+    flags: entry.flags.map(({ flag, value }) => ({
+      flag,
+      value: value ? t(value) : null,
+      description: flagDescription(entry.key, flag),
+    })),
+    examples: t(`help.${entry.key}.examples`).split("\n"),
+  };
+}
+
+/**
+ * 渲染结构化帮助（供 --json 与 agent 读取）
+ * @param {string} [topic] - topic 名；省略时输出全部命令树
+ * @returns {?Object} 帮助结构；未知 topic 返回 null
+ */
+function formatHelpJson(topic) {
+  if (topic === undefined) {
+    return {
+      synopsis: t("usage.synopsis"),
+      groups: GROUP_ORDER.map((group) => ({
+        name: group,
+        title: t(`usage.group.${group}`),
+        commands: TOPICS.filter((entry) => entry.group === group).map(
+          commandHelpEntry,
+        ),
+      })),
+      commonFlags: t("usage.commonFlags"),
+      modifyFlags: t("usage.modifyFlags"),
+    };
+  }
+  if (COMMAND_GROUPS.has(topic)) {
+    return {
+      name: topic,
+      group: topic,
+      usage: t(`help.${topic}.usage`),
+      description: t(`help.${topic}.description`),
+      summary: t(`help.${topic}.summary`),
+      subcommands: TOPICS.filter((entry) => entry.group === topic).map(
+        commandHelpEntry,
+      ),
+    };
+  }
+  const entry = TOPICS.find((topicEntry) => topicEntry.name === topic);
+  return entry ? commandHelpEntry(entry) : null;
+}
+
+/**
  * 渲染顶层用法总览（由 spec 生成，替代手写 USAGE）
  * @returns {string} 总览文本
  */
@@ -252,4 +401,10 @@ function formatOverview() {
   return lines.join("\n");
 }
 
-export { TOPICS, resolveTopicName, formatCommandHelp, formatOverview };
+export {
+  TOPICS,
+  resolveTopicName,
+  formatCommandHelp,
+  formatHelpJson,
+  formatOverview,
+};

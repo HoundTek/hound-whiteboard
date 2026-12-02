@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @file 板 daemon 进程入口
- * @description 用法：node start-daemon.js --name <名> --path <板目录> [--create] [--source 身份] [--relay 中继地址] [--board-id 房间] [--port 端口] [--resident-chunks 区块数]。
+ * @description 用法：node start-daemon.js --name <名> --path <板目录> [--create] [--source 身份] [--relay 中继地址] [--board-id 房间] [--port 端口] [--log-file 日志] [--resident-chunks 区块数]。
  * @module cli/start-daemon
  * @author Zhou Chenyu
  */
@@ -30,6 +30,10 @@ const daemon = await startBoardDaemon({
   relayUrl: flags.relay,
   boardId: flags["board-id"],
   port: flags.port != null ? Number(flags.port) : undefined,
+  logFile:
+    typeof flags["log-file"] === "string" && flags["log-file"] !== ""
+      ? flags["log-file"]
+      : undefined,
   residentChunks:
     typeof flags["resident-chunks"] === "string" &&
     flags["resident-chunks"] !== ""
