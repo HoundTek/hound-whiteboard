@@ -182,6 +182,41 @@ describe("CLI 历史导航", () => {
     }
   });
 
+  test("history create-group 从当前版本创建独立协作组", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon("hnav-create", dir, { source: "cli" });
+      await runCli([
+        "add", "--daemon", "hnav-create", "--type", "CircleObject",
+        "--data", "{radius: 10}",
+      ]);
+
+      const created = await runCliJson([
+        "history", "create-group", "--daemon", "hnav-create",
+      ]);
+
+      expect(created).toMatchObject({
+        branchId: "cli/op-2",
+        groupId: "group:cli/op-2",
+        targetVersionId: "cli/op-1",
+      });
+      const groups = await runCliJson([
+        "history", "groups", "--daemon", "hnav-create",
+      ]);
+      expect(groups.find((group) => group.groupId === created.groupId)?.current).toBe(true);
+      const controls = await runCliJson([
+        "ops", "--type", "branch-group", "--path", dir,
+      ]);
+      expect(controls).toHaveLength(1);
+      expect(controls[0].payload.originGroupId).toBeNull();
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+
   test("history groups/follow/diff：分组列表、跟随切换与版本差异", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;

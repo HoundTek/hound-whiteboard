@@ -97,6 +97,57 @@ describe("历史版本预览、分支与恢复", () => {
     expect(boardCore.getObjectById("a/3")).toBeDefined();
   });
 
+  test("createGroup 默认从当前唯一版本建组且不迁移 origin follower", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await a.api.unfollowGroup();
+    await createStroke(a.api, "a/free");
+
+    const result = await a.api.createGroup();
+
+    expect(result).toEqual({
+      branchId: "a/op-3",
+      groupId: "group:a/op-3",
+      targetVersionId: "a/op-2",
+    });
+    const control = a.boardCore.operationLog.get(result.branchId);
+    expect(control.payload.originGroupId).toBeNull();
+    expect(a.api.queryHistory().groupId).toBe(result.groupId);
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    expect(b.api.queryHistory().groupId).toBe("main");
+    expect(b.boardCore.getObjectById("a/free")).toBeUndefined();
+
+    await b.api.refollowGroup(result.groupId);
+    expect(b.api.queryHistory().writeParentIds).toEqual([result.branchId]);
+    expect(b.boardCore.getObjectById("a/free")).toBeDefined();
+  });
+
+  test("createGroup 支持显式版本，缺省锚点无效时不写记录", async () => {
+    const empty = createEnd("empty");
+    await expect(empty.api.createGroup()).rejects.toThrow("没有可创建");
+
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await createStroke(a.api, "a/left");
+    await createStroke(b.api, "b/right");
+    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON());
+    expect(a.api.queryHistory().writeParentIds).toHaveLength(2);
+    const logSize = a.boardCore.operationLog.size;
+
+    await expect(a.api.createGroup()).rejects.toThrow("多个父版本");
+    expect(a.boardCore.operationLog.size).toBe(logSize);
+
+    const result = await a.api.createGroup("a/op-1");
+    expect(result.targetVersionId).toBe("a/op-1");
+    expect(a.boardCore.operationLog.get(result.branchId).payload.originGroupId).toBeNull();
+    expect(a.boardCore.getObjectById("a/left")).toBeUndefined();
+    expect(a.boardCore.getObjectById("b/right")).toBeUndefined();
+  });
+
   test("restore 在当前写入位置追加新基线", async () => {
     const { boardCore, api } = createEnd();
     await createStroke(api, "a/1");

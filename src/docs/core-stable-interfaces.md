@@ -109,6 +109,7 @@ DAG 内经 `services.sharedState` 注入，图外代码持 `Board` 引用直接�
 - `queryViewDigest()` — 查询当前 groupId 与 viewOperationSetRoot
 - `previewVersion(versionId)` / `returnToCurrent()` — 进入独立只读历史预览 / 关闭预览并恢复底层 cursor
 - `branchFromVersion(versionId)` / `mergeVersions(versionIds)` — 创建 branch group / 写显式 merge-version
+- `createGroup(versionId?)` — 以 null origin 创建独立 follow group；缺省使用当前唯一写入版本，多父时先显式 merge
 - `followGroup(groupId)` / `unfollowGroup()` / `refollowGroup(groupId)` — 追随、退出、精确重入 group
 - `restoreVersion(versionId)` — 在当前写入位置追加恢复基线
 - `rebuildHistoryCursorFromLog()` — 按本端日志重算 registry/cursor 并同步派生投影

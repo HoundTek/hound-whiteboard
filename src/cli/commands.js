@@ -1071,6 +1071,30 @@ async function cmdHistoryBranch(session, args, flags) {
 }
 
 /**
+ * history create-group：从指定或当前唯一版本创建独立协作组
+ * @param {Object} session - 板会话
+ * @param {string[]} args - 位置参数（args[1] 为可选版本 id）
+ * @param {Object} flags - 标志（json）
+ * @returns {Promise<void>}
+ */
+async function cmdHistoryCreateGroup(session, args, flags) {
+  const versionId = args[1];
+  if (versionId !== undefined) {
+    await queryHistoryWithVersions(session, [versionId]);
+  }
+  const result = await session.api.createGroup(versionId);
+  printResult(
+    flags,
+    result,
+    t("out.historyCreateGroupOk", {
+      branchId: result.branchId,
+      groupId: result.groupId,
+      targetVersionId: result.targetVersionId,
+    }),
+  );
+}
+
+/**
  * history merge：把当前写入 frontier 与指定版本显式合并
  * @param {Object} session - 板会话
  * @param {string[]} args - 位置参数（args[1..] 为版本 id）
@@ -1269,7 +1293,7 @@ async function cmdHistoryDiff(session, args, flags) {
  *
  * @description
  * 子命令语义：preview 进入只读预览、current 退出预览、branch 从版本建分支、
- * merge 显式合并版本、restore 追加恢复基线、groups 列出分组、follow/refollow/
+ * create-group 创建独立协作组、merge 显式合并版本、restore 追加恢复基线、groups 列出分组、follow/refollow/
  * unfollow 切换跟随组、diff 比较两个版本的对象差异。版本 id 见 tree 输出与
  * tree --json 的 versions 字段。
  */
@@ -1284,6 +1308,9 @@ async function cmdHistory(session, args, flags) {
       return;
     case "branch":
       await cmdHistoryBranch(session, args, flags);
+      return;
+    case "create-group":
+      await cmdHistoryCreateGroup(session, args, flags);
       return;
     case "merge":
       await cmdHistoryMerge(session, args, flags);

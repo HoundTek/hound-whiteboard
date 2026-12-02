@@ -351,6 +351,14 @@ hwb history current --daemon board1`,
         "Writes a branch-group control record and switches to the new group; subsequent writes continue from the target version and do not include unrelated operations after it. branch closes this end's open mols first.",
       examples: "hwb history branch cli/op-1 --daemon board1",
     },
+    historyCreateGroup: {
+      summary: "Create an independent collaboration group from a given or current version",
+      usage:
+        "history create-group [version-id] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+      description:
+        "Writes a branch-group control record with originGroupId null and switches to the new group without migrating origin followers. Omitting the version uses the unique current write version; merge a multi-parent frontier first.",
+      examples: "hwb history create-group --daemon board1",
+    },
     historyMerge: {
       summary: "Explicitly merge the current write frontier with given versions into one history version",
       usage:
@@ -623,9 +631,9 @@ hwb unchoose batch --apply --daemon board1`,
     choiceFullPatchMulti:
       "choice {name} has {count} objects; absolute modification (--position/--transform/--property/--data) is only allowed for single-object choices; use delta flags (--displacement/--transform-delta).",
     historyNeedSub:
-      "history requires a subcommand (preview/current/branch/merge/restore/groups/follow/refollow/unfollow/diff).",
+      "history requires a subcommand (preview/current/branch/create-group/merge/restore/groups/follow/refollow/unfollow/diff).",
     unknownHistorySub:
-      "Unknown history subcommand: {sub} (supported: preview/current/branch/merge/restore/groups/follow/refollow/unfollow/diff).",
+      "Unknown history subcommand: {sub} (supported: preview/current/branch/create-group/merge/restore/groups/follow/refollow/unfollow/diff).",
     historyNeedVersion:
       "history {sub} requires a version id (see versions in tree --json).",
     historyNeedGroup:
@@ -729,6 +737,8 @@ hwb unchoose batch --apply --daemon board1`,
     historyCurrentOk: "history current ok (left preview)",
     historyBranchOk:
       "history branch ok (branch {branchId}, group {groupId}, target version {targetVersionId})",
+    historyCreateGroupOk:
+      "history create-group ok (branch {branchId}, group {groupId}, target version {targetVersionId})",
     historyMergeOk:
       "history merge ok (merge {mergeId}, parents {parentIds}, group {groupId})",
     historyRestoreOk:

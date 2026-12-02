@@ -141,6 +141,7 @@ Worker 侧分发由路由表 [board-api-routes.js](../../../kernel/api/board-api
 | `previewVersion(versionId)`     | 以独立只读 BoardCore 预览指定版本，权威核心继续接收远端记录 |
 | `returnToCurrent()`             | 只关闭 preview 并恢复底层当前 JoinCursor，不执行 refollow  |
 | `branchFromVersion(versionId)`  | 写入 branch-group，创建并追随新组，返回 branchId/groupId/targetVersionId |
+| `createGroup(versionId?)`       | 以 null origin 创建独立组，不迁移 origin follower；缺省使用当前唯一写入版本 |
 | `mergeVersions(versionIds)`     | 合并当前 frontier 与显式版本，写一条 merge-version，不改变 following |
 | `followGroup(groupId)`          | 沿确定性 successor 链追随组并物化当前 JoinCursor           |
 | `unfollowGroup()`               | 退出 group、冻结视图；后续本端未分组写入推进本地视图       |

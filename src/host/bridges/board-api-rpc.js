@@ -767,6 +767,15 @@ class BoardApiRpc {
   }
 
   /**
+   * 从指定或当前唯一版本创建独立 follow group，不迁移 origin follower
+   * @param {string} [versionId] - 目标版本 id；缺省使用当前唯一写入版本
+   * @returns {Promise<{branchId: string, groupId: string, targetVersionId: string}>} 建组结果
+   */
+  async createGroup(versionId) {
+    return this.#call("createGroup", { versionId });
+  }
+
+  /**
    * 将当前写入 frontier 与显式版本合并为一条真实历史版本
    * @param {string[]} versionIds - 显式合并的版本 id
    * @returns {Promise<{mergeId: string, parentIds: string[], groupId: ?string}>} 合并结果

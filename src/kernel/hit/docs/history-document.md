@@ -51,6 +51,8 @@ Join Cursor 不是 OperationRecord，不占操作序号，也不作为真实 par
 
 `branchFromVersion(versionId)` 写入一条可靠 `branch-group` 控制记录，创建并 follow 新组。新 group id 为 `group:${branchRecord.id}`，branch 记录以目标版本为父且没有对象效果。origin group 的追随者一起迁移；未分组状态 branch 的 origin 为 null，不迁移 main followers。
 
+`createGroup(versionId?)` 使用同一控制记录，但固定 `originGroupId:null`，不迁移 origin follower。省略 versionId 时使用当前唯一写入版本；多父 frontier 需要先显式 merge。其他端可显式 refollow 新组。
+
 `mergeVersions(versionIds)` 将当前 writeParentIds 与显式版本合并为一条真实 `merge-version`。merge 不改变 following，也不自动 refollow。普通并发写入和 Join 不产生这种记录。
 
 `restoreVersion(versionId)` 在当前写入位置追加恢复基线。它保留全部原始操作；早于 restore 的迟到操作可能被基线遮盖，晚于 restore 的操作继续生效。restore 与 branch 的视图选择是不同概念。

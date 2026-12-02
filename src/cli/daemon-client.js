@@ -188,6 +188,7 @@ async function createRpcSession({ url, token, source, rootPath }) {
       previewVersion: (versionId) => invoke("previewVersion", { versionId }),
       branchFromVersion: (versionId) =>
         invoke("branchFromVersion", { versionId }),
+      createGroup: (versionId) => invoke("createGroup", { versionId }),
       mergeVersions: (versionIds) => invoke("mergeVersions", { versionIds }),
       restoreVersion: (versionId) => invoke("restoreVersion", { versionId }),
       returnToCurrent: () => invoke("returnToCurrent", {}),

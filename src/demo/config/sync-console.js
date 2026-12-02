@@ -25,7 +25,7 @@ const RELOAD_DESTROY_TIMEOUT_MS = 3000;
  *
  * @description
  * 同步配置命令：setRelay / setSource / setBoard（设置后自动刷新）、status（只读打印）、off（清除配置回离线）。
- * 操作命令：undo / redo；历史命令：history / preview / branch / merge / follow / unfollow / refollow / restore / current。
+ * 操作命令：undo / redo；历史命令：history / preview / branch / createGroup / merge / follow / unfollow / refollow / restore / current。
  * 调试命令：digest / repair / reconnect 与调试工具全套查询
  * （chunkLoad / chunks / objectLoad / objects / aom / hit / board / viewport / devices）。
  * help 打印全部命令用法。重复安装不覆盖已有 hwb。
@@ -228,6 +228,7 @@ function installSyncConsole({ getBoard } = {}) {
   hwb.history()                打印共享历史 DAG、活动操作与本地 cursor
   hwb.preview(id)              在独立只读核心中预览指定版本
   hwb.branch(id)               从指定版本创建后续写入分支
+  hwb.createGroup(id?)         从指定或当前唯一版本创建独立协作组，不迁移 origin follower
   hwb.merge(ids)               将当前 frontier 与指定版本合并为一条 merge-version
   hwb.follow(groupId)          跟随指定组及其确定性 successor 链
   hwb.unfollow()               退出分组并冻结当前写入视图
@@ -323,6 +324,19 @@ function installSyncConsole({ getBoard } = {}) {
     branch(versionId) {
       invoke("branch", async (api) => {
         const result = await api.branchFromVersion(versionId);
+        notifyHitChanged(boardOf());
+        return result;
+      });
+    },
+
+    /**
+     * 从指定或当前唯一版本创建独立 follow group，不迁移 origin follower
+     * @param {string} [versionId] - 目标版本 id；缺省使用当前唯一写入版本
+     * @returns {void}
+     */
+    createGroup(versionId) {
+      invoke("createGroup", async (api) => {
+        const result = await api.createGroup(versionId);
         notifyHitChanged(boardOf());
         return result;
       });

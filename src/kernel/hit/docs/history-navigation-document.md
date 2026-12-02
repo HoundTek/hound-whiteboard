@@ -23,6 +23,10 @@ origin group 的追随者一起进入新组。未分组状态 branch 的 origin 
 
 普通 Undo 不会自动创建 branch group；需要另起写入路径时显式调用 branch。
 
+`createGroup(versionId?)` 也写入 branch-group，但固定 `originGroupId:null`，因此原组追随者不会自动迁移，其他端可显式 refollow 新组。省略 versionId 时使用当前唯一写入版本；多父 frontier 需要先显式 merge。它适合把当前本地工作变成可共享的新组，与 unfollow 的私有未分组状态不同。
+
+demo 对应 `hwb.createGroup(id?)`，CLI 对应 `history create-group [版本id]`。
+
 ## 显式合并
 
 `mergeVersions(versionIds)` 将当前 writeParentIds 与显式版本去重合并，写一条真实 `merge-version`。普通并发写入和派生 Join Cursor 不产生 merge-version。
@@ -66,6 +70,7 @@ CLI `tree` 与 demo `hwb.history()` 共用这份数据。active 只表示操作�
 - `hwb.preview(id)`：进入独立只读预览。
 - `hwb.current()`：退出预览。
 - `hwb.branch(id)`：创建并追随新的 branch group。
+- `hwb.createGroup(id?)`：创建独立 follow group，不迁移 origin follower；缺省使用当前唯一写入版本。
 - `hwb.merge(ids)`：显式创建 merge-version。
 - `hwb.follow(groupId)`：沿 successor 链追随 group。
 - `hwb.unfollow()`：退出当前 group。

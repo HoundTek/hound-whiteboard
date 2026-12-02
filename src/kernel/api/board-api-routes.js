@@ -99,6 +99,14 @@ const BOARD_API_ROUTES = {
   },
 
   /**
+   * 从指定或当前唯一版本创建独立 follow group
+   */
+  createGroup: {
+    invoke: (api, p) => api.createGroup(p.versionId),
+    flush: "sync",
+  },
+
+  /**
    * 将当前 frontier 与显式版本合并为一条历史版本
    */
   mergeVersions: {

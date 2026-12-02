@@ -351,6 +351,14 @@ hwb history current --daemon board1`,
         "写入一条 branch-group 控制记录并切换到新组，后续写入从目标版本继续，不会带上目标版本之后的无关操作。branch 前会闭合本端在途 mol。",
       examples: "hwb history branch cli/op-1 --daemon board1",
     },
+    historyCreateGroup: {
+      summary: "从指定或当前唯一版本创建独立协作组",
+      usage:
+        "history create-group [版本id] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+      description:
+        "写入 originGroupId 为 null 的 branch-group 控制记录并切换到新组，不迁移 origin follower。省略版本时使用当前唯一写入版本，多父 frontier 需要先显式 merge。",
+      examples: "hwb history create-group --daemon board1",
+    },
     historyMerge: {
       summary: "把当前写入 frontier 与指定版本显式合并为一条历史版本",
       usage:
@@ -616,9 +624,9 @@ hwb unchoose batch --apply --daemon board1`,
     choiceFullPatchMulti:
       "choice {name} 含 {count} 个对象，全量修改（--position/--transform/--property/--data）仅单对象 choice 允许；请用增量标志（--displacement/--transform-delta）。",
     historyNeedSub:
-      "history 需要子命令（preview/current/branch/merge/restore/groups/follow/refollow/unfollow/diff）。",
+      "history 需要子命令（preview/current/branch/create-group/merge/restore/groups/follow/refollow/unfollow/diff）。",
     unknownHistorySub:
-      "未知 history 子命令：{sub}（支持 preview/current/branch/merge/restore/groups/follow/refollow/unfollow/diff）。",
+      "未知 history 子命令：{sub}（支持 preview/current/branch/create-group/merge/restore/groups/follow/refollow/unfollow/diff）。",
     historyNeedVersion:
       "history {sub} 需要版本 id（可用 tree --json 查看 versions）。",
     historyNeedGroup: "history {sub} 需要组 id（可用 history groups 查看）。",
@@ -720,6 +728,8 @@ hwb unchoose batch --apply --daemon board1`,
     historyCurrentOk: "history current ok（已退出预览）",
     historyBranchOk:
       "history branch ok（分支 {branchId}，组 {groupId}，目标版本 {targetVersionId}）",
+    historyCreateGroupOk:
+      "history create-group ok（分支 {branchId}，组 {groupId}，目标版本 {targetVersionId}）",
     historyMergeOk: "history merge ok（合并 {mergeId}，父版本 {parentIds}，组 {groupId}）",
     historyRestoreOk:
       "history restore ok（恢复 {restoreId}，目标版本 {targetVersionId}）",

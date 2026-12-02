@@ -133,6 +133,12 @@ describe("BoardApiRpc", () => {
         result: { branchId: "a/op-2", groupId: "group:a/op-2", targetVersionId: "a/op-1" },
       },
       {
+        invoke: () => boardApi.createGroup("a/op-1"),
+        method: "createGroup",
+        params: { versionId: "a/op-1" },
+        result: { branchId: "a/op-2", groupId: "group:a/op-2", targetVersionId: "a/op-1" },
+      },
+      {
         invoke: () => boardApi.mergeVersions(["a/op-1", "b/op-1"]),
         method: "mergeVersions",
         params: { versionIds: ["a/op-1", "b/op-1"] },

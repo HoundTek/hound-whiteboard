@@ -153,6 +153,11 @@ function makeFakeBoard() {
       groupId: "group:core/op-3",
       targetVersionId: id,
     })),
+    createGroup: jest.fn(async (id) => ({
+      branchId: "core/op-3",
+      groupId: "group:core/op-3",
+      targetVersionId: id ?? "core/op-2",
+    })),
     mergeVersions: jest.fn(async (ids) => ({
       mergeId: "core/op-4",
       parentIds: ids,
@@ -211,6 +216,7 @@ describe("hwb 调试与操作命令", () => {
     const text = consoleLog.mock.calls.map((args) => String(args[0])).join("\n");
     for (const cmd of [
       "hwb.undo()",
+      "hwb.createGroup(id?)",
       "hwb.merge(ids)",
       "hwb.follow(groupId)",
       "hwb.unfollow()",
@@ -259,6 +265,7 @@ describe("hwb 调试与操作命令", () => {
     globalThis.hwb.history();
     globalThis.hwb.preview("core/op-1");
     globalThis.hwb.branch("core/op-1");
+    globalThis.hwb.createGroup();
     globalThis.hwb.merge(["core/op-1", "core/op-2"]);
     globalThis.hwb.follow("group:core/op-3");
     globalThis.hwb.unfollow();
@@ -270,6 +277,7 @@ describe("hwb 调试与操作命令", () => {
     expect(api.queryHistory).toHaveBeenCalledTimes(1);
     expect(api.previewVersion).toHaveBeenCalledWith("core/op-1");
     expect(api.branchFromVersion).toHaveBeenCalledWith("core/op-1");
+    expect(api.createGroup).toHaveBeenCalledWith(undefined);
     expect(api.mergeVersions).toHaveBeenCalledWith(["core/op-1", "core/op-2"]);
     expect(api.followGroup).toHaveBeenCalledWith("group:core/op-3");
     expect(api.unfollowGroup).toHaveBeenCalledTimes(1);

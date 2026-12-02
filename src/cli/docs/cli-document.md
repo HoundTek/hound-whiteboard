@@ -4,7 +4,7 @@
 
 > [!NOTE]
 >
-> **当前状态**：daemon 管理（start/restart/release/stop/status/logs/stats/prune，按 name 注册表寻址，引用计数模型）、`create` 离线建板、`.hwb` 打包（export/import）、离线渲染出图（`render`，PNG/JPEG/WebP）、板命令（含 list 过滤分页、show 多对象、inspect --all、find、stats、status）、历史导航（`history preview/current/branch/merge/restore/groups/follow/refollow/unfollow/diff`）、批量输入（`add --file`、`batch`、stdin）与 dry-run、结构化错误（`--json-errors` 与分层退出码）、shell 补全与 `help --json`、daemon 连接与直读双寻址、GUI owner claim 与本地 owner RPC 端点（GUI 自己落盘，relay 只管跨机）、daemon owner/proxy 两态与 GUI 退出后自动接管、daemon owner 按区块部分驻留（`--resident-chunks`）、`--json` 输出契约、并发安全（RPC 串行队列 + 持板侧原子 id 分配）与端到端测试均已落地。
+> **当前状态**：daemon 管理（start/restart/release/stop/status/logs/stats/prune，按 name 注册表寻址，引用计数模型）、`create` 离线建板、`.hwb` 打包（export/import）、离线渲染出图（`render`，PNG/JPEG/WebP）、板命令（含 list 过滤分页、show 多对象、inspect --all、find、stats、status）、历史导航（`history preview/current/branch/create-group/merge/restore/groups/follow/refollow/unfollow/diff`）、批量输入（`add --file`、`batch`、stdin）与 dry-run、结构化错误（`--json-errors` 与分层退出码）、shell 补全与 `help --json`、daemon 连接与直读双寻址、GUI owner claim 与本地 owner RPC 端点（GUI 自己落盘，relay 只管跨机）、daemon owner/proxy 两态与 GUI 退出后自动接管、daemon owner 按区块部分驻留（`--resident-chunks`）、`--json` 输出契约、并发安全（RPC 串行队列 + 持板侧原子 id 分配）与端到端测试均已落地。
 
 ## 定位
 
@@ -121,6 +121,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `history preview <版本id>`                                                                            | 进入指定历史版本的只读预览（owner 会话状态；预览期间写命令被拒绝）                                                                                                       |
 | `history current`                                                                                     | 退出历史预览，返回当前写入视图                                                                                                                                           |
 | `history branch <版本id>`                                                                             | 从指定版本创建并追随新分支（写命令）                                                                                                                                     |
+| `history create-group [版本id]`                                                                       | 以 null origin 创建独立协作组，不迁移 origin follower；缺省使用当前唯一写入版本，多父时先 merge（写命令）                                                              |
 | `history merge <版本id...>`                                                                           | 显式合并当前写入 frontier 与指定版本（写命令；预览期间需先 current）                                                                                                     |
 | `history restore <版本id>`                                                                            | 在当前写入位置追加恢复基线，保留原始操作（写命令）                                                                                                                       |
 | `history groups`                                                                                      | 列出全部 follow group、真实 head 与当前组                                                                                                                                 |
@@ -187,6 +188,9 @@ hwb history groups --daemon board1
 hwb history diff cli/op-1 cli/op-2 --daemon board1
 hwb history refollow main --daemon board1
 hwb history unfollow --daemon board1
+
+# 从当前唯一写入版本创建独立协作组，不迁移原组追随者
+hwb history create-group --daemon board1
 ```
 
 分支组在 daemon 重启后仍可恢复：group 由日志中的 `branch-group` 记录派生，新会话从 `main` 沿确定性 successor 链重新加入最新分支。preview 游标不是持久化数据，只活在 owner 进程内。
@@ -291,7 +295,7 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out - > board.png
 所有命令支持 `--json` 标志，输出分两种模式：
 
 - **默认（人类可读）**：`create` 输出 `板已创建：<路径>`；`export`/`import` 输出 `已导出/已导入：<路径>`；`render` 输出 `已渲染：<文件>（宽×高，格式）`，`--out -` 时只输出图片字节；`daemon start/restart/stop/status/logs/stats/prune` 输出状态、日志或统计文本；`info` 输出板配置/记录数与 historyHash/本地 cursor/对象计数行；`list` 输出对象与 trash 行列表；`show` 输出 `id 类型` 标题加数据；`inspect` 每个对象一行状态摘要加详情 JSON；`find` 每行 `id 类型`；`stats` 输出对象/操作统计；`status` 输出板/owner/daemon 行；`ops` 每条记录一行；`tree` 输出缩进历史 DAG；`history` 子命令输出对应的 `history xxx ok（...）` 或差异行；`batch` 每个操作一行结果；`undo`/`redo`/`delete`/`choose`/`unchoose`/`modify` 输出 `xxx ok（...）` 文本；`add` 输出单行对象 id（批量时每行一个）。
-- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构（`list` 过滤后仍为 `{objects, trash}`，`show` 多对象输出数组），`find` 输出 `{"ids": [...]}`，`stats` 输出统计对象，`status` 输出 `{board, owner, daemon}`，`tree` 输出共享历史 DAG 原始结构，`history preview` 输出 `{"versionId", "stateHash", "layerHash", "previewing": true}`，`history current` 输出 `{"previewing": false}`，`history branch/restore/merge` 输出对应结果，`history groups` 输出组数组，`history follow/refollow/unfollow` 输出组与视图，`history diff` 输出 `{from, to, added, removed, changed}`，`daemon status/logs/stats/prune` 输出对应结构，`export`/`import` 输出 `{"out"|"root", ...}`，`render` 输出 `{out, format, width, height, worldRect, zoom}`（`--out -` 除外），`add` 单对象输出 `{"id": ...}`、批量输出 `{"ids": [...]}`，`add/delete/modify/batch` 的 `--dry-run` 输出 `{dryRun: true, ...}`，`batch` 输出 `{"results": [...]}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`，`help --json` 输出命令树。
+- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构（`list` 过滤后仍为 `{objects, trash}`，`show` 多对象输出数组），`find` 输出 `{"ids": [...]}`，`stats` 输出统计对象，`status` 输出 `{board, owner, daemon}`，`tree` 输出共享历史 DAG 原始结构，`history preview` 输出 `{"versionId", "stateHash", "layerHash", "previewing": true}`，`history current` 输出 `{"previewing": false}`，`history branch/create-group/restore/merge` 输出对应结果，`history groups` 输出组数组，`history follow/refollow/unfollow` 输出组与视图，`history diff` 输出 `{from, to, added, removed, changed}`，`daemon status/logs/stats/prune` 输出对应结构，`export`/`import` 输出 `{"out"|"root", ...}`，`render` 输出 `{out, format, width, height, worldRect, zoom}`（`--out -` 除外），`add` 单对象输出 `{"id": ...}`、批量输出 `{"ids": [...]}`，`add/delete/modify/batch` 的 `--dry-run` 输出 `{dryRun: true, ...}`，`batch` 输出 `{"results": [...]}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`，`help --json` 输出命令树。
 
 错误一律经 stderr 打印并以退出码 1 结束，不混入 stdout。
 

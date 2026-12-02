@@ -152,6 +152,12 @@ const TOPICS = [
     flags: [...WRITE_TARGETING, f("json")],
   },
   {
+    name: "history.create-group",
+    key: "historyCreateGroup",
+    group: "history",
+    flags: [...WRITE_TARGETING, f("json")],
+  },
+  {
     name: "history.merge",
     key: "historyMerge",
     group: "history",

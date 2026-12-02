@@ -1982,14 +1982,18 @@ class BoardApi {
   /**
    * 从指定历史版本创建真实 follow group 分支
    * @param {string} versionId - 目标版本 id
+   * @param {{originGroupId?: ?string}} [options={}] - 建组选项；originGroupId 缺省为当前组
    * @returns {Promise<{branchId: string, groupId: string, targetVersionId: string}>} 分支结果
    */
-  async branchFromVersion(versionId) {
+  async branchFromVersion(versionId, options = {}) {
     this.#previewBoardCore = null;
     this.#closeOpenMols();
+    const originGroupId = options.originGroupId === undefined
+      ? this.#historyCursor.groupId
+      : options.originGroupId;
     const branch = this.#boardCore.hitCommitter.commitBranchGroup({
       targetVersionId: versionId,
-      originGroupId: this.#historyCursor.groupId,
+      originGroupId,
     });
     const needsMaterialize = this.#historyCursor.groupId !== branch.groupId;
     this.#historyCursor.follow(branch.groupId);
@@ -2000,6 +2004,25 @@ class BoardApi {
       groupId: branch.groupId,
       targetVersionId: versionId,
     };
+  }
+
+  /**
+   * 从指定或当前唯一版本创建独立 follow group，不迁移 origin follower
+   * @param {string} [versionId] - 目标版本 id；缺省使用当前唯一写入版本
+   * @returns {Promise<{branchId: string, groupId: string, targetVersionId: string}>} 建组结果
+   */
+  async createGroup(versionId) {
+    const writeParentIds = this.#historyCursor.getWriteParentIds();
+    const targetVersionId = versionId ??
+      (writeParentIds.length === 1 ? writeParentIds[0] : undefined);
+    if (targetVersionId === undefined) {
+      throw new Error(
+        writeParentIds.length > 1
+          ? "当前写入位置有多个父版本，请先显式 merge 再创建协作组"
+          : "当前没有可创建协作组的版本，请先完成一个操作",
+      );
+    }
+    return this.branchFromVersion(targetVersionId, { originGroupId: null });
   }
 
   /**
