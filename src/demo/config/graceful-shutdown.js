@@ -65,7 +65,15 @@ async function installGracefulShutdown(boardApi, options = {}) {
     } finally {
       clearTimeout(timer);
     }
-    await appWindow.close();
+    try {
+      // 已经 preventDefault 并完成落盘，直接 destroy 关闭；
+      // close 会再次触发 close-requested，内部包装器仍会转调 destroy
+      await appWindow.destroy();
+    } catch (error) {
+      // destroy 被 ACL 拒绝或窗口已销毁时复位，允许下一次关窗重试
+      closing = false;
+      console.error("[graceful-shutdown] 关闭窗口失败：", error);
+    }
   });
 }
 

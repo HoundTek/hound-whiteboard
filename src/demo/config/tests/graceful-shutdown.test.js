@@ -8,10 +8,10 @@
 import { jest } from "@jest/globals";
 
 const mockOnCloseRequested = jest.fn();
-const mockClose = jest.fn();
+const mockDestroy = jest.fn();
 const mockGetCurrentWindow = jest.fn(() => ({
   onCloseRequested: mockOnCloseRequested,
-  close: mockClose,
+  destroy: mockDestroy,
 }));
 
 const { installGracefulShutdown } = await import("../graceful-shutdown.js");
@@ -27,7 +27,7 @@ function lastCloseHandler() {
 describe("installGracefulShutdown", () => {
   beforeEach(() => {
     mockOnCloseRequested.mockReset();
-    mockClose.mockReset();
+    mockDestroy.mockReset();
     mockGetCurrentWindow.mockClear();
     globalThis.__TAURI__ = { window: { getCurrentWindow: mockGetCurrentWindow } };
   });
@@ -48,11 +48,11 @@ describe("installGracefulShutdown", () => {
     await lastCloseHandler()(event);
     expect(event.preventDefault).toHaveBeenCalledTimes(1);
     expect(boardApi.destroyBoard).toHaveBeenCalledTimes(1);
-    expect(mockClose).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
     // 销毁必须先于真正关窗
     expect(
       boardApi.destroyBoard.mock.invocationCallOrder[0],
-    ).toBeLessThan(mockClose.mock.invocationCallOrder[0]);
+    ).toBeLessThan(mockDestroy.mock.invocationCallOrder[0]);
   });
 
   test("destroyBoard 挂起时超时兜底仍关窗", async () => {
@@ -65,7 +65,7 @@ describe("installGracefulShutdown", () => {
     await lastCloseHandler()({ preventDefault: jest.fn() });
 
     expect(boardApi.destroyBoard).toHaveBeenCalledTimes(1);
-    expect(mockClose).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
   });
 
   test("destroyBoard 抛错时不阻塞关窗", async () => {
@@ -76,7 +76,31 @@ describe("installGracefulShutdown", () => {
     await installGracefulShutdown(boardApi, { tauriAvailable: true });
     await lastCloseHandler()({ preventDefault: jest.fn() });
 
-    expect(mockClose).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
+  });
+
+  test("destroy 被 ACL 拒绝时复位重入保护，下一次关窗可重试", async () => {
+    const boardApi = { destroyBoard: jest.fn().mockResolvedValue({}) };
+    mockDestroy.mockRejectedValueOnce(new Error("window.destroy not allowed"));
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      await installGracefulShutdown(boardApi, { tauriAvailable: true });
+      const handler = lastCloseHandler();
+
+      const firstEvent = { preventDefault: jest.fn() };
+      await handler(firstEvent);
+      expect(firstEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(mockDestroy).toHaveBeenCalledTimes(1);
+
+      const secondEvent = { preventDefault: jest.fn() };
+      await handler(secondEvent);
+      expect(secondEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(boardApi.destroyBoard).toHaveBeenCalledTimes(2);
+      expect(mockDestroy).toHaveBeenCalledTimes(2);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   test("重入保护：自身 close 再次触发的 close-requested 直接放行", async () => {
@@ -91,7 +115,7 @@ describe("installGracefulShutdown", () => {
 
     expect(reentrantEvent.preventDefault).not.toHaveBeenCalled();
     expect(boardApi.destroyBoard).toHaveBeenCalledTimes(1);
-    expect(mockClose).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
   });
 
   test("web 模式挂 beforeunload，触发时尽力销毁且不引入 Tauri API", async () => {
