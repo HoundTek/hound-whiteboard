@@ -56,6 +56,8 @@ export default {
       write: "写命令（--daemon <名> 经 daemon 执行；--path <板目录> 时优先走持有 daemon，无 daemon 则自治直写分片）：",
       misc: "辅助命令：",
     },
+    objectsHint:
+      "对象数据契约：hwb help objects（四类对象的 data / property 字段与示例）",
     modifyFlags: `修改标志：
   --displacement dx,dy        位置增量（choice/单对象均可）
   --transform-delta a,b,c,d   变换增量，左乘当前变换（choice/单对象均可）
@@ -123,6 +125,45 @@ export default {
       notFound: "目标未找到（对象、daemon、版本等）",
       conflict: "状态冲突（并发写入、预览中写等）",
       rpc: "daemon RPC、连接或超时错误",
+    },
+    objects: {
+      summary: "对象数据契约：四类对象的 data / property 字段与 add 示例",
+      title: "对象数据契约",
+      intro:
+        "四类对象共享 position / transform / property / data 四个字段。add 接受 type、position、data 与 property；transform 通过 modify --transform / --transform-delta 修改。",
+      commonTitle: "通用字段：",
+      dataTitle: "data：",
+      propertyTitle: "property（默认值）：",
+      exampleTitle: "示例：",
+      requiredLabel: "必填",
+      defaultLabel: "默认",
+      requiredSuffix: "（{label}）",
+      defaultSuffix: "（{label} {value}）",
+      positionLabel: "position：",
+      position: {
+        anchor: "世界坐标锚点；data 中的坐标相对锚点",
+        center: "圆心/椭圆中心的世界坐标",
+        polygon: "世界坐标锚点；data.points 为相对锚点的局部坐标，按顺序闭合",
+      },
+      field: {
+        position: "对象的世界坐标位置",
+        transform:
+          "变换矩阵 a,b,c,d；默认单位矩阵，add 不接受，用 modify --transform / --transform-delta 修改",
+        property: "渲染属性对象，字段见各类型的 property 列表",
+        data: "类型专属持久化数据，字段见各类型的 data 列表",
+        pointsStroke: "笔画点列；至少 1 个点，单点渲染为圆点",
+        pointsPolygon: "多边形顶点；按顺序闭合，通常至少 3 个点",
+        radius: "半径，必须大于 0",
+        radiusX: "x 轴半径，必须大于 0",
+        radiusY: "y 轴半径，必须大于 0",
+        color: "笔画颜色（CSS 颜色）",
+        width: "笔画宽度（世界单位）",
+        lineJoin: "线段连接样式，仅支持 round / bevel",
+        lineCap: "线段端点样式，仅支持 round / butt",
+        fillColor: "填充色；null 表示不填充",
+        strokeColor: "描边色；null 表示不描边",
+        strokeWidth: "描边宽度；0 表示无描边",
+      },
     },
     commonFlag: {
       daemon: "目标 daemon 名；写命令优先经 daemon 执行，读命令与 --path 二选一",

@@ -56,6 +56,8 @@ export default {
       write: "Write commands (--daemon <name> executes via daemon; with --path <board-dir>, prefer the holding daemon, otherwise write shards autonomously):",
       misc: "Utility commands:",
     },
+    objectsHint:
+      "Object data contract: hwb help objects (data / property fields and examples for all four types)",
     modifyFlags: `Modify flags:
   --displacement dx,dy        Position delta (choice/single object)
   --transform-delta a,b,c,d   Transform delta, left-multiplied onto current (choice/single object)
@@ -123,6 +125,49 @@ export default {
       notFound: "Target not found (object, daemon, version, etc.)",
       conflict: "State conflict (concurrent write, write during preview, etc.)",
       rpc: "Daemon RPC, connection, or timeout error",
+    },
+    objects: {
+      summary:
+        "Object data contract: data / property fields and add examples for the four object types",
+      title: "Object data contract",
+      intro:
+        "All four object types share position / transform / property / data. add accepts type, position, data, and property; change transform with modify --transform / --transform-delta.",
+      commonTitle: "Common fields:",
+      dataTitle: "data:",
+      propertyTitle: "property (defaults):",
+      exampleTitle: "Example:",
+      requiredLabel: "required",
+      defaultLabel: "default",
+      requiredSuffix: " ({label})",
+      defaultSuffix: " ({label} {value})",
+      positionLabel: "position: ",
+      position: {
+        anchor: "World-space anchor; coordinates in data are relative to the anchor",
+        center: "World-space center of the circle/ellipse",
+        polygon:
+          "World-space anchor; data.points are local coordinates relative to the anchor, closed in order",
+      },
+      field: {
+        position: "World-space position of the object",
+        transform:
+          "Transform matrix a,b,c,d; identity by default, not accepted by add, change with modify --transform / --transform-delta",
+        property: "Rendering properties; see each type's property list",
+        data: "Type-specific persisted data; see each type's data list",
+        pointsStroke:
+          "Stroke points; at least 1 point, a single point renders as a dot",
+        pointsPolygon:
+          "Polygon vertices; closed in order, normally at least 3 points",
+        radius: "Radius, must be greater than 0",
+        radiusX: "X-axis radius, must be greater than 0",
+        radiusY: "Y-axis radius, must be greater than 0",
+        color: "Stroke color (CSS color)",
+        width: "Stroke width in world units",
+        lineJoin: "Line join style; only round / bevel",
+        lineCap: "Line cap style; only round / butt",
+        fillColor: "Fill color; null means no fill",
+        strokeColor: "Stroke color; null means no stroke",
+        strokeWidth: "Stroke width; 0 means no stroke",
+      },
     },
     commonFlag: {
       daemon: "Target daemon name; write commands prefer the daemon, read commands choose either this or --path",

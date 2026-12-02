@@ -87,6 +87,35 @@ describe("CLI 帮助", () => {
     expect(viaShort).toBe(viaTopic);
   });
 
+  test("help objects 输出对象数据契约", async () => {
+    const { stdout: text } = await runCli(["help", "objects"]);
+    expect(text).toContain("对象数据契约");
+    expect(text).toContain("StrokeObject");
+    expect(text).toContain("CircleObject");
+    expect(text).toContain("EllipseObject");
+    expect(text).toContain("PolygonObject");
+    expect(text).toContain("data：");
+    expect(text).toContain("hwb add --daemon board1");
+    const { stdout: viaFlag } = await runCli(["objects", "--help"]);
+    expect(viaFlag).toBe(text);
+
+    const { stdout: jsonOut } = await runCli(["--json", "help", "objects"]);
+    const json = JSON.parse(jsonOut);
+    expect(json.schemaVersion).toBe(1);
+    expect(json.types.map((schema) => schema.type)).toEqual([
+      "StrokeObject",
+      "CircleObject",
+      "EllipseObject",
+      "PolygonObject",
+    ]);
+    const circle = json.types.find((schema) => schema.type === "CircleObject");
+    expect(circle.example).toEqual({
+      type: "CircleObject",
+      position: { x: 100, y: 100 },
+      data: { radius: 20 },
+    });
+  });
+
   test("单命令帮助含参数、全局标志、环境变量、退出状态与相关命令", async () => {
     const { stdout } = await runCli(["help", "show"]);
     expect(stdout).toContain("参数：");
@@ -109,6 +138,7 @@ describe("CLI 帮助", () => {
   test("help --json 输出结构化段落且保留旧字段", async () => {
     const { stdout: commandOut } = await runCli(["--json", "help", "show"]);
     const commandHelp = JSON.parse(commandOut);
+    expect(commandHelp.schemaVersion).toBe(1);
     expect(commandHelp.name).toBe("show");
     expect(commandHelp.usage).toContain("show <对象id...>");
     expect(commandHelp.flags.length).toBeGreaterThan(0);
@@ -127,6 +157,12 @@ describe("CLI 帮助", () => {
     expect(tree.exitStatus.length).toBeGreaterThan(0);
     const misc = tree.groups.find((group) => group.name === "misc");
     expect(misc.commands.some((entry) => entry.name === "help")).toBe(true);
+    expect(tree.referenceTopics).toEqual([
+      expect.objectContaining({
+        name: "objects",
+        usage: "hwb help objects",
+      }),
+    ]);
 
     const { stdout: groupOut } = await runCli(["help", "--json", "history"]);
     const groupHelp = JSON.parse(groupOut);

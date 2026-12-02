@@ -6,6 +6,7 @@
  */
 
 import { t, hasKey } from "./i18n.js";
+import { formatObjectsHelp, objectsHelpJson } from "./object-schema.js";
 
 /**
  * 构造标志描述符
@@ -569,6 +570,9 @@ function flagDescription(key, flag) {
  * @returns {?string} 帮助文本；未知 topic 返回 null
  */
 function formatCommandHelp(topic) {
+  if (topic === "objects") {
+    return formatObjectsHelp();
+  }
   if (COMMAND_GROUPS.has(topic)) {
     return formatGroupHelp(topic);
   }
@@ -640,6 +644,9 @@ function commandHelpEntry(entry) {
  * @returns {?Object} 帮助结构；未知 topic 返回 null
  */
 function formatHelpJson(topic) {
+  if (topic === "objects") {
+    return objectsHelpJson();
+  }
   if (topic === undefined) {
     return {
       schemaVersion: 1,
@@ -651,6 +658,13 @@ function formatHelpJson(topic) {
           commandHelpEntry,
         ),
       })),
+      referenceTopics: [
+        {
+          name: "objects",
+          usage: "hwb help objects",
+          summary: t("help.objects.summary"),
+        },
+      ],
       commonFlags: t("usage.commonFlags"),
       modifyFlags: t("usage.modifyFlags"),
       globalFlags: globalFlagsJson(),
@@ -676,7 +690,7 @@ function formatHelpJson(topic) {
     };
   }
   const entry = TOPICS.find((topicEntry) => topicEntry.name === topic);
-  return entry ? commandHelpEntry(entry) : null;
+  return entry ? { schemaVersion: 1, ...commandHelpEntry(entry) } : null;
 }
 
 /**
@@ -692,7 +706,7 @@ function formatOverview() {
       lines.push(`      ${t(`help.${entry.key}.summary`)}`);
     }
   }
-  lines.push("", t("usage.modifyFlags"), "", t("usage.commonFlags"));
+  lines.push("", t("usage.objectsHint"), "", t("usage.modifyFlags"), "", t("usage.commonFlags"));
   pushEnvironmentSection(lines);
   pushExitStatusSection(lines);
   lines.push("", t("usage.collab"));
