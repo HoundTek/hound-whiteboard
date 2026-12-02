@@ -7,7 +7,7 @@
  */
 
 import { DerivedBoardProjection } from "./derived-board-projection.js";
-import { HistoryProjection } from "../history/history-projection.js";
+import { HistoryProjection } from "../hit/history-projection.js";
 import { MaterializedBoardProjection } from "./materialized-board-projection.js";
 import { collectRecordChunkIds } from "../api/undo-transition.js";
 import { CHUNK_LOAD_EVENTS } from "../chunk/chunk-loader.js";
@@ -91,7 +91,7 @@ class BoardProjection {
   /**
    * 构造投影协调器
    * @param {import("../board/board-core.js").BoardCore} boardCore - 白板核心
-   * @param {{operationSet?: import("../history/operation-set.js").PersistentOperationSet, onChunkLoad?: (chunkId: number) => void, onDerivedChange?: () => void}} [options] - 当前操作集与区块加载、应然变化回调
+   * @param {{operationSet?: import("../hit/operation-set.js").PersistentOperationSet, onChunkLoad?: (chunkId: number) => void, onDerivedChange?: () => void}} [options] - 当前操作集与区块加载、应然变化回调
    */
   constructor(boardCore, { operationSet, onChunkLoad, onDerivedChange } = {}) {
     this.#boardCore = boardCore;
@@ -171,7 +171,7 @@ class BoardProjection {
 
   /**
    * 按当前游标的新操作集增量更新应然投影
-   * @param {{record: Object, operationSet: import("../history/operation-set.js").PersistentOperationSet}} change - 新记录与当前游标操作集
+   * @param {{record: Object, operationSet: import("../hit/operation-set.js").PersistentOperationSet}} change - 新记录与当前游标操作集
    * @returns {void}
    */
   applyHistoryChange({ record, operationSet }) {
@@ -207,7 +207,7 @@ class BoardProjection {
   /**
    * 从纯数据快照恢复应然投影并重捕物化状态
    * @param {{objects?: Object[], trash?: Object[], chunkMetadataList?: Array}} snapshot - 完整快照
-   * @param {import("../history/operation-set.js").PersistentOperationSet} [operationSet] - 快照对应的操作集
+   * @param {import("../hit/operation-set.js").PersistentOperationSet} [operationSet] - 快照对应的操作集
    * @returns {void}
    */
   restoreDerived(snapshot, operationSet) {

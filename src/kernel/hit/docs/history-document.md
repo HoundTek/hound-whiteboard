@@ -1,6 +1,6 @@
 # 历史 DAG 与 Follow Group 文档
 
-本文档说明 `src/kernel/history/` 的共享版本模型、Follow Group、Join Cursor 和本地写入游标。
+本文档说明 `src/kernel/hit/` 的共享版本模型、Follow Group、Join Cursor 和本地写入游标。
 
 ## 核心原则
 
@@ -92,8 +92,8 @@ Redo 在 active 表中表示是否实际生效，对象操作的 active 表示�
 
 ## 相关文档
 
-- [本地历史导航文档](../../hit/docs/history-navigation-document.md)
+- [本地历史导航文档](history-navigation-document.md)
 - [白板投影内核文档](../../projection/docs/projection-document.md)
-- [操作文档](../../hit/docs/operation-document.md)
+- [操作文档](operation-document.md)
 - [同步层文档](../../../host/sync/docs/sync-document.md)
 - [会话存储文档](../../store/docs/store-document.md)

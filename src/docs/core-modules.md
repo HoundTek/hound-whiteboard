@@ -166,12 +166,11 @@ flowchart BT
 
 ### `kernel/hit/`
 
+`hit` 是完整的操作历史模块。OperationLog 保存权威记录，HitCommitter 统一提交，HistoryGraph 派生版本 DAG，HistoryCursor 与 FollowGroupRegistry 管理本地视图，HistoryProjection 计算版本板面。
+
 - `operation.js`：对象分子、Undo/Redo、恢复版本与闭合超分子记录的载荷、校验和 id 构造
 - `operation-log.js`：append-only 操作日志（序号连续与时间单调把关、追加事件订阅、序列化往返）
 - `hit-committer.js`：commit 边界单管线（记录构造、时间标记、parentIds 与 sourceWatermark、指定式超分子与简并）
-
-### `kernel/history/`
-
 - `operation-set.js` / `version-node.js`：不可变持久化操作集合与版本节点；`sourceWatermark` 仅用于日志同步，版本投影由操作集合决定。
 - `history-graph.js`：共享操作 DAG，普通版本继承父集合，合并版本求多父集合并集。
 - `operation-activation.js`：按目标事件流求值 Undo/Redo，聚合撤销直接展开 supraId 成员。
@@ -180,7 +179,7 @@ flowchart BT
 - `follow-group-registry.js`：按 groupId 维护真实 head frontier、branch successor 与组游标。
 - `history-cursor.js` / `version-checkpoint-store.js`：本端 following/group/view/write cursor 与可淘汰的版本检查点。
 
-详见 [历史 DAG 内核文档](../kernel/history/docs/history-document.md)。
+详见 [历史 DAG 内核文档](../kernel/hit/docs/history-document.md)、[操作文档](../kernel/hit/docs/operation-document.md)、[本地历史导航文档](../kernel/hit/docs/history-navigation-document.md)和[时间回溯树 UI 文档](../kernel/hit/docs/undo-tree-ui-document.md)。
 
 ### `kernel/projection/`
 

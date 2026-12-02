@@ -1,7 +1,7 @@
 /**
  * @file 汇合写入游标
  * @description 由真实父版本 frontier 派生确定性写入 key 与持久化操作集合，不创建虚拟历史版本。
- * @module kernel/history/join-cursor
+ * @module kernel/hit/join-cursor
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */

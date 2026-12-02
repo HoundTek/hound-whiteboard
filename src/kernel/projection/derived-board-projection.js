@@ -189,7 +189,7 @@ class DerivedBoardProjection {
 
   /**
    * 创建共享网格结构的空间索引副本
-   * @returns {import("../history/snapshot-spatial-index.js").SnapshotSpatialIndex} 空间索引副本
+   * @returns {import("../hit/snapshot-spatial-index.js").SnapshotSpatialIndex} 空间索引副本
    */
   getSpatialIndex() {
     return this.#layer.getSpatialIndex();

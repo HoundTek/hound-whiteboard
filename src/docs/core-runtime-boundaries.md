@@ -31,8 +31,7 @@
 | `kernel/board/aom-render-hooks.js`                 | Worker   | Worker 侧使用的 render hook 协议与默认实现                      |
 | `kernel/chunk/**`                                          | Worker   | 区块、加载器、静态图、覆盖区块索引                              |
 | `renderers/canvas/**` （Worker 端）                         | Worker   | Worker 侧 base/live 渲染器                                      |
-| `kernel/hit/**`                                            | Worker   | 操作记录、只增日志与提交边界                                        |
-| `kernel/history/**`                                        | Worker   | 共享历史 DAG、持久化操作集合、版本投影与本地 cursor                 |
+| `kernel/hit/**`                                            | Worker   | 操作记录、只增日志、提交边界、共享历史 DAG、持久化操作集合、版本投影与本地 cursor |
 | `kernel/objects/**`                                        | Kernel   | 对象模型与反序列化                                              |
 | `kernel/range/**`                                          | Kernel   | 几何范围与碰撞判断                                              |
 | `renderers/canvas/**` （基类）                              | Kernel   | 渲染器基类、调度器、共享脏区策略                                |

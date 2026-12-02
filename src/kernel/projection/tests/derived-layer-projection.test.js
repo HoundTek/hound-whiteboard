@@ -4,7 +4,7 @@ import { BoardCore } from "../../board/board-core.js";
 import { BoardApi } from "../../api/board-api.js";
 import { DerivedBoardProjection } from "../derived-board-projection.js";
 import { WHITEBOARD_OPERATION_TYPES, compareRecords } from "../../hit/operation.js";
-import { resolveOperationActivation } from "../../history/operation-activation.js";
+import { resolveOperationActivation } from "../../hit/operation-activation.js";
 
 /**
  * 创建白板端

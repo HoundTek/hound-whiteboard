@@ -1,7 +1,7 @@
 /**
  * @file 本地历史游标
  * @description 跟踪当前 follow group 的真实 frontier，并分离权威写入集合与只读预览视图。
- * @module kernel/history/history-cursor
+ * @module kernel/hit/history-cursor
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */

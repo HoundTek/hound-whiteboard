@@ -4,7 +4,7 @@ import { jest } from "@jest/globals";
 
 import { BoardCore } from "../../board/board-core.js";
 import { BoardApi } from "../../api/board-api.js";
-import { HistoryProjection } from "../../history/history-projection.js";
+import { HistoryProjection } from "../../hit/history-projection.js";
 
 /**
  * 创建白板端

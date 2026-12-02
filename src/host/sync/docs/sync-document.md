@@ -88,7 +88,7 @@ openMols 的清单和重放帧携带 `source/groupId/baseParentIds/seq`。对方
 
 ## 相关文档
 
-- [历史 DAG 文档](../../../kernel/history/docs/history-document.md)
+- [历史 DAG 文档](../../../kernel/hit/docs/history-document.md)
 - [本地历史导航文档](../../../kernel/hit/docs/history-navigation-document.md)
 - [白板投影内核文档](../../../kernel/projection/docs/projection-document.md)
 - [会话存储文档](../../../kernel/store/docs/store-document.md)

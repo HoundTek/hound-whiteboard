@@ -172,7 +172,7 @@ webview 与 worker 只构造受限意图（`rootId` + 相对路径），root 注
 
 - [src/io/README.md](../io/README.md)
 - [operation-document.md](../kernel/hit/docs/operation-document.md)
-- [history-document.md](../kernel/history/docs/history-document.md)
+- [history-document.md](../kernel/hit/docs/history-document.md)
 - [board-core-document.md](../kernel/board/docs/board-core-document.md)
 - [core-data-model.md](./core-data-model.md)
 - [core-overview.md](./core-overview.md)

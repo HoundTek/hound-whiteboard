@@ -12,7 +12,7 @@ import { HashTrie } from "../utils/hash-trie.js";
 import { getSerializedObjectWorldRect } from "../objects/object-geometry.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { addLayerEdgeIfAcyclic, updateLayerGraphHash } from "../board/layer-edges.js";
-import { SnapshotSpatialIndex } from "../history/snapshot-spatial-index.js";
+import { SnapshotSpatialIndex } from "../hit/snapshot-spatial-index.js";
 
 /**
  * 白板应然层序投影

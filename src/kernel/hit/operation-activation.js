@@ -1,17 +1,17 @@
 /**
  * @file 目标操作激活判定
  * @description 按目标操作与 Undo/Redo 事件流计算记录是否参与板面投影。
- * @module kernel/history/operation-activation
+ * @module kernel/hit/operation-activation
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */
 
-import { OPERATION_TYPES, WHITEBOARD_OPERATION_TYPES, compareRecords } from "../hit/operation.js";
+import { OPERATION_TYPES, WHITEBOARD_OPERATION_TYPES, compareRecords } from "./operation.js";
 
 /**
  * 解析 Undo 指向的对象操作 id
- * @param {import("../hit/operation.js").OperationRecord} record - Undo 记录
- * @param {import("../hit/operation-log.js").OperationLog} log - 操作日志
+ * @param {import("./operation.js").OperationRecord} record - Undo 记录
+ * @param {import("./operation-log.js").OperationLog} log - 操作日志
  * @returns {string[]} 目标操作 id
  */
 function getUndoTargetOperationIds(record, log) {
@@ -28,8 +28,8 @@ function getUndoTargetOperationIds(record, log) {
 /**
  * 计算操作记录的 active 状态
  * @param {import("./operation-set.js").PersistentOperationSet} operationSet - 操作集合
- * @param {import("../hit/operation-log.js").OperationLog} log - 操作日志
- * @param {Map<string, import("../hit/operation.js").OperationRecord>} [latestWorkBySource] - 各来源最新对象工作（可选优化索引）
+ * @param {import("./operation-log.js").OperationLog} log - 操作日志
+ * @param {Map<string, import("./operation.js").OperationRecord>} [latestWorkBySource] - 各来源最新对象工作（可选优化索引）
  * @param {Map<string, Object>} [undoStatesOut] - 可选 Undo 状态输出表
  * @returns {Map<string, boolean>} 对象操作是否参与投影、Redo 是否生效
  */
@@ -90,7 +90,7 @@ function resolveOperationActivation(operationSet, log, latestWorkBySource, undoS
 /**
  * 计算 Undo 登记册状态
  * @param {import("./operation-set.js").PersistentOperationSet} operationSet - 操作集合
- * @param {import("../hit/operation-log.js").OperationLog} log - 操作日志
+ * @param {import("./operation-log.js").OperationLog} log - 操作日志
  * @returns {Map<string, Object>} Undo 状态表
  */
 function resolveUndoRegistry(operationSet, log) {

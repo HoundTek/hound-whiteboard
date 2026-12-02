@@ -14,13 +14,13 @@ import {
   getUndoTargetOperationIds,
   resolveOperationActivation,
   resolveUndoRegistry,
-} from "../history/operation-activation.js";
+} from "../hit/operation-activation.js";
 
 /**
  * 收集撤销会回退的记录
  * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
  * @param {string} [targetNodeId] - 显式目标操作 id
- * @param {import("../history/operation-set.js").PersistentOperationSet} [operationSet] - 当前游标操作集，缺省兼容全局合并集
+ * @param {import("../hit/operation-set.js").PersistentOperationSet} [operationSet] - 当前游标操作集，缺省兼容全局合并集
  * @returns {Object[]} 将被回退的记录
  */
 function collectUndoTransitionRecords(
@@ -52,7 +52,7 @@ function collectUndoTransitionRecords(
 /**
  * 收集重做会重新应用的记录
  * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
- * @param {import("../history/operation-set.js").PersistentOperationSet} [operationSet] - 当前游标操作集，缺省兼容全局合并集
+ * @param {import("../hit/operation-set.js").PersistentOperationSet} [operationSet] - 当前游标操作集，缺省兼容全局合并集
  * @returns {Object[]} 将被重放的记录
  */
 function collectRedoTransitionRecords(

@@ -1,7 +1,7 @@
 /**
  * @file 持久化操作集合
  * @description 以不可变 treap 保存操作 id，支持结构共享的添加、并集、查找与根哈希。
- * @module kernel/history/operation-set
+ * @module kernel/hit/operation-set
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */

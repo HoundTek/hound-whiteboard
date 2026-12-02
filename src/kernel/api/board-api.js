@@ -18,13 +18,13 @@ import {
   normalizeOperationRecord,
   parseOperationId,
 } from "../hit/operation.js";
-import { HistoryGraph } from "../history/history-graph.js";
-import { HistoryProjection } from "../history/history-projection.js";
-import { HistoryCursor } from "../history/history-cursor.js";
-import { FollowGroupRegistry } from "../history/follow-group-registry.js";
-import { PersistentOperationSet } from "../history/operation-set.js";
-import { resolveOperationActivation, resolveUndoRegistry, getUndoTargetOperationIds } from "../history/operation-activation.js";
-import { VersionCheckpointStore } from "../history/version-checkpoint-store.js";
+import { HistoryGraph } from "../hit/history-graph.js";
+import { HistoryProjection } from "../hit/history-projection.js";
+import { HistoryCursor } from "../hit/history-cursor.js";
+import { FollowGroupRegistry } from "../hit/follow-group-registry.js";
+import { PersistentOperationSet } from "../hit/operation-set.js";
+import { resolveOperationActivation, resolveUndoRegistry, getUndoTargetOperationIds } from "../hit/operation-activation.js";
+import { VersionCheckpointStore } from "../hit/version-checkpoint-store.js";
 import { BoardCore, restoreHistoryGraph } from "../board/board-core.js";
 import { Matrix, Vector } from "../utils/math.js";
 import { canonicalJson } from "../utils/canonical-json.js";

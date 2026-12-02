@@ -1,7 +1,7 @@
 /**
  * @file 历史版本投影
  * @description 以操作集和增量记录索引计算版本板面，合并时只重算受影响对象与区块。
- * @module kernel/history/history-projection
+ * @module kernel/hit/history-projection
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */
@@ -9,7 +9,7 @@
 import { DerivedBoardProjection } from "../projection/derived-board-projection.js";
 import { PersistentOperationSet } from "./operation-set.js";
 import { getUndoTargetOperationIds, resolveOperationActivation } from "./operation-activation.js";
-import { OPERATION_TYPES, WHITEBOARD_OPERATION_TYPES, compareRecords } from "../hit/operation.js";
+import { OPERATION_TYPES, WHITEBOARD_OPERATION_TYPES, compareRecords } from "./operation.js";
 import { getSerializedObjectWorldRect } from "../objects/object-geometry.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { intersectsRanges } from "../range/index.js";
@@ -25,7 +25,7 @@ const ANALYSIS_CACHE_LIMIT = 32;
 class HistoryProjection {
   /**
    * 操作日志
-   * @type {import("../hit/operation-log.js").OperationLog}
+   * @type {import("./operation-log.js").OperationLog}
    * @private
    */
   #log;
@@ -95,7 +95,7 @@ class HistoryProjection {
 
   /**
    * 构造历史投影器
-   * @param {{log: import("../hit/operation-log.js").OperationLog, width?: number, height?: number}} options - 日志与区块边长
+   * @param {{log: import("./operation-log.js").OperationLog, width?: number, height?: number}} options - 日志与区块边长
    */
   constructor({ log, width = 1024, height = 1024 }) {
     this.#log = log;

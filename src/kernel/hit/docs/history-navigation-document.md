@@ -1,6 +1,6 @@
 # 本地历史导航文档
 
-本文档说明共享历史 DAG、Follow Group 和 Join Cursor 的导航操作。内核模型见[历史 DAG 文档](../../history/docs/history-document.md)。
+本文档说明共享历史 DAG、Follow Group 和 Join Cursor 的导航操作。内核模型见[历史 DAG 文档](history-document.md)。
 
 ## 权威边界
 
@@ -76,10 +76,10 @@ Worker 在这些视图切换后保留 viewport id、尺寸、origin、zoom 与 d
 
 ## 后续展示能力
 
-焦点链、尝试链、DAG 图形编辑、收树、VIP 和 cherry-pick 属于本地展示与交互设计，不是共享一致性的前提，当前未承诺完整实现。它们应建立在 queryHistory 之上，不应重新引入全局 cursor 或撤销改挂。
+焦点链、尝试链、DAG 图形编辑、收树、VIP 和 cherry-pick 属于本地展示与交互设计，不是共享一致性的前提，当前未承诺完整实现。它们应建立在 queryHistory 之上，不应重新引入全局 cursor 或撤销改挂。展示术语与交互设计见[时间回溯树 UI 文档](undo-tree-ui-document.md)。
 
 ## 相关文档
 
-- [历史 DAG 文档](../../history/docs/history-document.md)
+- [历史 DAG 文档](history-document.md)
 - [操作文档](operation-document.md)
 - [demo 文档](../../../demo/config/docs/demo-document.md)

@@ -86,6 +86,6 @@ journaler 订阅操作日志的 append 事件——本地 commit 与远端应用
 
 - [file-structure.md](../../../docs/file-structure.md)
 - [operation-document.md](../../hit/docs/operation-document.md)
-- [history-document.md](../../history/docs/history-document.md)
+- [history-document.md](../../hit/docs/history-document.md)
 - [board-core-document.md](../../board/docs/board-core-document.md)
 - [src/io/README.md](../../../io/README.md)

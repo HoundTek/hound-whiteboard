@@ -58,8 +58,7 @@ Worker 层负责真正的数据与渲染权威：
 - `ViewportCore`：Worker 视口状态、区块缓冲、`ViewportRenderer` 渲染输出
 - `ActiveObjectManager`：交互态对象与动态层关系
 - `kernel/chunk/`：区块、加载器、区块对象管理
-- `kernel/hit/`：操作记录、只增日志与提交边界
-- `kernel/history/`：共享操作 DAG、Follow Group、Join Cursor 与版本投影
+- `kernel/hit/`：操作记录、只增日志、提交边界、共享操作 DAG、Follow Group、Join Cursor 与版本投影
 - `kernel/store/`：会话存储（日志跟随者增量落盘与会话恢复）
 - `renderers/canvas/`：`ViewportRenderer` 与 Worker 侧脏区绘制
 - `host/sync/`：协作同步（`network-coordinator` 协调器、`relay-server` 无状态中继、`amend-forwarder` amend 转发）与周期 digest 对账

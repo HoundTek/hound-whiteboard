@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-import { OperationLog } from "../../hit/operation-log.js";
+import { OperationLog } from "../operation-log.js";
 import { PersistentOperationSet } from "../operation-set.js";
 import { resolveOperationActivation } from "../operation-activation.js";
 import {
   createAddObjectOperation,
   createUndoOperation,
   createRedoOperation,
-} from "../../hit/operation.js";
+} from "../operation.js";
 
 /**
  * 构造增加记录

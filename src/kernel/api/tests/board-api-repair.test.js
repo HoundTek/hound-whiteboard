@@ -6,7 +6,7 @@ import { BoardCore } from "../../board/board-core.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";
 import { CHUNK_LOAD_EVENTS } from "../../chunk/chunk-loader.js";
-import { HistoryGraph } from "../../history/history-graph.js";
+import { HistoryGraph } from "../../hit/history-graph.js";
 
 /**
  * 创建一个端（独立的 BoardCore 与 BoardApi）

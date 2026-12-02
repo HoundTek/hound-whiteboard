@@ -1,12 +1,12 @@
 /**
  * @file Follow group 注册表
  * @description 从历史记录增量派生各组 frontier、汇合写入游标与确定性后继组。
- * @module kernel/history/follow-group-registry
+ * @module kernel/hit/follow-group-registry
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */
 
-import { compareRecords } from "../hit/operation.js";
+import { compareRecords } from "./operation.js";
 import { createJoinCursor } from "./join-cursor.js";
 
 /**
@@ -72,7 +72,7 @@ class FollowGroupRegistry {
 
   /**
    * 构造注册表并按历史图的拓扑版本顺序回放记录
-   * @param {{log: import("../hit/operation-log.js").OperationLog, historyGraph: import("./history-graph.js").HistoryGraph}} options - 操作日志与已恢复历史图
+   * @param {{log: import("./operation-log.js").OperationLog, historyGraph: import("./history-graph.js").HistoryGraph}} options - 操作日志与已恢复历史图
    */
   constructor({ log, historyGraph }) {
     this.#historyGraph = historyGraph;

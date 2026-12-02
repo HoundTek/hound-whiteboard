@@ -1,7 +1,7 @@
 /**
  * @file 共享历史 DAG
  * @description 以持久化操作集合保存普通版本与多父合并版本，提供确定性版本查询。
- * @module kernel/history/history-graph
+ * @module kernel/hit/history-graph
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */

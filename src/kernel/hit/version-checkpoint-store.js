@@ -1,7 +1,7 @@
 /**
  * @file 历史版本检查点存储
  * @description 以版本与操作集根哈希缓存纯数据投影，支持固定检查点和有界 LRU。
- * @module kernel/history/version-checkpoint-store
+ * @module kernel/hit/version-checkpoint-store
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */

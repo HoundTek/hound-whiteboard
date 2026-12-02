@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { PersistentOperationSet } from "../../../kernel/history/operation-set.js";
+import { PersistentOperationSet } from "../../../kernel/hit/operation-set.js";
 import { canApplyPreview, shouldAdvanceView } from "../preview-version-compat.js";
 
 describe("预览版本兼容", () => {

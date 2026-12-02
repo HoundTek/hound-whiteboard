@@ -68,7 +68,7 @@ OperationLog
 
 ## 相关文档
 
-- [历史 DAG 文档](../../history/docs/history-document.md)
+- [历史 DAG 文档](../../hit/docs/history-document.md)
 - [操作文档](../../hit/docs/operation-document.md)
 - [同步层文档](../../../host/sync/docs/sync-document.md)
 - [会话存储文档](../../store/docs/store-document.md)

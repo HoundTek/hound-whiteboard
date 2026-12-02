@@ -1,6 +1,6 @@
 # 操作文档
 
-本文档记录操作模型、提交边界以及 Undo/Redo 在共享历史 DAG 中的语义。版本与投影细则见[历史 DAG 内核文档](../../history/docs/history-document.md)。
+本文档记录操作模型、提交边界以及 Undo/Redo 在共享历史 DAG 中的语义。版本与投影细则见[历史 DAG 内核文档](history-document.md)。
 
 ## 操作层级
 
@@ -79,7 +79,7 @@ flowchart LR
 
 ## 相关文档
 
-- [历史 DAG 内核文档](../../history/docs/history-document.md)
+- [历史 DAG 内核文档](history-document.md)
 - [本地历史导航文档](history-navigation-document.md)
 - [白板投影内核文档](../../projection/docs/projection-document.md)
 - [对象擦除工具文档](../../../ui/devices-dag/tools/eraser/docs/object-eraser-document.md)

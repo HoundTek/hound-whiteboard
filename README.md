@@ -49,8 +49,7 @@ UI Kit 另由 [HoundTek/hound-react-ui-kit](https://github.com/HoundTek/hound-re
 │   │   ├── range/               # 几何
 │   │   ├── chunk/               # 区块（空间分区）
 │   │   ├── board/               # Board 权威状态（BoardCore 静态图 / AOM / render-hooks 缝）
-│   │   ├── hit/                 # 操作记录、只增日志与提交边界
-│   │   ├── history/             # 共享操作 DAG、持久化操作集合与本地历史 cursor
+│   │   ├── hit/                 # 操作记录、只增日志、提交边界、共享操作 DAG 与本地历史 cursor
 │   │   ├── store/               # 会话存储（per-source 日志流与 meta 分片、写权仲裁落盘、恢复）
 │   │   ├── projection/          # 应然/物化投影、增量摘要与局部自愈
 │   │   ├── api/                 # BoardApi 契约面
@@ -257,7 +256,7 @@ CI 流水线定义见 `.github/workflows/ci.yml`，推送到 `master` / `develop
 
 - 核心架构文档（[src/docs/](src/docs/)）：[架构总览](src/docs/core-overview.md)、[核心模块](src/docs/core-modules.md)、[数据模型](src/docs/core-data-model.md)、[输入流](src/docs/core-input-flow.md)、[输入编码](src/docs/core-input-encoding.md)、[运行时边界](src/docs/core-runtime-boundaries.md)、[稳定接口](src/docs/core-stable-interfaces.md)、[文件结构](src/docs/file-structure.md)
 - 渲染：[视口渲染器](src/renderers/canvas/docs/viewport-renderer-document.md)、[视口核心](src/renderers/canvas/docs/viewport-core-document.md)、[渲染调度器](src/renderers/canvas/docs/render-scheduler-document.md)、[Canvas 生命周期](src/renderers/canvas/docs/canvas-lifecycle-document.md)
-- 历史模型：[Follow Group 与 Join Cursor](src/kernel/history/docs/history-document.md)
+- 历史模型：[Follow Group 与 Join Cursor](src/kernel/hit/docs/history-document.md)
 - 协作同步：[src/host/sync/docs/sync-document.md](src/host/sync/docs/sync-document.md)
 - CLI：[src/cli/docs/cli-document.md](src/cli/docs/cli-document.md)
 - 模块文档：各核心模块的 `docs/` 目录下有 `*-document.md`（如 `src/kernel/board/docs/`、`src/ui/devices-dag/docs/`）

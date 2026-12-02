@@ -7,7 +7,7 @@
  */
 
 import { BOARD_API_ROUTES } from "./board-api-routes.js";
-import { PersistentOperationSet } from "../history/operation-set.js";
+import { PersistentOperationSet } from "../hit/operation-set.js";
 import {
   collectRecordChunkIds,
   collectRedoTransitionRecords,
@@ -54,7 +54,7 @@ function ensureTransitionResident(boardCore, records) {
  * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
  * @param {string} route - RPC route 名
  * @param {Object} [params={}] - RPC 参数
- * @param {import("../history/operation-set.js").PersistentOperationSet} [operationSet] - 当前游标操作集
+ * @param {import("../hit/operation-set.js").PersistentOperationSet} [operationSet] - 当前游标操作集
  * @returns {Promise<(() => void)|null>} 临时 loader 的释放函数；缓存或无需加载时为 null
  */
 async function prepareRouteResidency(boardCore, route, params = {}, operationSet) {

@@ -21,7 +21,7 @@ import { hashString } from "../utils/hash.js";
 /**
  * 操作日志
  * @description
- * hit 的 append-only 操作日志，全量分子操作记录的权威载体：树与 HEAD 均由日志派生。
+ * hit 的 append-only 操作日志，全量分子操作记录的权威载体：History DAG 与本地 cursor 均由日志派生。
  * 日志只增不删；追加时校验记录，并把守各 source 的 id 序号连续递增（自增 id 即日志顺序）。
  * @class
  * @author Zhou Chenyu

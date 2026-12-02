@@ -1,7 +1,7 @@
 /**
  * @file 对象快照空间索引
  * @description 以区块和固定网格索引对象包围矩形，支持局部相交候选查询与增量替换。
- * @module kernel/history/snapshot-spatial-index
+ * @module kernel/hit/snapshot-spatial-index
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */

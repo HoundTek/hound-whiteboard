@@ -1,7 +1,7 @@
 /**
  * @file 历史版本节点
  * @description 定义由持久化操作集合与父版本列表构成的不可变版本节点。
- * @module kernel/history/version-node
+ * @module kernel/hit/version-node
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */

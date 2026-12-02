@@ -12,7 +12,7 @@ import {
   compareRecords,
   WHITEBOARD_OPERATION_TYPES,
 } from "../../hit/operation.js";
-import { resolveOperationActivation } from "../../history/operation-activation.js";
+import { resolveOperationActivation } from "../../hit/operation-activation.js";
 import { Chunk } from "../../chunk/chunk.js";
 
 /**

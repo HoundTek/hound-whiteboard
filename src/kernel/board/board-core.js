@@ -18,7 +18,7 @@ import { ActiveObjectManager } from "./active-object-manager.js";
 import { createDefaultAomRenderHooks } from "./aom-render-hooks.js";
 import { OperationLog } from "../hit/operation-log.js";
 import { HitCommitter } from "../hit/hit-committer.js";
-import { HistoryGraph } from "../history/history-graph.js";
+import { HistoryGraph } from "../hit/history-graph.js";
 import { compareRecords } from "../hit/operation.js";
 import {
   CHUNK_LOAD_EVENTS,

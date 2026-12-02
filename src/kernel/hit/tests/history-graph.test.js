@@ -2,7 +2,7 @@
 
 import { HistoryGraph } from "../history-graph.js";
 import { BoardCore } from "../../board/board-core.js";
-import { createAddObjectOperation } from "../../hit/operation.js";
+import { createAddObjectOperation } from "../operation.js";
 import { PersistentOperationSet } from "../operation-set.js";
 
 /**
