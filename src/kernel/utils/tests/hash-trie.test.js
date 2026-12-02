@@ -17,6 +17,16 @@ function build(entries) {
 }
 
 describe("HashTrie", () => {
+  test("clone 共享初始结构，后续写入互不影响", () => {
+    const original = new HashTrie();
+    original.set("a", "old");
+    const clone = original.clone();
+    clone.set("a", "new");
+    clone.set("b", "other");
+    clone.delete("a");
+    expect(original.get("a")).toBe("old");
+    expect(original.get("b")).toBeUndefined();
+  });
   test("插入顺序不影响根，更新与删除等价于重建", () => {
     const left = build({ a: "01", b: "02", c: "03" });
     const right = build({ c: "03", a: "01", b: "02" });

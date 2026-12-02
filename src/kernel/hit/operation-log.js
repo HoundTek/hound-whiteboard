@@ -12,6 +12,7 @@ import {
   compareTimeMarks,
   validateOperation,
   normalizeOperationRecord,
+  OPERATION_TYPES,
 } from "./operation.js";
 import { canonicalJson } from "../utils/canonical-json.js";
 import { HashTrie } from "../utils/hash-trie.js";
@@ -49,6 +50,12 @@ class OperationLog {
    * @type {Map<string, import("./operation.js").OperationRecord[]>}
    */
   #bySupraId = new Map();
+
+  /**
+   * 超分子 id 到闭合记录的索引
+   * @type {Map<string, import("./operation.js").OperationRecord>}
+   */
+  #closeBySupraId = new Map();
 
   /**
    * 分子 id 索引（molId -> 成员记录，按追加序；多对象手势的分子含多条记录）
@@ -177,6 +184,9 @@ class OperationLog {
       members.push(record);
       this.#byMol.set(record.molId, members);
     }
+    if (record.type === OPERATION_TYPES.CLOSE_SUPRA) {
+      this.#closeBySupraId.set(record.payload.supraId, record);
+    }
     this.#nextSeq.set(record.source, expected + 1);
     this.#lastTime.set(record.source, record.time);
     const previousHash = this.#sourceHashes.get(record.source) ?? "";
@@ -240,6 +250,15 @@ class OperationLog {
    */
   getSupraIdMembers(supraId) {
     return [...(this.#bySupraId.get(supraId) ?? [])];
+  }
+
+  /**
+   * 取三级容器超分子的闭合记录
+   * @param {string} supraId - 超分子 id
+   * @returns {?import("./operation.js").OperationRecord} 闭合记录；尚未闭合时为 null
+   */
+  getSupraClose(supraId) {
+    return this.#closeBySupraId.get(supraId) ?? null;
   }
 
   /**

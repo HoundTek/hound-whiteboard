@@ -1,0 +1,620 @@
+/**
+ * @file 历史版本投影
+ * @description 以操作集和增量记录索引计算版本板面，合并时只重算受影响对象与区块。
+ * @module kernel/history/history-projection
+ * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
+ */
+
+import { DerivedBoardProjection } from "../projection/derived-board-projection.js";
+import { PersistentOperationSet } from "./operation-set.js";
+import { getUndoTargetOperationIds, resolveOperationActivation } from "./operation-activation.js";
+import { OPERATION_TYPES, WHITEBOARD_OPERATION_TYPES, compareRecords } from "../hit/operation.js";
+import { getSerializedObjectWorldRect } from "../objects/object-geometry.js";
+import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
+import { intersectsRanges } from "../range/index.js";
+
+/** 分析缓存的最大版本数。 */
+const ANALYSIS_CACHE_LIMIT = 32;
+
+/**
+ * 历史版本投影器
+ * @class
+ * @author Zhou Chenyu
+ */
+class HistoryProjection {
+  /**
+   * 操作日志
+   * @type {import("../hit/operation-log.js").OperationLog}
+   * @private
+   */
+  #log;
+
+  /**
+   * 区块边长
+   * @type {number}
+   * @private
+   */
+  #width;
+
+  /**
+   * 区块边长
+   * @type {number}
+   * @private
+   */
+  #height;
+
+  /**
+   * 已建立索引的记录 id
+   * @type {Set<string>}
+   * @private
+   */
+  #indexedIds = new Set();
+
+  /**
+   * 对象 id 到相关操作 id 的索引
+   * @type {Map<string, Set<string>>}
+   * @private
+   */
+  #byObject = new Map();
+
+  /**
+   * 区块 id 到相关操作 id 的索引
+   * @type {Map<number, Set<string>>}
+   * @private
+   */
+  #byChunk = new Map();
+
+  /**
+   * 缺失目标记录 id 到等待重索引记录的映射
+   * @type {Map<string, Set<string>>}
+   * @private
+   */
+  #waitingForOperation = new Map();
+
+  /**
+   * 未闭合目标超分子 id 到等待重索引记录的映射
+   * @type {Map<string, Set<string>>}
+   * @private
+   */
+  #waitingForSupra = new Map();
+
+  /**
+   * 新目标到达后等待局部重算的语义记录
+   * @type {Set<string>}
+   * @private
+   */
+  #pendingReindexedIds = new Set();
+
+  /**
+   * operationSetRoot 到投影分析的缓存
+   * @type {Map<string, {projection: DerivedBoardProjection, latestWorkBySource: Map<string, Object>}>}
+   * @private
+   */
+  #analysisCache = new Map();
+
+  /**
+   * 构造历史投影器
+   * @param {{log: import("../hit/operation-log.js").OperationLog, width?: number, height?: number}} options - 日志与区块边长
+   */
+  constructor({ log, width = 1024, height = 1024 }) {
+    this.#log = log;
+    this.#width = width;
+    this.#height = height;
+    log.onAppend((record) => {
+      const reindexedIds = new Set();
+      this.#indexedIds.add(record.id);
+      this.#indexRecord(record, reindexedIds);
+      for (const id of reindexedIds) this.#pendingReindexedIds.add(id);
+    });
+  }
+
+  /**
+   * 从完整操作集计算版本投影
+   * @param {PersistentOperationSet} operationSet - 操作集合
+   * @returns {DerivedBoardProjection} 版本投影
+   */
+  project(operationSet) {
+    return this.#analysisFor(operationSet).projection;
+  }
+
+  /**
+   * 以已有版本为底座，只重算新操作影响的对象与区块
+   * @param {Object} baseVersion - 基线版本
+   * @param {PersistentOperationSet} incomingSet - 合并后的操作集合
+   * @param {{onLayerObjects?: (objectIds: Set<string>) => void}} [options] - 层序影响范围回调
+   * @returns {DerivedBoardProjection} 合并投影
+   */
+  projectChangedObjects(baseVersion, incomingSet, { onLayerObjects } = {}) {
+    const reindexedIds = new Set(this.#pendingReindexedIds);
+    this.#pendingReindexedIds.clear();
+    const baseSet = baseVersion.operationSet;
+    const baseAnalysis = this.#analysisFor(baseSet);
+    const latestWorkBySource = new Map(baseAnalysis.latestWorkBySource);
+    const objectIds = new Set();
+    const incomingRecords = [];
+    for (const id of incomingSet.difference(baseSet)) {
+      const record = this.#log.get(id);
+      if (!record) continue;
+      incomingRecords.push(record);
+      this.#collectObjectsForWork(latestWorkBySource, record);
+      for (const objectId of this.#objectIdsForRecord(record)) objectIds.add(objectId);
+    }
+    for (const id of reindexedIds) {
+      const record = this.#log.get(id);
+      if (!record) continue;
+      incomingRecords.push(record);
+      for (const objectId of this.#objectIdsForRecord(record)) objectIds.add(objectId);
+    }
+    const crossesRestoreBaseline = baseAnalysis.latestRestore !== null && incomingRecords
+      .some((record) => compareRecords(record, baseAnalysis.latestRestore) < 0);
+    if (
+      crossesRestoreBaseline ||
+      incomingRecords.some((record) => record.type === OPERATION_TYPES.RESTORE_VERSION)
+    ) {
+      return this.#analysisFor(incomingSet).projection;
+    }
+    const stateObjectIds = new Set(objectIds);
+    this.#includeLayerDependencies(objectIds, baseAnalysis.projection, incomingRecords, baseAnalysis.spatialIndex);
+    onLayerObjects?.(objectIds);
+    const layerTransition = this.#layerTransitionsForObjects(
+      objectIds,
+      baseSet,
+      incomingSet,
+      baseAnalysis.latestWorkBySource,
+      latestWorkBySource,
+    );
+    if ([...layerTransition.removed, ...layerTransition.added, ...layerTransition.remaining]
+      .some((record) => record.type === OPERATION_TYPES.RESTORE_VERSION)) {
+      return this.#analysisFor(incomingSet).projection;
+    }
+    const result = baseAnalysis.projection.clone();
+    for (const objectId of stateObjectIds) {
+      result.replaceObject(objectId, this.#analysisForObject(objectId, incomingSet, latestWorkBySource));
+    }
+    result.applyLayerTransition(layerTransition);
+    const spatialIndex = result.getSpatialIndex();
+    this.#cacheAnalysis(incomingSet.rootHash, {
+      projection: result,
+      latestWorkBySource,
+      spatialIndex,
+      latestRestore: baseAnalysis.latestRestore,
+    });
+    return result;
+  }
+
+  /**
+   * 补齐记录显式邻居、图边与几何相交对象的层序依赖
+   * @param {Set<string>} objectIds - 直接受影响对象 id
+   * @param {DerivedBoardProjection} baseProjection - 基准投影
+   * @param {Object[]} records - 新增或重索引记录
+   * @param {SnapshotSpatialIndex} spatialIndex - 基准空间索引
+   * @returns {void}
+   * @private
+   */
+  #includeLayerDependencies(objectIds, baseProjection, records, spatialIndex) {
+    const snapshots = [];
+    for (const record of records) {
+      snapshots.push(record.payload?.data, record.payload?.before, record.payload?.after);
+      if (record.type === OPERATION_TYPES.UNDO || record.type === OPERATION_TYPES.REDO) {
+        const undo = record.type === OPERATION_TYPES.UNDO
+          ? record
+          : this.#log.get(record.payload.targetUndoId);
+        if (undo) {
+          for (const targetId of getUndoTargetOperationIds(undo, this.#log)) {
+            const target = this.#log.get(targetId);
+            snapshots.push(target?.payload?.data, target?.payload?.before, target?.payload?.after);
+          }
+        }
+      }
+      const chunks = record.payload?.chunks;
+      const entries = Array.isArray(chunks) ? chunks : [...(chunks?.before ?? []), ...(chunks?.after ?? [])];
+      for (const entry of entries) {
+        for (const id of entry.below ?? []) objectIds.add(id);
+        for (const id of entry.above ?? []) objectIds.add(id);
+      }
+    }
+    for (const snapshot of snapshots) {
+      if (!snapshot) continue;
+      let rect;
+      try {
+        rect = getSerializedObjectWorldRect(snapshot);
+      } catch {
+        // 属性 patch 不包含完整几何时，仅使用显式区块字段
+        continue;
+      }
+      if (!rect) continue;
+      const covered = ChunkObjectManager.calculateCoveredChunkIdsForRange(rect, this.#width, this.#height);
+      for (const chunkId of covered) {
+        for (const objectId of spatialIndex.query(chunkId, rect)) {
+          if (objectIds.has(objectId)) continue;
+          const otherRect = getSerializedObjectWorldRect(baseProjection.getObject(objectId).data);
+          if (otherRect && intersectsRanges(rect, otherRect)) objectIds.add(objectId);
+        }
+      }
+    }
+    const graphs = baseProjection.getGraphEntries();
+    for (const objectId of objectIds) {
+      for (const [, graph] of graphs) {
+        if (!graph.hasNode(objectId)) continue;
+        for (const id of graph.neighbors(objectId)) objectIds.add(id);
+        for (const id of graph.predecessors(objectId)) objectIds.add(id);
+      }
+    }
+  }
+
+  /**
+   * 计算受影响对象的层序激活差异
+   * @param {Set<string>} objectIds - 受影响对象 id
+   * @param {PersistentOperationSet} baseSet - 基准操作集合
+   * @param {PersistentOperationSet} incomingSet - 合并操作集合
+   * @param {Map<string, Object>} baseWorkBySource - 基准来源工作索引
+   * @param {Map<string, Object>} latestWorkBySource - 合并非源工作索引
+   * @returns {{removed: Object[], added: Object[], remaining: Object[], baseLocations: Map<string, "objects"|"trash"|"absent">}} 层序过渡与基准对象位置
+   * @private
+   */
+  #layerTransitionsForObjects(objectIds, baseSet, incomingSet, baseWorkBySource, latestWorkBySource) {
+    const removed = [];
+    const added = [];
+    const remaining = [];
+    let needsRemaining = false;
+    for (const objectId of objectIds) {
+      let baseEvents = new PersistentOperationSet();
+      let incomingEvents = new PersistentOperationSet();
+      for (const id of this.#byObject.get(objectId) ?? []) {
+        if (baseSet.has(id)) baseEvents = baseEvents.add(id);
+        if (incomingSet.has(id)) incomingEvents = incomingEvents.add(id);
+      }
+      const baseActive = resolveOperationActivation(baseEvents, this.#log, baseWorkBySource);
+      const incomingActive = resolveOperationActivation(incomingEvents, this.#log, latestWorkBySource);
+      for (const id of incomingEvents.ids()) {
+        const record = this.#log.get(id);
+        if (!record) continue;
+        const wasActive = baseEvents.has(id) && baseActive.get(id) === true;
+        const isActive = incomingActive.get(id) === true;
+        if (wasActive !== isActive) {
+          (isActive ? added : removed).push(record);
+          if (!isActive && record.type === OPERATION_TYPES.MODIFY_OBJECT) needsRemaining = true;
+        }
+        if (
+          isActive &&
+          wasActive === isActive &&
+          WHITEBOARD_OPERATION_TYPES.includes(record.type)
+        ) {
+          remaining.push(record);
+        }
+      }
+    }
+    for (const records of [removed, added, remaining]) records.sort(compareRecords);
+    const additionsAreLatest = added.length === 0 || remaining.length === 0 ||
+      compareRecords(added[0], remaining.at(-1)) > 0;
+    if (!needsRemaining && additionsAreLatest) remaining.length = 0;
+    const baseLocations = new Map([...objectIds].map((objectId) => [
+      objectId,
+      this.#analysisFor(baseSet).projection.getObject(objectId).location,
+    ]));
+    return { removed, added, remaining, baseLocations };
+  }
+
+  /**
+   * 从检查点和尾部操作恢复版本投影
+   * @param {{versionId: string, operationSet: PersistentOperationSet, operationSetRoot: string, projection: DerivedBoardProjection}} checkpoint - 检查点
+   * @param {Object[]} tailOperations - 检查点之后的操作记录
+   * @returns {DerivedBoardProjection} 恢复后的投影
+   */
+  repairFrom(checkpoint, tailOperations) {
+    if (checkpoint.operationSet.rootHash !== checkpoint.operationSetRoot) {
+      throw new Error(`检查点操作集根不匹配：${checkpoint.versionId}`);
+    }
+    if (tailOperations.length === 0) return checkpoint.projection.clone();
+    let fullSet = checkpoint.operationSet;
+    for (const record of tailOperations) fullSet = fullSet.add(record.id);
+    return this.projectChangedObjects({ operationSet: checkpoint.operationSet }, fullSet);
+  }
+
+  /**
+   * 取得或创建完整版本分析
+   * @param {PersistentOperationSet} operationSet - 操作集合
+   * @returns {{projection: DerivedBoardProjection, latestWorkBySource: Map<string, Object>}} 分析结果
+   * @private
+   */
+  #analysisFor(operationSet) {
+    const cached = this.#analysisCache.get(operationSet.rootHash);
+    if (cached !== undefined) return cached;
+    this.#ensureIndexed(operationSet);
+    const records = this.#recordsForSet(operationSet);
+    const active = resolveOperationActivation(operationSet, this.#log);
+    const activeRecords = records.filter((record) =>
+      WHITEBOARD_OPERATION_TYPES.includes(record.type) && active.get(record.id) === true,
+    );
+    const projection = new DerivedBoardProjection({ width: this.#width, height: this.#height });
+    projection.rebuild(activeRecords);
+    const latestWorkBySource = new Map();
+    for (const record of records) this.#collectObjectsForWork(latestWorkBySource, record);
+    const spatialIndex = projection.getSpatialIndex();
+    const latestRestore = activeRecords
+      .filter((record) => record.type === OPERATION_TYPES.RESTORE_VERSION)
+      .at(-1) ?? null;
+    const analysis = { projection, latestWorkBySource, spatialIndex, latestRestore };
+    this.#cacheAnalysis(operationSet.rootHash, analysis);
+    return analysis;
+  }
+
+  /**
+   * 计算单个对象的最终投影
+   * @param {string} objectId - 对象 id
+   * @param {PersistentOperationSet} operationSet - 操作集合
+   * @param {Map<string, Object>} latestWorkBySource - 各来源最新对象工作
+   * @returns {Object} 对象投影
+   * @private
+   */
+  #analysisForObject(objectId, operationSet, latestWorkBySource) {
+    let events = new PersistentOperationSet();
+    for (const id of this.#byObject.get(objectId) ?? []) {
+      if (operationSet.has(id)) events = events.add(id);
+    }
+    const active = resolveOperationActivation(events, this.#log, latestWorkBySource);
+    const records = events.ids()
+      .map((id) => this.#log.get(id))
+      .filter(Boolean)
+      .filter((record) => WHITEBOARD_OPERATION_TYPES.includes(record.type) && active.get(record.id) === true)
+      .sort(compareRecords);
+    const projection = new DerivedBoardProjection({
+      width: this.#width,
+      height: this.#height,
+      includeLayers: false,
+    });
+    projection.rebuild(records);
+    return projection.getObject(objectId);
+  }
+
+  /**
+   * 重算单个区块的静态图
+   * @param {number} chunkId - 区块 id
+   * @param {PersistentOperationSet} operationSet - 操作集合
+   * @param {Map<string, Object>} latestWorkBySource - 各来源最新对象工作
+   * @returns {import("../utils/directed-graph.js").DirectedGraph|undefined} 静态图
+   * @private
+   */
+  #analysisForChunk(chunkId, operationSet, latestWorkBySource) {
+    let events = new PersistentOperationSet();
+    for (const id of this.#byChunk.get(chunkId) ?? []) {
+      if (operationSet.has(id)) events = events.add(id);
+    }
+    const active = resolveOperationActivation(events, this.#log, latestWorkBySource);
+    const records = events.ids()
+      .map((id) => this.#log.get(id))
+      .filter(Boolean)
+      .filter((record) => WHITEBOARD_OPERATION_TYPES.includes(record.type) && active.get(record.id) === true)
+      .sort(compareRecords);
+    const projection = new DerivedBoardProjection({
+      width: this.#width,
+      height: this.#height,
+      getSnapshot: (objectId) => this.#analysisForObject(objectId, operationSet, latestWorkBySource).data,
+    });
+    projection.rebuild(records);
+    return projection.getGraph(chunkId);
+  }
+
+  /**
+   * 导出操作集中的排序记录
+   * @param {PersistentOperationSet} operationSet - 操作集合
+   * @returns {Object[]} 操作记录
+   * @private
+   */
+  #recordsForSet(operationSet) {
+    return operationSet.ids().map((id) => this.#log.get(id)).filter(Boolean).sort(compareRecords);
+  }
+
+  /**
+   * 缓存版本分析
+   * @param {string} rootHash - 操作集根哈希
+   * @param {{projection: DerivedBoardProjection, latestWorkBySource: Map<string, Object>}} analysis - 分析结果
+   * @returns {void}
+   * @private
+   */
+  #cacheAnalysis(rootHash, analysis) {
+    this.#analysisCache.delete(rootHash);
+    this.#analysisCache.set(rootHash, analysis);
+    if (this.#analysisCache.size > ANALYSIS_CACHE_LIMIT) {
+      this.#analysisCache.delete(this.#analysisCache.keys().next().value);
+    }
+  }
+
+  /**
+   * 为操作集补齐增量索引
+   * @param {PersistentOperationSet} operationSet - 操作集合
+   * @returns {Set<string>} 因新目标到达而需要重新求值的记录 id
+   * @private
+   */
+  #ensureIndexed(operationSet) {
+    const reindexedIds = new Set();
+    for (const id of operationSet.ids()) {
+      if (this.#indexedIds.has(id)) continue;
+      const record = this.#log.get(id);
+      if (!record) continue;
+      this.#indexedIds.add(id);
+      this.#indexRecord(record, reindexedIds);
+    }
+    return reindexedIds;
+  }
+
+  /**
+   * 为一条记录建立对象与区块索引，并唤醒等待该记录的语义目标
+   * @param {Object} record - 操作记录
+   * @param {Set<string>} reindexedIds - 被唤醒的记录 id 集合
+   * @returns {void}
+   * @private
+   */
+  #indexRecord(record, reindexedIds) {
+    for (const objectId of this.#objectIdsForRecord(record)) {
+      const ids = this.#byObject.get(objectId) ?? new Set();
+      ids.add(record.id);
+      this.#byObject.set(objectId, ids);
+    }
+    for (const chunkId of this.#chunkIdsForRecord(record)) {
+      const ids = this.#byChunk.get(chunkId) ?? new Set();
+      ids.add(record.id);
+      this.#byChunk.set(chunkId, ids);
+    }
+    this.#reindexWaiting(this.#waitingForOperation, record.id, reindexedIds, true);
+    const supraId = record.type === OPERATION_TYPES.CLOSE_SUPRA
+      ? record.payload.supraId
+      : record.supraId;
+    if (typeof supraId === "string") {
+      this.#reindexWaiting(
+        this.#waitingForSupra,
+        supraId,
+        reindexedIds,
+        record.type === OPERATION_TYPES.CLOSE_SUPRA,
+      );
+    }
+    if (record.type !== OPERATION_TYPES.UNDO && record.type !== OPERATION_TYPES.REDO) return;
+    const undo = record.type === OPERATION_TYPES.UNDO
+      ? record
+      : this.#log.get(record.payload.targetUndoId);
+    if (!undo) {
+      this.#addWaitingRecord(this.#waitingForOperation, record.payload.targetUndoId, record.id);
+      return;
+    }
+    for (const targetId of getUndoTargetOperationIds(undo, this.#log)) {
+      if (!this.#log.has(targetId)) {
+        this.#addWaitingRecord(this.#waitingForOperation, targetId, record.id);
+      }
+    }
+    if (typeof undo.payload?.targetSupraId === "string") {
+      if (this.#log.getSupraClose(undo.payload.targetSupraId) === null) {
+        this.#addWaitingRecord(this.#waitingForSupra, undo.payload.targetSupraId, record.id);
+      }
+    }
+  }
+
+  /**
+   * 登记一条等待目标到达后重索引的记录
+   * @param {Map<string, Set<string>>} waiting - 反向等待索引
+   * @param {string} targetId - 目标记录或超分子 id
+   * @param {string} recordId - 等待记录 id
+   * @returns {void}
+   * @private
+   */
+  #addWaitingRecord(waiting, targetId, recordId) {
+    if (typeof targetId !== "string" || targetId === "") return;
+    const ids = waiting.get(targetId) ?? new Set();
+    ids.add(recordId);
+    waiting.set(targetId, ids);
+  }
+
+  /**
+   * 重建等待当前目标的记录索引
+   * @param {Map<string, Set<string>>} waiting - 反向等待索引
+   * @param {string} targetId - 已到达的目标 id
+   * @param {Set<string>} reindexedIds - 被唤醒的记录 id 集合
+   * @param {boolean} remove - 是否移除该目标的等待项
+   * @returns {void}
+   * @private
+   */
+  #reindexWaiting(waiting, targetId, reindexedIds, remove) {
+    const ids = waiting.get(targetId);
+    if (ids === undefined) return;
+    if (remove) waiting.delete(targetId);
+    for (const id of ids) {
+      const record = this.#log.get(id);
+      if (!record) continue;
+      reindexedIds.add(id);
+      this.#indexRecord(record, reindexedIds);
+    }
+  }
+
+  /**
+   * 读取记录直接及语义关联的对象 id
+   * @param {Object} record - 操作记录
+   * @returns {Set<string>} 对象 id 集合
+   * @private
+   */
+  #objectIdsForRecord(record) {
+    const ids = new Set();
+    if (typeof record.payload?.objectId === "string") ids.add(record.payload.objectId);
+    if (record.type === OPERATION_TYPES.RESTORE_VERSION) {
+      for (const data of record.payload.snapshot?.objects ?? []) ids.add(data.id);
+      for (const entry of record.payload.snapshot?.trash ?? []) ids.add(entry.data.id);
+    }
+    if (record.type === OPERATION_TYPES.UNDO || record.type === OPERATION_TYPES.REDO) {
+      const undo = record.type === OPERATION_TYPES.UNDO ? record : this.#log.get(record.payload.targetUndoId);
+      if (undo) {
+        for (const targetId of getUndoTargetOperationIds(undo, this.#log)) {
+          const target = this.#log.get(targetId);
+          if (typeof target?.payload?.objectId === "string") ids.add(target.payload.objectId);
+        }
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * 读取记录直接及语义关联的区块 id
+   * @param {Object} record - 操作记录
+   * @returns {Set<number>} 区块 id 集合
+   * @private
+   */
+  #chunkIdsForRecord(record) {
+    const ids = new Set();
+    const add = (value) => {
+      const id = Number(value);
+      if (Number.isInteger(id) && id > 0) ids.add(id);
+    };
+    add(record.payload?.chunkId);
+    const addChunks = (chunks) => {
+      for (const entry of chunks ?? []) add(entry.chunkId);
+    };
+    if (Array.isArray(record.payload?.chunks)) {
+      addChunks(record.payload.chunks);
+    } else if (record.payload?.chunks && typeof record.payload.chunks === "object") {
+      addChunks(record.payload.chunks.before);
+      addChunks(record.payload.chunks.after);
+    }
+    for (const snapshot of [record.payload?.data, record.payload?.before, record.payload?.after]) {
+      if (!snapshot) continue;
+      try {
+        const rect = getSerializedObjectWorldRect(snapshot);
+        if (!rect) continue;
+        for (const id of ChunkObjectManager.calculateCoveredChunkIdsForRange(rect, this.#width, this.#height)) {
+          ids.add(id);
+        }
+      } catch {
+        // 非完整对象快照不包含几何时，仅使用显式区块字段
+      }
+    }
+    if (record.type === OPERATION_TYPES.RESTORE_VERSION) {
+      for (const metadata of record.payload.snapshot?.chunkMetadataList ?? []) add(metadata.chunkId);
+    }
+    if (record.type === OPERATION_TYPES.UNDO || record.type === OPERATION_TYPES.REDO) {
+      const undo = record.type === OPERATION_TYPES.UNDO ? record : this.#log.get(record.payload.targetUndoId);
+      if (undo) {
+        for (const targetId of getUndoTargetOperationIds(undo, this.#log)) {
+          const target = this.#log.get(targetId);
+          if (target) {
+            for (const id of this.#chunkIdsForRecord(target)) ids.add(id);
+          }
+        }
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * 更新各来源最新对象工作
+   * @param {Map<string, Object>} latestWorkBySource - 工作索引
+   * @param {Object} record - 操作记录
+   * @returns {void}
+   * @private
+   */
+  #collectObjectsForWork(latestWorkBySource, record) {
+    if (!WHITEBOARD_OPERATION_TYPES.includes(record.type)) return;
+    const previous = latestWorkBySource.get(record.source);
+    if (previous === undefined || compareRecords(previous, record) < 0) {
+      latestWorkBySource.set(record.source, record);
+    }
+  }
+}
+
+export { HistoryProjection };

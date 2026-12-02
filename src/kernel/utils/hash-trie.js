@@ -76,6 +76,24 @@ class HashTrie {
   #root = createNode(0);
 
   /**
+   * 写入前是否复制路径节点
+   * @type {boolean}
+   * @private
+   */
+  #copyOnWrite = false;
+
+  /**
+   * 创建共享初始结构的写入时复制副本
+   * @returns {HashTrie} 独立可写副本
+   */
+  clone() {
+    const clone = new HashTrie();
+    clone.#root = this.#root;
+    clone.#copyOnWrite = true;
+    return clone;
+  }
+
+  /**
    * 根哈希
    * @type {string}
    */
@@ -112,7 +130,8 @@ class HashTrie {
    * @returns {void}
    */
   delete(key) {
-    const path = this.#locate(key);
+    if (this.get(key) === undefined) return;
+    const path = this.#locate(key, true);
     if (path.leaf === null || !path.leaf.entries.has(key)) return;
     path.leaf.entries.delete(key);
     for (let depth = HASH_PATH_DEPTH; depth > 0; depth -= 1) {
@@ -165,14 +184,29 @@ class HashTrie {
    */
   #locate(key, create = false) {
     const parts = hashString(key).split("");
-    const nodes = [this.#root];
     let current = this.#root;
+    if (create && this.#copyOnWrite) {
+      current = {
+        ...current,
+        children: new Map(current.children),
+        entries: current.entries === null ? null : new Map(current.entries),
+      };
+      this.#root = current;
+    }
+    const nodes = [current];
     for (let depth = 0; depth < HASH_PATH_DEPTH; depth += 1) {
       const part = parts[depth];
       let next = current.children.get(part);
       if (next === undefined) {
         if (!create) return { nodes, parts, leaf: null };
         next = createNode(depth + 1);
+        current.children.set(part, next);
+      } else if (create && this.#copyOnWrite) {
+        next = {
+          ...next,
+          children: new Map(next.children),
+          entries: next.entries === null ? null : new Map(next.entries),
+        };
         current.children.set(part, next);
       }
       nodes.push(next);

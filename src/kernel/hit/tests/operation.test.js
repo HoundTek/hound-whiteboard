@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 import {
   OPERATION_TYPES,
-  OPERATION_EFFECT_KINDS,
   WHITEBOARD_OPERATION_TYPES,
-  TREE_OPERATION_TYPES,
-  getOperationEffectKind,
   makeOperationId,
   parseOperationId,
   compareTimeMarks,
@@ -13,9 +10,9 @@ import {
   createDeleteObjectOperation,
   createChooseObjectOperation,
   createUnchooseObjectOperation,
-  createMoveHeadOperation,
   createUndoOperation,
   createRedoOperation,
+  createBranchGroupOperation,
   validateOperation,
 } from "../operation.js";
 
@@ -65,25 +62,81 @@ describe("时间标记比较（时钟环）", () => {
 });
 
 describe("操作类型分类", () => {
-  test("对象级与树级覆盖全部九种类型", () => {
-    expect(WHITEBOARD_OPERATION_TYPES).toHaveLength(5);
-    expect(TREE_OPERATION_TYPES).toHaveLength(4);
-    expect([...WHITEBOARD_OPERATION_TYPES, ...TREE_OPERATION_TYPES].sort()).toEqual(
-      Object.values(OPERATION_TYPES).sort(),
-    );
+  test("白板操作与历史控制操作使用统一记录模型", () => {
+    expect(WHITEBOARD_OPERATION_TYPES).toHaveLength(6);
+    expect(Object.values(OPERATION_TYPES)).toHaveLength(11);
+    expect(WHITEBOARD_OPERATION_TYPES).not.toContain(OPERATION_TYPES.UNDO);
+    expect(WHITEBOARD_OPERATION_TYPES).not.toContain(OPERATION_TYPES.REDO);
+    expect(WHITEBOARD_OPERATION_TYPES).not.toContain(OPERATION_TYPES.BRANCH_GROUP);
+  });
+});
+
+describe("follow group 元数据", () => {
+  test("groupId 缺省为 main", () => {
+    const record = createRedoOperation({
+      ...BASE_FIELDS,
+      targetUndoId: "alice/op-2",
+    });
+    expect(record.groupId).toBe("main");
   });
 
-  test("作用类别映射", () => {
-    expect(getOperationEffectKind(OPERATION_TYPES.ADD_OBJECT)).toBe(OPERATION_EFFECT_KINDS.APPEND_NODE);
-    expect(getOperationEffectKind(OPERATION_TYPES.MODIFY_OBJECT)).toBe(OPERATION_EFFECT_KINDS.APPEND_NODE);
-    expect(getOperationEffectKind(OPERATION_TYPES.DELETE_OBJECT)).toBe(OPERATION_EFFECT_KINDS.APPEND_NODE);
-    expect(getOperationEffectKind(OPERATION_TYPES.CHOOSE_OBJECT)).toBe(OPERATION_EFFECT_KINDS.APPEND_NODE);
-    expect(getOperationEffectKind(OPERATION_TYPES.UNCHOOSE_OBJECT)).toBe(OPERATION_EFFECT_KINDS.APPEND_NODE);
-    expect(getOperationEffectKind(OPERATION_TYPES.MOVE_HEAD)).toBe(OPERATION_EFFECT_KINDS.MOVE_HEAD);
-    expect(getOperationEffectKind(OPERATION_TYPES.REDO)).toBe(OPERATION_EFFECT_KINDS.REATTACH);
-    expect(getOperationEffectKind(OPERATION_TYPES.UNDO)).toBe(OPERATION_EFFECT_KINDS.REATTACH);
-    expect(getOperationEffectKind(OPERATION_TYPES.CLOSE_SUPRA)).toBe(OPERATION_EFFECT_KINDS.FOLD);
-    expect(getOperationEffectKind("nope")).toBeNull();
+  test("显式 null 表示未分组本地工作并可 JSON 往返", () => {
+    const record = createRedoOperation({
+      ...BASE_FIELDS,
+      groupId: null,
+      targetUndoId: "alice/op-2",
+    });
+    expect(record.groupId).toBeNull();
+    expect(JSON.parse(JSON.stringify(record))).toEqual(record);
+  });
+
+  test("非法 groupId 被拒绝", () => {
+    const record = createRedoOperation({
+      ...BASE_FIELDS,
+      targetUndoId: "alice/op-2",
+    });
+    for (const groupId of ["", 1, {}, []]) {
+      expect(validateOperation({ ...record, groupId })).toContain(
+        "groupId 必须是非空字符串或 null",
+      );
+    }
+  });
+
+  test("branch-group 携带来源组与目标版本且无白板效果", () => {
+    const record = createBranchGroupOperation({
+      ...BASE_FIELDS,
+      groupId: "group:alice/op-3",
+      originGroupId: "main",
+      targetVersionId: "alice/op-2",
+    });
+    expect(record.type).toBe(OPERATION_TYPES.BRANCH_GROUP);
+    expect(record.groupId).toBe("group:alice/op-3");
+    expect(record.payload).toEqual({
+      originGroupId: "main",
+      targetVersionId: "alice/op-2",
+    });
+    expect(validateOperation(record)).toEqual([]);
+    expect(JSON.parse(JSON.stringify(record))).toEqual(record);
+  });
+
+  test("branch-group 缺目标或来源组非法时被拒绝", () => {
+    const missingTarget = createBranchGroupOperation({
+      ...BASE_FIELDS,
+      groupId: "group:alice/op-3",
+      originGroupId: "main",
+    });
+    expect(validateOperation(missingTarget)).toContain(
+      "branch-group 载荷的 targetVersionId 非法：undefined",
+    );
+    const invalidOrigin = createBranchGroupOperation({
+      ...BASE_FIELDS,
+      groupId: "group:alice/op-3",
+      originGroupId: "",
+      targetVersionId: "alice/op-2",
+    });
+    expect(validateOperation(invalidOrigin)).toContain(
+      "branch-group 载荷的 originGroupId 必须是非空字符串",
+    );
   });
 });
 
@@ -155,13 +208,7 @@ describe("分子操作记录构造", () => {
     }
   });
 
-  test("更改 HEAD：携带目标节点", () => {
-    const record = createMoveHeadOperation({ ...BASE_FIELDS, targetNodeId: "alice/op-1" });
-    expect(record.type).toBe(OPERATION_TYPES.MOVE_HEAD);
-    expect(record.payload.targetNodeId).toBe("alice/op-1");
-  });
-
-  test("撤销：携带目标节点与撤销前 HEAD 位置", () => {
+  test("旧形态撤销：携带目标操作与旧共享 HEAD 字段", () => {
     const record = createUndoOperation({
       ...BASE_FIELDS,
       targetNodeId: "alice/op-2",
@@ -208,12 +255,11 @@ describe("validateOperation", () => {
     createDeleteObjectOperation({ ...BASE_FIELDS, chunkId: "c", objectId: "o", data: { id: "o" }, chunks: [] }),
     createChooseObjectOperation({ ...BASE_FIELDS, chunkId: "c", objectId: "o" }),
     createUnchooseObjectOperation({ ...BASE_FIELDS, chunkId: "c", objectId: "o" }),
-    createMoveHeadOperation({ ...BASE_FIELDS, targetNodeId: "alice/op-1" }),
     createUndoOperation({ ...BASE_FIELDS, targetNodeId: "alice/op-1", previousHeadId: "alice/op-1" }),
     createRedoOperation({ ...BASE_FIELDS, targetUndoId: "alice/op-2" }),
   ];
 
-  test("八种分子记录均通过校验", () => {
+  test("白板与历史控制记录均通过校验", () => {
     for (const record of validRecords()) {
       expect(validateOperation(record)).toEqual([]);
     }
@@ -266,11 +312,11 @@ describe("validateOperation", () => {
     expect(validateOperation(record)).toContain("modify-object 载荷缺 before/after 快照");
   });
 
-  test("树级操作缺目标节点", () => {
-    const move = createMoveHeadOperation({ ...BASE_FIELDS });
-    expect(validateOperation(move)).toContain("move-head 载荷的 targetNodeId 非法：undefined");
-    const undo = createUndoOperation({ ...BASE_FIELDS, targetNodeId: "alice/op-1" });
-    expect(validateOperation(undo)).toContain("undo 载荷的 previousHeadId 非法：undefined");
+  test("Undo 缺目标或旧形态缺共享 HEAD 字段时被拒绝", () => {
+    const missing = createUndoOperation({ ...BASE_FIELDS });
+    expect(validateOperation(missing)).toContain("undo 载荷缺少撤销目标");
+    const legacy = createUndoOperation({ ...BASE_FIELDS, targetNodeId: "alice/op-1" });
+    expect(validateOperation(legacy)).toContain("undo 载荷的 previousHeadId 非法：undefined");
   });
 });
 
@@ -289,7 +335,7 @@ describe("超分子结构校验", () => {
     expect(validateOperation(record)).toEqual([]);
   });
 
-  test("树级操作不可属于超分子", () => {
+  test("Undo 不可属于超分子", () => {
     const record = createUndoOperation({
       id: "alice/op-1",
       source: "alice",

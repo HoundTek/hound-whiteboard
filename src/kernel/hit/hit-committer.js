@@ -1,6 +1,6 @@
 /**
  * @file hit 提交器
- * @description 分子操作的 commit 边界单点：统一构造记录、分配 id 与单调时间、入日志并应用到树；三级容器模型的超分子句柄与分子/超分子 id 分配。
+ * @description 分子操作的 commit 边界单点：统一构造记录、分配 id 与单调时间、生成版本上下文并入日志；三级容器模型的超分子句柄与分子/超分子 id 分配。
  * @module kernel/hit/hit-committer
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
@@ -15,6 +15,9 @@ import {
   createUndoOperation,
   createRedoOperation,
   createCloseSupraOperation,
+  createBranchGroupOperation,
+  createMergeVersionOperation,
+  createRestoreVersionOperation,
   makeMoleculeId,
   parseMoleculeId,
   makeSupraId,
@@ -25,11 +28,11 @@ import {
  * hit 提交器
  * @description
  * 分子操作的 commit 边界单点。白板效果执行后，调用方把效果摘要交给提交器，
- * 由提交器统一完成：构造分子操作记录（id、单调时间标记、本地视角父节点、超分子关联）、
- * 入操作日志、应用到时间回溯树（HEAD 随结构自然移动）。
- * 三级容器模型：超分子按键（supraKey）开启；开启期间指定该 key 的增加节点类提交
- * 即时物化上链（记录携带 supraId），不再缓冲草稿；endSupra(key) 追加 close-supra 记录，
- * 树构建把活动链上同 supraId 的连续节点段折叠为聚合节点。未指定 key 的提交永远独立成录。
+ * 由提交器统一完成：构造分子操作记录（id、单调时间标记、版本父节点、超分子关联）、
+ * 写入操作日志并登记对应的共享历史版本。
+ * 三级容器模型：超分子按键（supraKey）开启；开启期间指定该 key 的白板操作提交
+ * 即时物化（记录携带 supraId），不再缓冲草稿；endSupra(key) 追加 close-supra 记录，
+ * Undo 按 supraId 展开逻辑成员。未指定 key 的提交永远独立成录。
  * 分子 id（molId）与超分子 id（supraId）由提交器分配，计数器从日志重放扫描续号（不落盘）。
  * @class
  * @author Zhou Chenyu
@@ -46,12 +49,6 @@ class HitCommitter {
    * @type {import("./operation-log.js").OperationLog}
    */
   #log;
-
-  /**
-   * 时间回溯树
-   * @type {import("./undo-tree-core.js").UndoTree}
-   */
-  #tree;
 
   /**
    * 物理时间来源
@@ -84,18 +81,23 @@ class HitCommitter {
   #supraSeq = 0;
 
   /**
+   * 版本上下文提供器
+   * @type {?Function}
+   * @private
+   */
+  #versionContextProvider = null;
+
+  /**
    * 构造 hit 提交器
    * @param {Object} options - 配置项
    * @param {string} options.source - 发起者标识
    * @param {import("./operation-log.js").OperationLog} options.log - 操作日志
-   * @param {import("./undo-tree-core.js").UndoTree} options.tree - 时间回溯树
    * @param {() => number} [options.now] - 物理时间来源，缺省 Date.now
    * @param {number} [options.lastTime] - 本 source 已发出的最晚时间标记（恢复续号）
    */
-  constructor({ source, log, tree, now, lastTime }) {
+  constructor({ source, log, now, lastTime }) {
     this.#source = source;
     this.#log = log;
-    this.#tree = tree;
     this.#now = now ?? (() => Date.now());
     this.#lastTime = lastTime ?? 0;
     // 分子/超分子序号从日志重放扫描续号：崩溃恢复后不撞号；
@@ -119,6 +121,15 @@ class HitCommitter {
    */
   get source() {
     return this.#source;
+  }
+
+  /**
+   * 设置版本上下文提供器
+   * @param {?Function} provider - 根据记录 id、来源与效果摘要返回 groupId、parentIds、operationSetRoot 和 sourceWatermark
+   * @returns {void}
+   */
+  setVersionContextProvider(provider) {
+    this.#versionContextProvider = provider;
   }
 
   /**
@@ -167,7 +178,7 @@ class HitCommitter {
   }
 
   /**
-   * 闭合一个超分子：追加 close-supra 记录（树构建据此折叠活动链上的成员连续段）
+   * 闭合一个超分子：追加 close-supra 记录（聚合撤销据此展开 supraId 成员）
    * @description 成员不足两条（空组/单成员）的超分子不产生闭合记录——折叠是恒等。
    * @param {string} key - 超分子 key
    * @returns {?import("./operation.js").OperationRecord} close-supra 记录；空超分子为 null
@@ -189,7 +200,7 @@ class HitCommitter {
   /**
    * 中止一个超分子：销毁句柄并返回 supraId
    * @description 已物化成员的逐个撤销由调用方（BoardApi）凭 supraId 编排；
-   * 成员已不在活动链上时退化为纯句柄清理（不产生任何记录）。
+   * 没有活动成员可撤销时退化为纯句柄清理（不产生任何记录）。
    * @param {string} key - 超分子 key
    * @returns {string} 被中止的超分子 id
    * @throws {Error} 该 key 未开启时抛出
@@ -278,17 +289,15 @@ class HitCommitter {
 
   /**
    * 提交撤销分子操作
-   * @description 记录目标节点与撤销前 HEAD 位置（视图与可重做栈投影使用）；退化/分叉改挂/被吸收在应用时确定。
-   * 撤销不属于任何超分子：即使携带 supraKey 也独立成录、即时上树。
+   * @description 记录目标操作或目标超分子；是否生效由目标事件流独立求值。
+   * 撤销不属于任何超分子：即使携带 supraKey 也独立成录。
    * @param {Object} effect - 效果摘要
-   * @param {string} effect.targetNodeId - 撤销操作的目标节点 id（缺省为活动链末端，由调用方解析后传入）
+   * @param {string[]} [effect.targetOperationIds] - 撤销目标操作 id 列表
+   * @param {string} [effect.targetSupraId] - 撤销目标超分子 id
    * @returns {import("./operation.js").OperationRecord} 撤销操作记录
    */
   commitUndo(effect) {
-    return this.#emit(createUndoOperation, {
-      ...effect,
-      previousHeadId: this.#tree.head.shareId,
-    });
+    return this.#emit(createUndoOperation, effect);
   }
 
   /**
@@ -297,11 +306,46 @@ class HitCommitter {
    * （撤销已生效、未重做、未被同源新工作洗刷），发射即在各端一致生效。
    * 重做任何时刻都是独立分子，不进入超分子。
    * @param {Object} effect - 效果摘要
-   * @param {string} effect.targetUndoId - 被重做的撤销记录 id（由调用方凭树侧登记解析）
+   * @param {string} effect.targetUndoId - 被重做的撤销记录 id（由调用方按目标事件流解析）
    * @returns {import("./operation.js").OperationRecord} 重做操作记录
    */
   commitRedo(effect) {
     return this.#emit(createRedoOperation, effect);
+  }
+
+  /**
+   * 提交恢复历史版本操作
+   * @param {{targetVersionId: string, snapshot: Object}} effect - 目标版本与完整纯数据快照
+   * @returns {import("./operation.js").OperationRecord} 恢复版本记录
+   */
+  commitRestore(effect) {
+    return this.#emit(createRestoreVersionOperation, effect);
+  }
+
+  /**
+   * 提交 follow group 分支记录
+   * @param {Object} effect - 分支效果摘要
+   * @param {string} effect.targetVersionId - 分支起点版本 id
+   * @param {?string} [effect.originGroupId="main"] - 来源组 id；null 表示未分组工作
+   * @returns {import("./operation.js").OperationRecord} 分支记录
+   */
+  commitBranchGroup(effect) {
+    return this.#emit(createBranchGroupOperation, (id) => ({
+      targetVersionId: effect.targetVersionId,
+      originGroupId: effect.originGroupId === undefined ? "main" : effect.originGroupId,
+      parentIds: [effect.targetVersionId],
+      groupId: `group:${id}`,
+    }));
+  }
+
+  /**
+   * 提交显式多父合并版本记录
+   * @param {Object} effect - 合并效果摘要
+   * @param {string[]} effect.parentIds - 真实父版本 id 列表
+   * @returns {import("./operation.js").OperationRecord} 合并版本记录
+   */
+  commitMerge(effect) {
+    return this.#emit(createMergeVersionOperation, effect);
   }
 
   /**
@@ -327,21 +371,23 @@ class HitCommitter {
   }
 
   /**
-   * 统一的发射管线：构造记录、入日志、应用到树
-   * @description 指定了 supraKey 的增加节点类操作即时物化并携带该超分子的 supraId（不再是草稿）；
+   * 统一的发射管线：构造记录并写入日志
+   * @description 指定了 supraKey 的白板操作即时物化并携带该超分子的 supraId（不再是草稿）；
    * 未指定 key 的提交即时独立成录；撤销、重作与闭合超分子永远独立成录。
    * @param {(fields: Object) => import("./operation.js").OperationRecord} factory - 分子记录工厂
-   * @param {Object} effect - 效果摘要
+   * @param {Object|((id: string) => Object)} effect - 效果摘要，或根据待分配记录 id 生成摘要的函数
    * @returns {import("./operation.js").OperationRecord} 分子操作记录
    * @throws {Error} 记录未通过日志准入校验，或指定的超分子未开启时抛出
    * @private
    */
   #emit(factory, effect) {
+    const id = this.#log.nextId(this.#source);
+    const resolvedEffect = typeof effect === "function" ? effect(id) : effect;
     const joinable =
       factory !== createUndoOperation &&
       factory !== createRedoOperation &&
       factory !== createCloseSupraOperation;
-    const supraKey = joinable ? (effect.supraKey ?? null) : null;
+    const supraKey = joinable ? (resolvedEffect.supraKey ?? null) : null;
     let supraId = null;
     if (supraKey !== null) {
       const supra = this.#supras.get(supraKey);
@@ -350,20 +396,31 @@ class HitCommitter {
       }
       supraId = supra.supraId;
     }
+    const versionContext = this.#versionContextProvider?.({
+      recordId: id,
+      source: this.#source,
+      effect: resolvedEffect,
+    }) ?? {};
+    const parentIds = versionContext.parentIds ?? resolvedEffect.parentIds ?? [];
+    const groupId = versionContext.groupId === undefined
+      ? resolvedEffect.groupId
+      : versionContext.groupId;
     const record = factory({
-      ...effect,
-      id: this.#log.nextId(this.#source),
+      ...resolvedEffect,
+      ...versionContext,
+      parentIds,
+      groupId,
+      id,
       source: this.#source,
       time: this.#tick(),
-      parentId: this.#tree.head.shareId,
+      parentId: parentIds[0] ?? null,
       // 句柄解析出的归属优先；非成员操作（close-supra）保留效果摘要自带的 supraId（由工厂决定落位）
-      supraId: supraId ?? effect.supraId ?? null,
+      supraId: supraId ?? resolvedEffect.supraId ?? null,
     });
     const errors = this.#log.append(record);
     if (errors.length > 0) {
       throw new Error(errors.join("；"));
     }
-    this.#tree.applyRecord(record);
     return record;
   }
 }
