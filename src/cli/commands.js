@@ -761,6 +761,15 @@ async function ensureActive(session, ids, options) {
 }
 
 /**
+ * 判断会话是否带 AOM 命名选择注册表（daemon 或 GUI owner）
+ * @param {Object} session - 板会话
+ * @returns {boolean} 是否可查询权威注册表
+ */
+function hasChoiceRegistry(session) {
+  return session.mode === "daemon" || session.mode === "owner";
+}
+
+/**
  * 解析 choice 的成员对象 id 列表
  * @param {Object} session - 板会话
  * @param {string} name - choice 名
@@ -768,11 +777,11 @@ async function ensureActive(session, ids, options) {
  * @throws {Error} choice 不存在时
  *
  * @description
- * daemon 连接优先走 AOM 注册表（权威：在册即在板上且活动）；注册表未命中再回退
- * buffer 文件（daemon 重启后未恢复的种子）。
+ * owner 连接（daemon / GUI owner）优先走 AOM 注册表（权威：在册即在板上且活动）；
+ * 注册表未命中再回退 buffer 文件（daemon 重启后未恢复的种子）。
  */
 async function resolveChoiceMembers(session, name) {
-  if (session.mode === "daemon") {
+  if (hasChoiceRegistry(session)) {
     const choices = await session.api.queryChoices();
     const choice = choices.find((h) => h.name === name);
     if (choice) return choice.ids;
@@ -819,15 +828,15 @@ async function cmdChoose(session, args, flags) {
  * @returns {Promise<void>}
  *
  * @description
- * daemon 模式以 AOM 注册表为权威（在册成员必然在板上且活动，无需 missing/active 标注）；
- * buffer 文件中未恢复的 choice（daemon 重启后未再操作）以 active:false 标注。
- * 文件模式选择不跨进程驻留，直接列 buffer 文件并标注。
+ * owner 模式（daemon / GUI owner）以 AOM 注册表为权威（在册成员必然在板上且活动，
+ * 无需 missing/active 标注）；buffer 文件中未恢复的 choice（daemon 重启后未再操作）
+ * 以 active:false 标注。文件模式选择不跨进程驻留，直接列 buffer 文件并标注。
  */
 async function cmdChoices(session, _args, flags) {
   const buffer = await loadChoices(session.rootPath);
   const out = {};
   const registered = new Set();
-  if (session.mode === "daemon") {
+  if (hasChoiceRegistry(session)) {
     for (const { name, ids } of await session.api.queryChoices()) {
       registered.add(name);
       out[name] = ids.map((id) => ({ id, missing: false, active: true }));
