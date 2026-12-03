@@ -260,7 +260,7 @@ modifier 在 handoff 中通常作为 second 阶段：
 `success` 信号经 `applyModifiedObjects(context, objects)` 进入 `GestureTool` 生命周期：
 
 1. `beforeAction()`：`resolveActionObjects()` 取提交集合（内部回退到 `resolveActiveModifiedObjects()`）→ `beforeApplyModifiedObjects()` 可否决 → 取 `services.boardApi`
-2. `performAction()`：`boardApi.commitObjects(objectIds, { supraKey: context?.services?.supraKey })`，随后清空 `_overlayModifiedObjects` 与 node state 投影，按 `autoUmountOnApply` 决定是否 `unmount`
+2. `performAction()`：`boardApi.commitObjects(objectIds, { supraKey: context?.services?.supraKey })`，随后清空 `_overlayModifiedObjects` 与 node state 投影，按 `autoUmountOnApply` 决定是否 `unmount`；提交失败经 `console.error` 上报，不形成未处理拒绝
 3. `afterAction()`：`afterApplyModifiedObjects(context, objects, result)`
 
 ## 相关文档

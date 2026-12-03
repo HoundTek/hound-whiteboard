@@ -312,13 +312,31 @@ class ObjectChooserTool extends GestureTool {
 
   /**
    * 将选中对象写入上下文并按需触发生命周期钩子
+   * @description 内核选择结果异步到达（Worker RPC）时，选中框与 handoff 都等接受
+   * 结果后再落地，避免把远程活动对象显示为本地选择。
    * @param {import("../../dag-type.js").DevicesDAGHandlerContext} context - 设备图处理器上下文
    * @param {import("../../../../kernel/types/types.js").ObjectSummary[]} objects - 选中对象
-   * @returns {Array<import("../../../../kernel/types/types.js").ObjectSummary>}
+   * @returns {Array<import("../../../../kernel/types/types.js").ObjectSummary>|Promise<Array<import("../../../../kernel/types/types.js").ObjectSummary>>}
    * @private
    */
   _applySelection(context, objects) {
     const resolvedSelection = this.replaceSelection(context, objects);
+    if (resolvedSelection instanceof Promise) {
+      return resolvedSelection.then((selection) =>
+        this.#finishSelectionApply(context, selection),
+      );
+    }
+    return this.#finishSelectionApply(context, resolvedSelection);
+  }
+
+  /**
+   * 选择结果落地：清区域、写 overlay 并触发生命周期钩子
+   * @param {import("../../dag-type.js").DevicesDAGHandlerContext} context - 设备图处理器上下文
+   * @param {Array<import("../../../../kernel/types/types.js").ObjectSummary>} resolvedSelection - 已过滤的选中对象
+   * @returns {Array<import("../../../../kernel/types/types.js").ObjectSummary>} 选中对象
+   * @private
+   */
+  #finishSelectionApply(context, resolvedSelection) {
     this.clearSelectionRegion(context);
     this._overlaySelectedObjects = resolvedSelection;
 
@@ -365,9 +383,11 @@ class ObjectChooserTool extends GestureTool {
    * 用新的选择结果替换当前选择
    * @description
    * 丢弃旧选择、激活新对象，更新 `_selectedObjects` 真相源并同步发布 objects 投影。
+   * `boardApi.addActiveObjects` 的回执是选择准入的权威结果：远程活动对象被内核跳过，
+   * 不得留在本地选择集与 overlay 中。回执异步到达时返回 Promise（结果未知按全量接受）。
    * @param {import("../../dag-type.js").DevicesDAGHandlerContext} [context={}] - 设备图处理器上下文
    * @param {import("../../../../kernel/types/types.js").ObjectSummary[]} [nextObjects=[]] - 新选择结果
-   * @returns {import("../../../../kernel/types/types.js").ObjectSummary[]}
+   * @returns {Array<import("../../../../kernel/types/types.js").ObjectSummary>|Promise<Array<import("../../../../kernel/types/types.js").ObjectSummary>>}
    */
   replaceSelection(context = {}, nextObjects = []) {
     const previousObjects = this._selectedObjects.filter(Boolean);
@@ -390,13 +410,40 @@ class ObjectChooserTool extends GestureTool {
     }
 
     const nextIds = this.resolveObjectIds(context, resolvedNextObjects);
-    if (boardApi && nextIds.length > 0) {
-      boardApi.addActiveObjects(nextIds, { supraKey: context?.services?.supraKey });
+    if (!boardApi || nextIds.length === 0) {
+      return this.#commitAcceptedSelection(context, resolvedNextObjects);
     }
-    this._selectedObjects = this.setContextObjects(
-      context,
-      resolvedNextObjects,
-    );
+
+    const accepted = boardApi.addActiveObjects(nextIds, {
+      supraKey: context?.services?.supraKey,
+    });
+    if (accepted instanceof Promise) {
+      return accepted
+        .then((acceptedIds) =>
+          this.#commitAcceptedSelection(context, resolvedNextObjects, acceptedIds),
+        )
+        // 结果未知（如 RPC 超时）：保持乐观选择，由后续 hit 变更清理兜底
+        .catch(() => this.#commitAcceptedSelection(context, resolvedNextObjects));
+    }
+    return this.#commitAcceptedSelection(context, resolvedNextObjects, accepted);
+  }
+
+  /**
+   * 按内核接受结果写入选择集
+   * @param {import("../../dag-type.js").DevicesDAGHandlerContext} context - 设备图处理器上下文
+   * @param {Array<import("../../../../kernel/types/types.js").ObjectSummary>} resolvedNextObjects - 候选选中对象
+   * @param {string[]} [acceptedIds] - 内核实际接受的对象 id；缺省（非回执）时全部接受
+   * @returns {Array<import("../../../../kernel/types/types.js").ObjectSummary>} 最终选择集
+   * @private
+   */
+  #commitAcceptedSelection(context, resolvedNextObjects, acceptedIds) {
+    const acceptedObjects = Array.isArray(acceptedIds)
+      ? resolvedNextObjects.filter((objectEntry) => {
+        const id = this.resolveObjectId(objectEntry);
+        return id == null || acceptedIds.includes(id);
+      })
+      : resolvedNextObjects;
+    this._selectedObjects = this.setContextObjects(context, acceptedObjects);
     return this._selectedObjects;
   }
 

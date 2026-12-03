@@ -110,7 +110,10 @@ getSelectionRegion(context)
 2. 清空 `_selectedObjects` 真相源与 objects 投影（`clearContextObjects`）
 3. 解析新条目
 4. 激活新对象（`boardApi.addActiveObjects`）
-5. 写入 `_selectedObjects` 并同步发布 objects 投影（`setContextObjects`）
+5. 按回执过滤：`addActiveObjects` 返回内核实际接受的对象 id，远程活动对象
+   与缺失对象不在回执中，必须从选择集与 overlay 中剔除（回执异步时
+   `replaceSelection` 返回 Promise，结果未知按全量接受）
+6. 写入 `_selectedObjects` 并同步发布 objects 投影（`setContextObjects`）
 
 discard / add 调用均携带 handoff 注入槽位上下文的 `supraKey`
 （`context.services.supraKey`），挂入会话超分子；`discardAction` / `umount`

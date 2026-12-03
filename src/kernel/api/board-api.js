@@ -1491,9 +1491,9 @@ class BoardApi {
     );
     const committable = objects.filter((obj) => {
       if (!wasStatic.get(obj.id)) return true;
-      // 已回静态层的对象（如 choose 被撤销后残留选择前快照）重复提交是幂等空操作：
-      // 不产生取消选择分子，避免与会话超分子闭合竞态
-      if (!boardCore.activeObjectManager.has(obj.id)) return false;
+      // 仅活动对象属于本次提交：pickup 带入的非活动层成员与已回静态层的残留选择
+      // 都是幂等空操作，不产生取消选择分子，避免与会话超分子闭合竞态
+      if (!boardCore.activeObjectManager.isActive(obj.id)) return false;
       if (this.#chooseSnapshots.has(obj.id)) return true;
       throw new Error(`对象 ${obj.id} 缺选择前快照`);
     });
@@ -1506,6 +1506,13 @@ class BoardApi {
         obj.id,
         boardCore.activeObjectManager.choiceOf(obj.id),
       ]),
+    );
+    // 选择前快照在 apply 前取定：apply 等待区块加载期间可能接入远端记录
+    // 并清理快照，此时提交语义仍以本端选择时刻的状态为准，避免副作用已发生后再抛错
+    const beforeSnapshots = new Map(
+      committable
+        .filter((obj) => wasStatic.get(obj.id))
+        .map((obj) => [obj.id, this.#chooseSnapshots.get(obj.id)]),
     );
     await boardCore.activeObjectManager.apply(new Set(committable));
 
@@ -1521,7 +1528,7 @@ class BoardApi {
         //（同批对象的相互关系已就位），重放/远端凭记录边应用，不经本地重算
         const chunks = this.#captureLayerEdges(obj.id);
         if (wasStatic.get(obj.id)) {
-          const before = this.#chooseSnapshots.get(obj.id);
+          const before = beforeSnapshots.get(obj.id);
           if (before === undefined) {
             throw new Error(`对象 ${obj.id} 缺选择前快照`);
           }
@@ -1580,7 +1587,7 @@ class BoardApi {
    * @param {Object} [options] - 选择选项
    * @param {string} [options.supraKey] - 指定进入的超分子 key
    * @param {string} [options.choice] - 命名选择（choice）；缺省落匿名选择
-   * @returns {Promise<void>}
+   * @returns {Promise<string[]>} 实际接受的对象 id（缺失对象与远程活动对象被跳过）
    */
   async addActiveObjects(objectIds, options = {}) {
     this.#assertWriteAllowed();
@@ -1598,8 +1605,13 @@ class BoardApi {
       // 远程活动对象被来源锁定，本地不可选择
       .filter((obj) => !boardCore.activeObjectManager.isRemoteActive(obj.id));
     if (objects.length === 0) {
-      return;
+      return [];
     }
+    // 已在活动层的对象不再进入 choose：重复 choose 会把同一对象登记进新层，
+    // 旧层条目残留，层序与提交边随之失真
+    const newlyChosen = objects.filter(
+      (obj) => !boardCore.activeObjectManager.isActive(obj.id),
+    );
     const committer = boardCore.hitCommitter;
     const internalKey =
       options.supraKey === undefined ? this.#beginInternalSupra() : null;
@@ -1609,11 +1621,10 @@ class BoardApi {
       new Set((this.#captureLayerEdges(obj.id) ?? []).map((entry) => Number(entry.chunkId))),
     ]));
     try {
-      for (const obj of objects) {
+      for (const obj of newlyChosen) {
         if (!hasStaticBoardObject(boardCore, obj.id)) continue;
-        // 已在活动层的对象不重复记录；重新选择已退出的对象（如 choose 被撤销后）
-        // 需重新捕获选择前快照并产生选择分子，不能以残留快照为由跳过
-        if (boardCore.activeObjectManager.isActive(obj.id)) continue;
+        // 重新选择已退出的对象（如 choose 被撤销后）需重新捕获选择前快照并
+        // 产生选择分子，不能以残留快照为由跳过
         this.#chooseSnapshots.set(obj.id, cloneSnapshot(obj.serialize()));
         committer.commitChoose({
           chunkId: this.#resolveObjectChunkId(obj.id),
@@ -1624,7 +1635,9 @@ class BoardApi {
           chunks: this.#captureLayerEdges(obj.id),
         });
       }
-      await boardCore.activeObjectManager.choose(new Set(objects));
+      if (newlyChosen.length > 0) {
+        await boardCore.activeObjectManager.choose(new Set(newlyChosen));
+      }
       for (const obj of objects) {
         const covered = coveredBeforeChoose.get(obj.id);
         if (covered?.size > 0) boardCore.setObjectCoverChunks(obj.id, covered);
@@ -1649,6 +1662,7 @@ class BoardApi {
     for (const [key, ids] of chooseIdsByChoice) {
       this.#emitActivity("choose", ids, key === "" ? undefined : key);
     }
+    return objects.map((obj) => obj.id);
   }
 
   /**

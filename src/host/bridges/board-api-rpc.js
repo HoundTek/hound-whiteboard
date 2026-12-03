@@ -453,7 +453,7 @@ class BoardApiRpc {
    * 将对象加入 AOM 动态图
    * @param {string[]} objectIds - 对象 id 列表
    * @param {Object} [options] - 选择选项（supraKey 指定超分子）
-   * @returns {Promise<void>}
+   * @returns {Promise<string[]>} 实际接受的对象 id（缺失对象与远程活动对象被跳过）
    */
   async addActiveObjects(objectIds, options) {
     return this.#call("addActiveObjects", { objectIds, options });

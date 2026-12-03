@@ -244,6 +244,51 @@ describe("CommonObjectModifierTool", () => {
     expect(nodeState.objects).toBeUndefined();
   });
 
+  test("success 提交被拒绝时上报错误且不产生未处理拒绝", async () => {
+    const object = {
+      id: "8",
+      position: new Vector(5, 5),
+    };
+    const commitError = new Error("commit failed");
+    const boardApi = {
+      modifyObject: jest.fn(),
+      commitObjects: jest.fn(() => Promise.reject(commitError)),
+      discardActiveObjects: jest.fn(),
+    };
+    const consoleError = jest
+      .spyOn(console, "error")
+      .mockImplementation(() => { });
+    let nodeState = {};
+    const context = {
+      path: "/viewport/mouse/primary/tool/tool",
+      getNodeState: () => ({ ...nodeState }),
+      setNodeState: (_path, nextState) => {
+        nodeState = nextState ?? {};
+        return nodeState;
+      },
+      services: { boardApi },
+      dag: { unmount: jest.fn() },
+    };
+    const tool = new CommonObjectModifierTool({
+      processor: new DragGestureProcessor(),
+    });
+
+    try {
+      tool.receiveHandoffObjects([object], context);
+      tool.process(
+        { signals: [{ type: SIGNAL_TYPES.SUCCESS, context: {} }] },
+        context,
+      );
+      await Promise.resolve();
+      expect(consoleError).toHaveBeenCalledWith(
+        "[Modifier] Failed to commit objects:",
+        commitError,
+      );
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   test("显式提供 boardApi 时应通过 modifyObject 更新位置并在 success 后提交", () => {
     const tool = new CommonObjectModifierTool({ processor: new DragGestureProcessor() });
     const object = {

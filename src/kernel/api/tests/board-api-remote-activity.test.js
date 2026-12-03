@@ -72,6 +72,69 @@ describe("AOM 远程活动", () => {
     expect(events[0].source).toBe("a");
   });
 
+  test("addActiveObjects 回执只含实际接受的对象：远程活动对象被跳过", async () => {
+    const { boardCore, api } = createEnd("a");
+    await createStroke(api, "a/1");
+    await createStroke(api, "a/2");
+
+    api.applyRemoteActivity({ kind: "choose", ids: ["a/2"] }, "b");
+
+    await expect(api.addActiveObjects(["a/1", "a/2"])).resolves.toEqual([
+      "a/1",
+    ]);
+    expect(boardCore.activeObjectManager.isActive("a/1")).toBe(true);
+    expect(boardCore.activeObjectManager.isActive("a/2")).toBe(false);
+  });
+
+  test("commitObjects 跳过 pickup 带入的非活动层成员，不为它们要求选择前快照", async () => {
+    const { boardCore, api } = createEnd("a");
+    // 同层叠放：提交 a/2 时它在 a/1 之上，选择 a/1 会沿下游把 a/2 带入层内
+    await createStroke(api, "a/1");
+    await createStroke(api, "a/2");
+
+    await api.addActiveObjects(["a/1"]);
+    const aom = boardCore.activeObjectManager;
+    expect(aom.has("a/2")).toBe(true);
+    expect(aom.isActive("a/2")).toBe(false);
+
+    // 远端随后选中两者：a/1 本地活跃优先，a/2 登记为远程活动
+    api.applyRemoteActivity({ kind: "choose", ids: ["a/1", "a/2"] }, "b");
+    expect(aom.isRemoteActive("a/2")).toBe(true);
+
+    // 本地再次选择全部：只有 a/1 被接受
+    await expect(api.addActiveObjects(["a/1", "a/2"])).resolves.toEqual([
+      "a/1",
+    ]);
+
+    // 提交含非活动层成员的集合：跳过成员，不抛「缺选择前快照」
+    await expect(api.commitObjects(["a/1", "a/2"])).resolves.toEqual([
+      "a/1",
+      "a/2",
+    ]);
+    expect(
+      recordsOf(boardCore).map((record) => record.type),
+    ).toEqual([
+      "add-object",
+      "add-object",
+      "choose-object",
+      "unchoose-object",
+    ]);
+    expect(aom.isActive("a/1")).toBe(false);
+    expect(aom.isRemoteActive("a/2")).toBe(true);
+  });
+
+  test("重复选择已在活动层的对象不重复建层", async () => {
+    const { boardCore, api } = createEnd("a");
+    await createStroke(api, "a/1");
+
+    await api.addActiveObjects(["a/1"]);
+    await api.addActiveObjects(["a/1"]);
+
+    const layers = boardCore.activeObjectManager.layerOrder;
+    expect(layers).toHaveLength(1);
+    expect([...layers[0].activeObjects]).toEqual(["a/1"]);
+  });
+
   test("ephemeral 远程 choose 登记后本地不可选择、不可擦除、不可删除", async () => {
     const { boardCore, api } = createEnd("a");
     await createStroke(api, "a/1");

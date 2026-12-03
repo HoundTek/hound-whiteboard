@@ -456,9 +456,15 @@ class ObjectModifierTool extends GestureTool {
       return false;
     }
 
-    boardApi.commitObjects(objectIds, {
+    const commit = boardApi.commitObjects(objectIds, {
       supraKey: context?.services?.supraKey,
     });
+    // 提交为 fire-and-forget：失败不能成为未处理拒绝，工具状态仍按提交完成清理
+    if (commit instanceof Promise) {
+      commit.catch((error) => {
+        console.error("[Modifier] Failed to commit objects:", error);
+      });
+    }
     this._overlayModifiedObjects = [];
     this.clearContextObjects(context);
 

@@ -68,6 +68,45 @@ describe("ObjectChooserTool", () => {
     });
   });
 
+  test("addActiveObjects 回执过滤远程锁定对象：选择集与 overlay 只保留接受项", async () => {
+    const acceptedObject = { id: "1" };
+    const lockedObject = { id: "2" };
+    const boardApi = {
+      addActiveObjects: jest.fn(async () => ["1"]),
+      discardActiveObjects: jest.fn(),
+    };
+    const stateAccess = createStateAccess();
+    const deviceContext = {
+      services: { boardApi },
+      path: "/viewport/chooser/tool",
+      getNodeState: stateAccess.getState,
+      setNodeState: stateAccess.setState,
+    };
+    const tool = new TestChooserTool({
+      chosenObjects: [acceptedObject, lockedObject],
+    });
+    const afterChoose = jest.fn();
+    tool.on("afterChoose", afterChoose);
+
+    await tool.process(
+      {
+        signals: [
+          { type: "position", context: { value: new Vector(0, 0) } },
+          { type: "end" },
+        ],
+      },
+      deviceContext,
+    );
+
+    expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["1", "2"], {
+      supraKey: undefined,
+    });
+    expect(tool._selectedObjects).toEqual([acceptedObject]);
+    expect(tool._overlaySelectedObjects).toEqual([acceptedObject]);
+    expect(afterChoose).toHaveBeenCalledWith([acceptedObject]);
+    expect(stateAccess.getState().objects).toEqual([acceptedObject]);
+  });
+
   test("umount 应通过 boardApi.discardActiveObjects 撤销当前选择并清理上下文", () => {
     const chosenObject = { id: "4" };
     const boardApi = {
