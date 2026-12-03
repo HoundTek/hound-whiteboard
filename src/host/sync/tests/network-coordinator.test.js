@@ -1872,6 +1872,54 @@ describe("网络协调器", () => {
     expect(rejectedReceiver.boardCore.historyGraph.listVersions()).toEqual([]);
   });
 
+  test("未跟随组的远端 MODIFY 不因目标未物化被隔离，refollow 后收敛", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.unfollowGroup();
+
+    // A 继续在 main 组作画：B 只收日志不物化
+    await createStroke(a.api, "a/new");
+    const idsBefore = new Set(b.boardCore.operationLog.toJSON().map((r) => r.id));
+    const addRecords = a.boardCore.operationLog.toJSON().filter((r) => !idsBefore.has(r.id));
+    const rejections = [];
+    const ingestor = createRemoteRecordIngestor({
+      boardCore: b.boardCore,
+      boardApi: b.api,
+      onReject: (error, record) => rejections.push({ error, record }),
+    });
+    try {
+      await ingestor.ingest(addRecords);
+      expect(b.boardCore.getObjectById("a/new")).toBeUndefined();
+
+      // A 选中并移动 a/new：MODIFY 目标在 B 的冻结视图中未物化
+      await a.api.addActiveObjects(["a/new"]);
+      a.api.modifyObject("a/new", { position: { x: 50, y: 0 } });
+      await a.api.commitObjects(["a/new"]);
+      const idsAfterAdd = new Set(b.boardCore.operationLog.toJSON().map((r) => r.id));
+      const modifyRecords = a.boardCore.operationLog.toJSON().filter((r) => !idsAfterAdd.has(r.id));
+
+      await expect(ingestor.ingest(modifyRecords)).resolves.toEqual({
+        applied: modifyRecords.length,
+        pending: 0,
+        rejected: 0,
+      });
+      expect(rejections).toEqual([]);
+
+      await b.api.refollowGroup("main");
+      expect(b.boardCore.getObjectById("a/new").serialize().position).toEqual({
+        x: 50,
+        y: 0,
+      });
+      expect(b.api.queryLogHash()).toBe(a.api.queryLogHash());
+      expect(b.api.queryStateHash()).toBe(a.api.queryStateHash());
+      expect(b.api.queryLayerHash()).toBe(a.api.queryLayerHash());
+    } finally {
+      ingestor.close();
+    }
+  });
+
   test("targetVersionId 因错误根被拒绝后级联拒绝 branch-group", async () => {
     const receiver = createEnd("receiver");
     const target = await createRemoteStrokeRecord("target", {

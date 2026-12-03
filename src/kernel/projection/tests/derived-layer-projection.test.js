@@ -63,6 +63,22 @@ function graphSignatures(source) {
 }
 
 describe("DerivedBoardProjection 层序", () => {
+  test("提交移动后旧边哈希叶子刷新：增量摘要与全量重建一致", async () => {
+    const a = createEnd("a");
+    await createStroke(a.api, "x");
+    await createStroke(a.api, "y");
+
+    await a.api.addActiveObjects(["x"]);
+    apiMove(a.api, "x", 1000);
+    await a.api.commitObjects(["x"]);
+
+    const rebuilt = new DerivedBoardProjection({ width: 800, height: 600 });
+    rebuilt.rebuild(activeRecords(a.boardCore));
+    expect(graphSignatures(rebuilt)).toEqual(graphSignatures(a.boardCore));
+    expect(rebuilt.layerHash).toBe(a.api.queryDerivedLayerHash());
+    expect(a.api.queryLayerHash()).toBe(a.api.queryDerivedLayerHash());
+  });
+
   test("记录边、修改、撤销和跨区块移动与全量远端应用一致", async () => {
     const a = createEnd("a");
     const b = createEnd("b");

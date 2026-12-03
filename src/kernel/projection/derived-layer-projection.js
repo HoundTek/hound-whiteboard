@@ -332,22 +332,26 @@ class DerivedLayerProjection {
    * @private
    */
   #applyRecordedEdges(objectId, chunks) {
-    const touched = new Set();
     for (const entry of chunks ?? []) {
       const chunkId = Number(entry.chunkId);
       const graph = this.#ensureGraph(chunkId);
       if (!graph.hasNode(objectId)) graph.addNodeUnsafe(objectId);
+      // 删边会改变两侧节点的邻接表：旧邻居也必须重算哈希叶子，否则
+      // 主体哈希看起来没变，物化分歧无法被 diffLayerKeys 发现
+      const affected = new Set([objectId]);
+      for (const id of graph.neighborsUnsafe(objectId) ?? []) affected.add(id);
+      for (const id of graph.predecessors(objectId)) affected.add(id);
       graph.deleteAllEdgesOfNode(objectId);
-      for (const id of entry.below ?? []) addLayerEdgeIfAcyclic(graph, id, objectId);
-      for (const id of entry.above ?? []) addLayerEdgeIfAcyclic(graph, objectId, id);
-      touched.add(chunkId);
-      this.#syncGraph(chunkId, new Set([
-        objectId,
-        ...(entry.below ?? []),
-        ...(entry.above ?? []),
-      ]));
+      for (const id of entry.below ?? []) {
+        addLayerEdgeIfAcyclic(graph, id, objectId);
+        affected.add(id);
+      }
+      for (const id of entry.above ?? []) {
+        addLayerEdgeIfAcyclic(graph, objectId, id);
+        affected.add(id);
+      }
+      this.#syncGraph(chunkId, affected);
     }
-    for (const chunkId of touched) this.#syncGraph(chunkId, new Set([objectId]));
   }
 
   /**

@@ -3778,6 +3778,8 @@ class BoardApi {
       if (typeof objectId !== "string" || addedObjectIds.has(objectId)) {
         continue;
       }
+      // 非当前视图的记录只入共享日志、不物化，目标对象无需驻留
+      if (!this.#affectsCurrentView(record)) continue;
       if (!boardCore.getObjectById(objectId) && !boardCore.trash.has(objectId)) {
         throw new Error(
           `远端回放前对象 ${objectId} 既非驻留也不在 trash（区块 ${String(
@@ -3786,6 +3788,23 @@ class BoardApi {
         );
       }
     }
+  }
+
+  /**
+   * 判断记录是否会物化进当前展示视图
+   * @description 视图跟随组时只物化同组记录；unfollow 或未分组记录只入共享日志。
+   * 与 HistoryCursor.advanceLocal 的推进口径一致（缺省 groupId 归 main）。
+   * @param {import("../hit/operation.js").OperationRecord} record - 操作记录
+   * @returns {boolean} 是否影响当前视图
+   * @private
+   */
+  #affectsCurrentView(record) {
+    const cursor = this.#historyCursor;
+    if (!cursor.following) return false;
+    const recordGroupId = record.groupId === null
+      ? null
+      : record.groupId ?? "main";
+    return recordGroupId !== null && recordGroupId === cursor.groupId;
   }
 
   /**

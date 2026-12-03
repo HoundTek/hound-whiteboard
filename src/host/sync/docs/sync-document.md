@@ -41,6 +41,7 @@ Worker 在转发给 UI overlay 之前按同一条规则过滤 begin/amend，mol-
 - 依赖包括 parentIds、Undo/Redo 目标和 restore/branch 的 targetVersionId。
 - 暂缺依赖继续等待；目标已被拒绝时级联拒绝，不写日志，不永久 pending。
 - 错误 operationSetRoot 在写日志前由暂存 HistoryGraph 预检，同批父版本可先验证再落地。
+- 非当前视图的记录（unfollow、异组、未分组）只入共享日志、不物化：MODIFY 目标不要求已驻留，refollow/merge 后由投影从日志还原。
 - `onApplied` 只通知实际新写入日志的记录，成功与异常路径保持一致。
 
 乱序记录进入 500ms 容忍窗；连续 3 窗未补齐则携带 lastSeen 请求缺口。
