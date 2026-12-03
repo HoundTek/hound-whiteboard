@@ -62,11 +62,12 @@ group 可以有多个并发 head。`JoinCursor` 把真实 frontier 表示为一�
 - `redoStack`：本端可重做的 Undo 及其目标。
 - `following`、`groupId`、`viewCursor`、`writeParentIds`、`previewing`。
 
-CLI `tree` 与 demo `hwb.history()` 共用这份数据。active 只表示操作是否参与当前视图投影，不表示 DAG 节点是否存在；被 Undo 或被其他组遮盖的操作仍留在完整历史中。
+CLI `tree`/`graph` 与 demo `hwb.history()`/`hwb.graph()` 共用这份数据。active 只表示操作是否参与当前视图投影，不表示 DAG 节点是否存在；被 Undo 或被其他组遮盖的操作仍留在完整历史中。`graph` 与 `hwb.graph()` 经 kernel 的 `formatHistoryDag` 渲染为类 lazygit 字符图，始终展示全部版本（不限于当前 follow group）。
 
 ## demo 命令
 
 - `hwb.history()`：查询历史与当前 cursor。
+- `hwb.graph()`：以类 lazygit 字符图打印全部版本（始终显示所有分支）。
 - `hwb.preview(id)`：进入独立只读预览。
 - `hwb.current()`：退出预览。
 - `hwb.branch(id)`：创建并追随新的 branch group。

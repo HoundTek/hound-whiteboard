@@ -6,6 +6,7 @@
  */
 
 import { dagToMermaid } from "../../ui/devices-dag/index.js";
+import { formatHistoryDag } from "../../kernel/hit/history-dag-text.js";
 import { broadcastHitChanged } from "./hit-changed-broadcast.js";
 
 /** 中继地址存储键 */
@@ -25,7 +26,7 @@ const RELOAD_DESTROY_TIMEOUT_MS = 3000;
  *
  * @description
  * 同步配置命令：setRelay / setSource / setBoard（设置后自动刷新）、status（只读打印）、off（清除配置回离线）。
- * 操作命令：undo / redo；历史命令：history / preview / branch / createGroup / merge / follow / unfollow / refollow / restore / current。
+ * 操作命令：undo / redo；历史命令：history / graph / preview / branch / createGroup / merge / follow / unfollow / refollow / restore / current。
  * 调试命令：digest / repair / reconnect 与调试工具全套查询
  * （chunkLoad / chunks / objectLoad / objects / aom / hit / board / viewport / devices）。
  * help 打印全部命令用法。重复安装不覆盖已有 hwb。
@@ -226,6 +227,7 @@ function installSyncConsole({ getBoard } = {}) {
   hwb.redo()                   重做
 历史版本
   hwb.history()                打印共享历史 DAG、活动操作与本地 cursor
+  hwb.graph()                  以类 lazygit 字符图打印共享历史 DAG（始终显示所有分支）
   hwb.preview(id)              在独立只读核心中预览指定版本
   hwb.branch(id)               从指定版本创建后续写入分支
   hwb.createGroup(id?)         从指定或当前唯一版本创建独立协作组，不迁移 origin follower
@@ -301,6 +303,30 @@ function installSyncConsole({ getBoard } = {}) {
      */
     history() {
       invoke("history", (api) => api.queryHistory());
+    },
+
+    /**
+     * 以类 lazygit 字符图打印共享历史 DAG（始终显示所有分支，不限于当前跟随组）
+     * @description 经 queryHistory 取全部版本后在 UI 控制台直接渲染，与 CLI graph 命令同一图形语义：
+     * 最新版本在顶部，● 参与当前投影，○ 未参与（已撤销），◆ 多父合并版本。
+     * @returns {void}
+     */
+    graph() {
+      invoke("graph", async (api) => {
+        const history = await api.queryHistory();
+        const view = history.viewCursor?.key ?? "无";
+        const write =
+          Array.isArray(history.writeParentIds) && history.writeParentIds.length > 0
+            ? history.writeParentIds.join(", ")
+            : "无";
+        const header = `分组：${history.groupId ?? "null"}；JoinCursor：${view}；writeParentIds：${write}`;
+        const graph = formatHistoryDag(history.nodes);
+        const redo =
+          Array.isArray(history.redoStack) && history.redoStack.length > 0
+            ? `\n重做栈：${history.redoStack.map((entry) => entry.targetId).join(", ")}`
+            : "";
+        return `\n${header}\n${graph === "" ? "（空图）" : graph}${redo}`;
+      });
     },
 
     /**
