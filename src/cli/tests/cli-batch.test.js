@@ -94,11 +94,14 @@ describe("CLI 批量与 dry-run", () => {
     }
   });
 
-  test("add --file/batch 在写入前拒绝非法对象数据与 transform", async () => {
+  test("add --file/batch 接受 transform，拒绝非法数据与 transform-delta", async () => {
     const { dir, cleanup } = tempBoardDir();
     const objectsFile = path.join(dir, "..", "invalid-objects.json");
     const transformFile = path.join(dir, "..", "transform-objects.json");
+    const deltaFile = path.join(dir, "..", "delta-objects.json");
     const opsFile = path.join(dir, "..", "invalid-ops.json");
+    const deltaOpsFile = path.join(dir, "..", "delta-ops.json");
+    const transformOpsFile = path.join(dir, "..", "transform-ops.json");
     let daemon = null;
     try {
       await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
@@ -129,15 +132,45 @@ describe("CLI 批量与 dry-run", () => {
           {
             type: "CircleObject",
             data: { radius: 10 },
-            transform: { a: 1, b: 0, c: 0, d: 1 },
+            transform: { a: 2, b: 0, c: 0, d: 2 },
+          },
+        ]),
+      );
+      const { stdout: transformId } = await runCli([
+        "add", "--file", transformFile, "--daemon", "batch-validate",
+      ]);
+      const shown = await runCliJson([
+        "show", transformId.trim(), "--daemon", "batch-validate",
+      ]);
+      expect(shown.transform).toEqual({ a: 2, b: 0, c: 0, d: 2 });
+      await expect(
+        runCli([
+          "add", "--file", transformFile, "--daemon", "batch-validate",
+          "--transform", "3,0,0,3",
+        ]),
+      ).rejects.toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining("不能与"),
+      });
+      expect(
+        (await runCliJson(["list", "--daemon", "batch-validate"])).objects,
+      ).toHaveLength(1);
+
+      await fs.writeFile(
+        deltaFile,
+        JSON.stringify([
+          {
+            type: "CircleObject",
+            data: { radius: 10 },
+            transformDelta: { a: 2, b: 0, c: 0, d: 2 },
           },
         ]),
       );
       await expect(
-        runCli(["add", "--file", transformFile, "--daemon", "batch-validate"]),
+        runCli(["add", "--file", deltaFile, "--daemon", "batch-validate"]),
       ).rejects.toMatchObject({
         code: 2,
-        stderr: expect.stringContaining("不接受 transform"),
+        stderr: expect.stringContaining("transform-delta"),
       });
 
       await fs.writeFile(
@@ -150,9 +183,46 @@ describe("CLI 批量与 dry-run", () => {
       await expect(
         runCli(["batch", "--file", opsFile, "--daemon", "batch-validate"]),
       ).rejects.toMatchObject({ code: 2 });
+
+      await fs.writeFile(
+        deltaOpsFile,
+        JSON.stringify([
+          {
+            op: "add",
+            type: "CircleObject",
+            data: { radius: 10 },
+            transformDelta: { a: 2, b: 0, c: 0, d: 2 },
+          },
+        ]),
+      );
+      await expect(
+        runCli(["batch", "--file", deltaOpsFile, "--daemon", "batch-validate"]),
+      ).rejects.toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining("transform-delta"),
+      });
+      await fs.writeFile(
+        transformOpsFile,
+        JSON.stringify([
+          {
+            op: "add",
+            type: "CircleObject",
+            data: { radius: 30 },
+            transform: { a: 3, b: 0, c: 0, d: 3 },
+          },
+        ]),
+      );
+      const transformBatch = await runCliJson([
+        "batch", "--file", transformOpsFile, "--daemon", "batch-validate",
+      ]);
+      const batchTransformId = transformBatch.results[0].id;
+      const batchShown = await runCliJson([
+        "show", batchTransformId, "--daemon", "batch-validate",
+      ]);
+      expect(batchShown.transform).toEqual({ a: 3, b: 0, c: 0, d: 3 });
       expect(
         (await runCliJson(["list", "--daemon", "batch-validate"])).objects,
-      ).toEqual([]);
+      ).toHaveLength(2);
     } finally {
       if (daemon) await daemon.close();
       cleanup();

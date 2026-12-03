@@ -113,4 +113,27 @@ function registerDeserializer(type, parser) {
   parserRegistry.set(type, parser);
 }
 
-export { deserialize, registerDeserializer, getSerializedObjectRange };
+/**
+ * 读取全部已注册对象类型
+ * @returns {string[]} 已注册类型名
+ */
+function getSupportedObjectTypes() {
+  return [...parserRegistry.keys()];
+}
+
+/**
+ * 判断对象类型是否已注册
+ * @param {string} type - 对象类型名
+ * @returns {boolean} 是否已注册
+ */
+function isSupportedObjectType(type) {
+  return parserRegistry.has(type);
+}
+
+export {
+  deserialize,
+  registerDeserializer,
+  getSerializedObjectRange,
+  getSupportedObjectTypes,
+  isSupportedObjectType,
+};

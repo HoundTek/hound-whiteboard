@@ -131,7 +131,7 @@ export default {
       summary: "对象数据契约：四类对象的 data / property 字段与 add 示例",
       title: "对象数据契约",
       intro:
-        "四类对象共享 position / transform / property / data 四个字段。add 接受 type、position、data 与 property；transform 通过 modify --transform / --transform-delta 修改。",
+        "四类对象共享 position / transform / property / data 四个字段。add 接受 type、position、transform、data 与 property；transform-delta 通过 modify --transform-delta 修改。",
       commonTitle: "通用字段：",
       dataTitle: "data：",
       propertyTitle: "property（默认值）：",
@@ -149,7 +149,7 @@ export default {
       field: {
         position: "对象的世界坐标位置",
         transform:
-          "变换矩阵 a,b,c,d；默认单位矩阵，add 不接受（--file 传入会报错），用 modify --transform / --transform-delta 修改",
+          "变换矩阵 a,b,c,d；默认单位矩阵，add 可用 --transform 指定（--file 的 transform 同样生效）；增量变换用 modify --transform-delta",
         property: "渲染属性对象，字段见各类型的 property 列表",
         data: "类型专属持久化数据，字段见各类型的 data 列表",
         pointsStroke: "笔画点列；至少 1 个点，单点渲染为圆点",
@@ -438,7 +438,7 @@ hwb history current --daemon board1`,
     historyBranch: {
       summary: "从指定历史版本创建并追随新分支",
       usage:
-        "history branch <版本id> [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+        "history branch <版本id> [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
         "写入一条 branch-group 控制记录并切换到新组，后续写入从目标版本继续，不会带上目标版本之后的无关操作。branch 前会闭合本端在途 mol。",
       examples: "hwb history branch cli/op-1 --daemon board1",
@@ -446,7 +446,7 @@ hwb history current --daemon board1`,
     historyCreateGroup: {
       summary: "从指定或当前唯一版本创建独立协作组",
       usage:
-        "history create-group [版本id] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+        "history create-group [版本id] [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
         "写入 originGroupId 为 null 的 branch-group 控制记录并切换到新组，不迁移 origin follower。省略版本时使用当前唯一写入版本，多父 frontier 需要先显式 merge。",
       examples: "hwb history create-group --daemon board1",
@@ -454,7 +454,7 @@ hwb history current --daemon board1`,
     historyMerge: {
       summary: "把当前写入 frontier 与指定版本显式合并为一条历史版本",
       usage:
-        "history merge <版本id...> [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+        "history merge <版本id...> [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
         "写入一条真实 merge-version，父版本为当前 writeParentIds 与指定版本的并集；不改变跟随组。普通并发写入与 Join 不会自动产生 merge-version。预览期间需先 history current。",
       examples: "hwb history merge cli/op-2 --daemon board1",
@@ -479,7 +479,7 @@ hwb help --json daemon start`,
     historyRestore: {
       summary: "在当前写入位置追加恢复基线（保留原始操作）",
       usage:
-        "history restore <版本id> [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+        "history restore <版本id> [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
         "把目标版本的状态作为基线追加到当前写入位置；原始操作保留可查，早于基线的迟到操作可能被遮盖，晚于基线的操作继续生效。",
       examples: "hwb history restore cli/op-1 --daemon board1",
@@ -524,7 +524,7 @@ hwb help --json daemon start`,
     add: {
       summary: "创建并提交对象（支持批量文件与 dry-run）",
       usage:
-        "add (--type <类型> [--data '<json>'|\"@文件\"|\"-\"] | --file <json文件|->) [--property '<json>'] [--position x,y] [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+        "add (--type <类型> [--data '<json>'|\"@文件\"|\"-\"] | --file <json文件|->) [--property '<json>'] [--position x,y] [--transform a,b,c,d] [--dry-run] [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
         "创建并提交对象，打印新对象 id（单行，脚本捕获用）。--type 取对象注册表类型名（StrokeObject/CircleObject/EllipseObject/PolygonObject）。--data 支持宽松 JSON、@文件 或 - 从 stdin 读取；--file 读取对象数组（或 {objects:[...]}）批量创建，- 从 stdin 读取；--dry-run 只校验并打印计划。",
       flag: {
@@ -533,9 +533,11 @@ hwb help --json daemon start`,
         file: "批量对象文件：数组或 {objects:[...]}；- 表示 stdin",
         property: "样式属性 JSON（颜色/线宽等，如 '{color: #f00, width: 3}'）",
         position: "初始位置（默认 0,0）",
+        transform: "初始变换矩阵 a,b,c,d（默认单位矩阵）",
         "dry-run": "只校验并打印计划，不写入",
       },
       examples: `hwb add --daemon board1 --type StrokeObject --data '{"points":[{"x":1,"y":1},{"x":100,"y":100}]}'
+hwb add --daemon board1 --type CircleObject --data '{"radius":20}' --transform 2,0,0,2
 hwb add --daemon board1 --type StrokeObject --data @stroke.json --property '{color: #f00, width: 3}'
 hwb add --daemon board1 --file objects.json
 echo '[{"type":"CircleObject","data":{"radius":20}}]' | hwb add --daemon board1 --file -`,
@@ -543,7 +545,7 @@ echo '[{"type":"CircleObject","data":{"radius":20}}]' | hwb add --daemon board1 
     batch: {
       summary: "按 JSON 操作列表在同一会话内顺序执行",
       usage:
-        "batch --file <json文件|-> [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+        "batch --file <json文件|-> [--dry-run] [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
         "操作文件是数组或 {operations:[...]}，支持 add/delete/undo/redo/modify；遇错立即停止并报告操作下标。modify 目标若属于 choice 会拒绝，请先 unchoose。--file - 从 stdin 读取，--dry-run 只校验并打印计划。",
       flag: {
@@ -556,7 +558,7 @@ echo '[{"op":"add","type":"CircleObject","data":{"radius":20}}]' | hwb batch --d
     delete: {
       summary: "删除对象（可撤销）",
       usage:
-        "delete <对象id...> [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+        "delete <对象id...> [--dry-run] [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
         "把对象移入 trash，可经 undo 恢复；--dry-run 只打印计划。",
       flag: { "dry-run": "只打印计划，不写入" },
@@ -564,20 +566,20 @@ echo '[{"op":"add","type":"CircleObject","data":{"radius":20}}]' | hwb batch --d
     },
     undo: {
       summary: "撤销；指定操作 id 时撤销该操作，省略时撤销本端最近操作",
-      usage: "undo [<操作id>] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+      usage: "undo [<操作id>] [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
         "省略操作 id 时只撤销本端（--source 身份）最近一步操作；显式指定时撤销该操作（id 见 info 输出的 chain）。daemon 重启后身份会变，撤销历史操作需显式传操作 id。",
       examples: "hwb undo --daemon board1\nhwb undo cli/op-3 --daemon board1",
     },
     redo: {
       summary: "重做一步",
-      usage: "redo [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+      usage: "redo [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description: "重做本端最近一次撤销。",
       examples: "hwb redo --daemon board1",
     },
     choose: {
       summary: "把对象选入命名 choice",
-      usage: "choose <对象id...> --choice <名> [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+      usage: "choose <对象id...> --choice <名> [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
         "命名选择（同一对象同时只属一个 choice；choose 新 choice 自动从旧 choice 摘出）。choice 名不可为空、不可含 /、不可以 ~ 开头。",
       flag: { choice: "choice 名" },
@@ -585,7 +587,7 @@ echo '[{"op":"add","type":"CircleObject","data":{"radius":20}}]' | hwb batch --d
     },
     unchoose: {
       summary: "提交或放弃一个 choice",
-      usage: "unchoose <名> (--apply|--discard) [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+      usage: "unchoose <名> (--apply|--discard) [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
         "结束一个 choice：--apply 经 commitObjects 提交驻留修改（修改与取消选择折叠为一个聚合节点）；--discard 放弃修改。两标志必传其一。",
       flag: {
@@ -597,7 +599,7 @@ echo '[{"op":"add","type":"CircleObject","data":{"radius":20}}]' | hwb batch --d
     modify: {
       summary: "修改单对象或 choice 成员（支持 dry-run）",
       usage:
-        "modify (<对象id> | --choice <名>) <修改标志> [--dry-run] [--daemon <名> | --path <板目录>] [--source <身份>] [--json]",
+        "modify (<对象id> | --choice <名>) <修改标志> [--dry-run] [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
         "单对象未选中时自动 choose→modify→commit 成链，一条记录原子完成；对象已属某 choice 时按该 choice 语义修改。choice 增量逐成员换算；daemon 模式下修改驻留 AOM，等 unchoose --apply 一次性提交。全量标志（--position/--transform/--property/--data）仅单成员 choice 允许；--dry-run 只计算并打印 patch。",
       flag: {
@@ -673,7 +675,8 @@ hwb unchoose batch --apply --daemon board1`,
       "{flag} 不是合法 JSON：{message}（复杂数据建议写标准 JSON 或用 {flag} @文件）",
     addNeedData: "add 需要 --data（可用 --data '<json>'、--data @文件 或 --data -）。",
     addNeedType: "add 需要 --type。",
-    addFileConflict: "add 的 --file 不能与 --type/--data/--position/--property 同时使用。",
+    addFileConflict:
+      "add 的 --file 不能与 --type/--data/--position/--property/--transform/--transform-delta 同时使用。",
     addFileShape: "add --file 需要对象数组或 {objects: [...]}。",
     addSpecInvalid: "add --file 第 {index} 项不是合法对象规格。",
     addPropsInvalid: "{subject} 的对象创建参数必须是 JSON 对象。",
@@ -689,8 +692,9 @@ hwb unchoose batch --apply --daemon board1`,
       "{subject} 的 CircleObject.data.radius 必须是大于 0 的数字。",
     addAxesInvalid:
       "{subject} 的 EllipseObject.data.radiusX / radiusY 必须是大于 0 的数字。",
-    addTransformUnsupported:
-      "{subject} 不接受 transform；请先用 add 创建，再用 modify --transform / --transform-delta 修改。",
+    addTransformDeltaUnsupported:
+      "{subject} 不接受 transform-delta；初始变换请用 --transform，增量变换用 modify --transform-delta。",
+    unknownObjectType: "未知对象类型：{type}（支持：{types}）。",
     batchNeedFile: "batch 需要 --file（可用 --file - 从 stdin 读取）。",
     batchFileShape: "batch --file 需要操作数组或 {operations: [...]}。",
     batchOpInvalid: "batch 第 {index} 项不是合法操作。",

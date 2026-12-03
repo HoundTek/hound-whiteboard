@@ -116,15 +116,32 @@ describe("CLI 帮助", () => {
     });
   });
 
+  test("写命令 usage 行包含 [--autonomous]", async () => {
+    const topics = [
+      "add", "batch", "delete", "undo", "redo", "choose", "unchoose", "modify",
+    ];
+    for (const topic of topics) {
+      const { stdout } = await runCli(["--json", "help", topic]);
+      expect(JSON.parse(stdout).usage).toContain("[--autonomous]");
+    }
+    for (const sub of ["branch", "create-group", "merge", "restore"]) {
+      const { stdout } = await runCli(["--json", "help", "history", sub]);
+      expect(JSON.parse(stdout).usage).toContain("[--autonomous]");
+    }
+  });
+
   test("--source 与 --autonomous 说明出现在写命令帮助中", async () => {
     const { stdout } = await runCli(["help", "add"]);
     expect(stdout).toContain("经 daemon 写时忽略");
     expect(stdout).toContain("自治写用持久化 CLI 身份");
     expect(stdout).not.toContain("默认 cli");
     expect(stdout).toContain("--autonomous");
+    expect(stdout).toContain("--transform");
     const { stdout: jsonOut } = await runCli(["help", "--json", "add"]);
     const addJson = JSON.parse(jsonOut);
     expect(addJson.flags.map((flag) => flag.flag)).toContain("autonomous");
+    expect(addJson.flags.map((flag) => flag.flag)).toContain("transform");
+    expect(addJson.usage).toContain("[--transform a,b,c,d]");
     expect(addJson.seeAlso).toContain("objects");
   });
 

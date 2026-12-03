@@ -171,11 +171,11 @@ describe("CLI add 命令", () => {
       await expect(
         runCli([
           "add", "--daemon", DAEMON, "--type", "CircleObject",
-          "--data", "{radius: 10}", "--transform", "1,0,0,1",
+          "--data", "{radius: 10}", "--transform-delta", "2,0,0,2",
         ]),
       ).rejects.toMatchObject({
         code: 2,
-        stderr: expect.stringContaining("不接受 transform"),
+        stderr: expect.stringContaining("transform-delta"),
       });
       await expect(
         runCli([
@@ -183,8 +183,62 @@ describe("CLI add 命令", () => {
           "--data", "{}", "--dry-run",
         ]),
       ).rejects.toMatchObject({ code: 2 });
+      await expect(
+        runCli([
+          "add", "--daemon", DAEMON, "--type", "NopeObject",
+          "--data", "{}",
+        ]),
+      ).rejects.toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining("未知对象类型：NopeObject"),
+      });
+      await expect(
+        runCli([
+          "add", "--daemon", DAEMON, "--type", "NopeObject",
+          "--data", "{}", "--json-errors",
+        ]),
+      ).rejects.toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining('"code": "usage"'),
+      });
       const listed = await runCliJson(["list", "--path", dir]);
       expect(listed.objects).toEqual([]);
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+
+  test("add 接受初始 transform，--transform-delta 仍拒绝", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon(DAEMON, dir, { source: "cli" });
+      const { stdout: id } = await runCli([
+        "add", "--daemon", DAEMON, "--type", "CircleObject",
+        "--data", "{radius: 10}", "--transform", "2,0,0,2",
+      ]);
+      const shown = await runCliJson([
+        "show", id.trim(), "--daemon", DAEMON,
+      ]);
+      expect(shown.transform).toEqual({ a: 2, b: 0, c: 0, d: 2 });
+
+      await expect(
+        runCli([
+          "add", "--daemon", DAEMON, "--type", "CircleObject",
+          "--data", "{radius: 10}", "--transform", "1,2",
+        ]),
+      ).rejects.toMatchObject({ code: 2 });
+      await expect(
+        runCli([
+          "add", "--daemon", DAEMON, "--type", "CircleObject",
+          "--data", "{radius: 10}", "--transform-delta", "2,0,0,2",
+        ]),
+      ).rejects.toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining("transform-delta"),
+      });
     } finally {
       if (daemon) await daemon.close();
       cleanup();

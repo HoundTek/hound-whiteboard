@@ -132,7 +132,7 @@ export default {
         "Object data contract: data / property fields and add examples for the four object types",
       title: "Object data contract",
       intro:
-        "All four object types share position / transform / property / data. add accepts type, position, data, and property; change transform with modify --transform / --transform-delta.",
+        "All four object types share position / transform / property / data. add accepts type, position, transform, data, and property; change transform-delta with modify --transform-delta.",
       commonTitle: "Common fields:",
       dataTitle: "data:",
       propertyTitle: "property (defaults):",
@@ -151,7 +151,7 @@ export default {
       field: {
         position: "World-space position of the object",
         transform:
-          "Transform matrix a,b,c,d; identity by default, not accepted by add (passing it via --file is an error), change with modify --transform / --transform-delta",
+          "Transform matrix a,b,c,d; identity by default, set it at creation with --transform (transform in --file also applies); use modify --transform-delta for incremental changes",
         property: "Rendering properties; see each type's property list",
         data: "Type-specific persisted data; see each type's data list",
         pointsStroke:
@@ -442,7 +442,7 @@ hwb history current --daemon board1`,
     historyBranch: {
       summary: "Create and follow a new branch from a history version",
       usage:
-        "history branch <version-id> [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+        "history branch <version-id> [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
         "Writes a branch-group control record and switches to the new group; subsequent writes continue from the target version and do not include unrelated operations after it. branch closes this end's open mols first.",
       examples: "hwb history branch cli/op-1 --daemon board1",
@@ -450,7 +450,7 @@ hwb history current --daemon board1`,
     historyCreateGroup: {
       summary: "Create an independent collaboration group from a given or current version",
       usage:
-        "history create-group [version-id] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+        "history create-group [version-id] [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
         "Writes a branch-group control record with originGroupId null and switches to the new group without migrating origin followers. Omitting the version uses the unique current write version; merge a multi-parent frontier first.",
       examples: "hwb history create-group --daemon board1",
@@ -458,7 +458,7 @@ hwb history current --daemon board1`,
     historyMerge: {
       summary: "Explicitly merge the current write frontier with given versions into one history version",
       usage:
-        "history merge <version-id...> [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+        "history merge <version-id...> [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
         "Writes a real merge-version whose parents are the union of the current writeParentIds and the given versions; it does not change the followed group. Ordinary concurrent writes and Joins do not create merge-version records. Leave preview first with history current.",
       examples: "hwb history merge cli/op-2 --daemon board1",
@@ -483,7 +483,7 @@ hwb help --json daemon start`,
     historyRestore: {
       summary: "Append a restore baseline at the current write position (original operations are kept)",
       usage:
-        "history restore <version-id> [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+        "history restore <version-id> [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
         "Appends the target version's state as a baseline at the current write position; original operations remain queryable, late operations older than the baseline may be masked, and operations newer than the baseline still apply.",
       examples: "hwb history restore cli/op-1 --daemon board1",
@@ -528,7 +528,7 @@ hwb help --json daemon start`,
     add: {
       summary: "Create and commit objects (batch file and dry-run supported)",
       usage:
-        "add (--type <type> [--data '<json>'|\"@file\"|\"-\"] | --file <json-file|->) [--property '<json>'] [--position x,y] [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+        "add (--type <type> [--data '<json>'|\"@file\"|\"-\"] | --file <json-file|->) [--property '<json>'] [--position x,y] [--transform a,b,c,d] [--dry-run] [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
         "Creates and commits objects, printing the new id(s) (one per line, for script capture). --type takes a registry type name (StrokeObject/CircleObject/EllipseObject/PolygonObject). --data accepts lenient JSON, @file, or - for stdin; --file reads an object array (or {objects:[...]}) for batch creation, with - for stdin; --dry-run validates and prints the plan without writing.",
       flag: {
@@ -537,9 +537,11 @@ hwb help --json daemon start`,
         file: "Batch object file: an array or {objects:[...]}; - means stdin",
         property: "Style property JSON (color/width, e.g. '{color: #f00, width: 3}')",
         position: "Initial position (default 0,0)",
+        transform: "Initial transform matrix a,b,c,d (identity by default)",
         "dry-run": "Validate and print the plan without writing",
       },
       examples: `hwb add --daemon board1 --type StrokeObject --data '{"points":[{"x":1,"y":1},{"x":100,"y":100}]}'
+hwb add --daemon board1 --type CircleObject --data '{"radius":20}' --transform 2,0,0,2
 hwb add --daemon board1 --type StrokeObject --data @stroke.json --property '{color: #f00, width: 3}'
 hwb add --daemon board1 --file objects.json
 echo '[{"type":"CircleObject","data":{"radius":20}}]' | hwb add --daemon board1 --file -`,
@@ -547,7 +549,7 @@ echo '[{"type":"CircleObject","data":{"radius":20}}]' | hwb add --daemon board1 
     batch: {
       summary: "Run a JSON operation list in one session",
       usage:
-        "batch --file <json-file|-> [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+        "batch --file <json-file|-> [--dry-run] [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
         "The file is an array or {operations:[...]} supporting add/delete/undo/redo/modify; execution stops at the first error and reports the operation index. modify targets in a choice are rejected; unchoose first. --file - reads stdin, and --dry-run validates and prints the plan without writing.",
       flag: {
@@ -560,7 +562,7 @@ echo '[{"op":"add","type":"CircleObject","data":{"radius":20}}]' | hwb batch --d
     delete: {
       summary: "Delete objects (undoable)",
       usage:
-        "delete <object-id...> [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+        "delete <object-id...> [--dry-run] [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
         "Moves objects to trash; recoverable via undo. --dry-run prints the plan only.",
       flag: { "dry-run": "Print the plan without writing" },
@@ -568,20 +570,20 @@ echo '[{"op":"add","type":"CircleObject","data":{"radius":20}}]' | hwb batch --d
     },
     undo: {
       summary: "Undo; with an operation id, undo that operation, otherwise undo this end's most recent operation",
-      usage: "undo [<op-id>] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+      usage: "undo [<op-id>] [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
         "Without an operation id, undoes only this end's (--source identity) most recent operation; with an id, undoes that operation (ids are listed in info's chain). Identity changes across daemon restarts, so undoing historical operations requires an explicit id.",
       examples: "hwb undo --daemon board1\nhwb undo cli/op-3 --daemon board1",
     },
     redo: {
       summary: "Redo one step",
-      usage: "redo [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+      usage: "redo [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description: "Redoes this end's most recent undo.",
       examples: "hwb redo --daemon board1",
     },
     choose: {
       summary: "Choose objects into a named choice",
-      usage: "choose <object-id...> --choice <name> [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+      usage: "choose <object-id...> --choice <name> [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
         "Named selection (an object belongs to at most one choice at a time; choosing into a new choice removes it from the old one). Choice names must be non-empty, contain no /, and not start with ~.",
       flag: { choice: "Choice name" },
@@ -589,7 +591,7 @@ echo '[{"op":"add","type":"CircleObject","data":{"radius":20}}]' | hwb batch --d
     },
     unchoose: {
       summary: "Commit or discard a choice",
-      usage: "unchoose <name> (--apply|--discard) [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+      usage: "unchoose <name> (--apply|--discard) [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
         "Ends a choice: --apply commits resident modifications via commitObjects (modifications and de-selection fold into one aggregate node); --discard discards them. Exactly one of the two flags is required.",
       flag: {
@@ -601,7 +603,7 @@ echo '[{"op":"add","type":"CircleObject","data":{"radius":20}}]' | hwb batch --d
     modify: {
       summary: "Modify a single object or choice members (dry-run supported)",
       usage:
-        "modify (<object-id> | --choice <name>) <modify flags> [--dry-run] [--daemon <name> | --path <board-dir>] [--source <identity>] [--json]",
+        "modify (<object-id> | --choice <name>) <modify flags> [--dry-run] [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
         "An unselected single object is modified via an automatic choose→modify→commit chain, one atomic record; an object already in a choice follows that choice's semantics. Choice deltas are converted per member; in daemon mode modifications stay resident in the AOM until unchoose --apply commits them at once. Absolute flags (--position/--transform/--property/--data) are allowed only for single-member choices; --dry-run computes and prints the patch only.",
       flag: {
@@ -681,7 +683,7 @@ hwb unchoose batch --apply --daemon board1`,
     addNeedData: "add requires --data (use --data '<json>', --data @file, or --data -).",
     addNeedType: "add requires --type.",
     addFileConflict:
-      "add --file cannot be combined with --type/--data/--position/--property.",
+      "add --file cannot be combined with --type/--data/--position/--property/--transform/--transform-delta.",
     addFileShape: "add --file requires an object array or {objects: [...]}.",
     addSpecInvalid: "add --file item {index} is not a valid object spec.",
     addPropsInvalid: "{subject} object props must be a JSON object.",
@@ -698,8 +700,9 @@ hwb unchoose batch --apply --daemon board1`,
       "{subject} CircleObject.data.radius must be a number greater than 0.",
     addAxesInvalid:
       "{subject} EllipseObject.data.radiusX / radiusY must be numbers greater than 0.",
-    addTransformUnsupported:
-      "{subject} does not accept transform; create it with add, then use modify --transform / --transform-delta.",
+    addTransformDeltaUnsupported:
+      "{subject} does not accept transform-delta; use --transform for the initial transform, and modify --transform-delta for incremental changes.",
+    unknownObjectType: "Unknown object type: {type} (supported: {types}).",
     batchNeedFile: "batch requires --file (use --file - to read stdin).",
     batchFileShape:
       "batch --file requires an operation array or {operations: [...]}.",

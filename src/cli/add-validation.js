@@ -6,6 +6,7 @@
  */
 
 import { validateObjectProps } from "../kernel/objects/object-validation.js";
+import { getSupportedObjectTypes } from "../kernel/objects/object-deserializer.js";
 import { usageError } from "./errors.js";
 import { t } from "./i18n.js";
 
@@ -35,6 +36,14 @@ const ISSUE_MESSAGE_KEYS = {
 function assertAddProps(type, props, subject = "add") {
   const issue = validateObjectProps(type, props);
   if (issue === null) return;
+  if (issue.code === "unknown_type") {
+    throw usageError(
+      t("err.unknownObjectType", {
+        type,
+        types: getSupportedObjectTypes().join(", "),
+      }),
+    );
+  }
   const key = ISSUE_MESSAGE_KEYS[issue.code] ?? "err.addPropsInvalid";
   throw usageError(
     t(key, {
@@ -46,20 +55,20 @@ function assertAddProps(type, props, subject = "add") {
 }
 
 /**
- * 拒绝 add / add --file / batch 中不支持的 transform 字段
+ * 拒绝 add / add --file / batch 中不支持的 transformDelta 字段
  * @param {Object} spec - 对象规格
  * @param {string} subject - 错误消息里的主体
  * @returns {void}
- * @throws {CliError} 出现 transform 时抛出
+ * @throws {CliError} 出现 transformDelta 时抛出
  */
-function assertAddSpecHasNoTransform(spec, subject) {
+function assertAddSpecHasNoTransformDelta(spec, subject) {
   if (
     spec !== null &&
     typeof spec === "object" &&
-    spec.transform !== undefined
+    spec.transformDelta !== undefined
   ) {
-    throw usageError(t("err.addTransformUnsupported", { subject }));
+    throw usageError(t("err.addTransformDeltaUnsupported", { subject }));
   }
 }
 
-export { assertAddProps, assertAddSpecHasNoTransform };
+export { assertAddProps, assertAddSpecHasNoTransformDelta };

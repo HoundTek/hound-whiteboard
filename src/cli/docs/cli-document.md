@@ -112,7 +112,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `find (--point x,y \| --rect x,y,w,h)`                                                                | 按点或矩形范围查询命中对象（id 与类型）                                                                                                                                  |
 | `stats`                                                                                               | 打印对象类型分布、trash、操作来源/类型与历史统计                                                                                                                         |
 | `status (--daemon <名> \| --path <板目录>)`                                                           | 汇总 board.json、owner claim 与 daemon 注册表状态，不打开板会话                                                                                                          |
-| `add (--type <类型> [--data '<json>' \| "@文件" \| "-"] \| --file <json文件\|->) [--property '<json>'] [--position x,y] [--dry-run]` | 创建并提交对象；`--file` 批量、`--data -` / `--file -` 读 stdin、`--dry-run` 只打印计划（写命令）                                                                                     |
+| `add (--type <类型> [--data '<json>' \| "@文件" \| "-"] \| --file <json文件\|->) [--property '<json>'] [--position x,y] [--transform a,b,c,d] [--dry-run]` | 创建并提交对象；`--file` 批量、`--data -` / `--file -` 读 stdin、`--dry-run` 只打印计划（写命令）                                                                                     |
 | `batch --file <json文件\|-> [--dry-run]`                                                              | 在同一会话内顺序执行 add/delete/undo/redo/modify 操作列表（写命令）                                                                                                      |
 | `delete <对象id...> [--dry-run]`                                                                      | 删除对象（移入 trash，可撤销；写命令）                                                                                                                                   |
 | `undo [<操作id>]` / `redo`                                                                            | 撤销 / 重做一步（写命令）                                                                                                                                                |
@@ -270,7 +270,7 @@ CLI 全部用户可见文本（帮助、错误消息、状态输出）走消息�
 
 ## 对象数据契约
 
-`hwb help objects` / `hwb help --json objects` 输出四类对象（`StrokeObject` / `CircleObject` / `EllipseObject` / `PolygonObject`）的稳定数据契约。`add` 接受 `type` / `position` / `data` / `property`；`transform` 只能经 `modify --transform` 或 `--transform-delta` 修改。
+`hwb help objects` / `hwb help --json objects` 输出四类对象（`StrokeObject` / `CircleObject` / `EllipseObject` / `PolygonObject`）的稳定数据契约。`add` 接受 `type` / `position` / `transform` / `data` / `property`；`transform-delta` 只能经 `modify --transform-delta` 修改。
 
 - 通用字段：`position`（世界坐标位置）、`transform`（`a,b,c,d`，默认单位矩阵）、`property`（渲染属性）、`data`（类型专属持久化数据）
 - `StrokeObject`：`position` 为世界锚点，`data.points` 为相对锚点的点列；属性默认 `color #000000`、`width 1`、`lineJoin round`、`lineCap round`
@@ -278,7 +278,7 @@ CLI 全部用户可见文本（帮助、错误消息、状态输出）走消息�
 - `EllipseObject`：`position` 为椭圆中心，`data.radiusX` / `data.radiusY` 为双轴半径；属性默认同 `CircleObject`
 - `PolygonObject`：`position` 为世界锚点，`data.points` 为按顺序闭合的顶点列；属性默认 `fillColor #000000`、`strokeColor null`、`strokeWidth 0`
 
-契约 spec 在 `src/cli/object-schema.js`，`property` 默认值直接从 kernel 的 `DEFAULT_*_PROPERTY` 读取，并有测试防止两边漂移。`BoardApi.addObject` 在分配 id 前按同一套 kernel 规则校验（`src/kernel/objects/object-validation.js`），非法数据不会创建对象；CLI 的 `add` / `add --file` / `batch` 与 `--dry-run` 复用该校验器并输出本地化错误。`add` 不接受 `transform`，`--file` 条目携带 `transform` 会直接报错。
+契约 spec 在 `src/cli/object-schema.js`，`property` 默认值直接从 kernel 的 `DEFAULT_*_PROPERTY` 读取，并有测试防止两边漂移。`BoardApi.addObject` 在分配 id 前按同一套 kernel 规则校验（`src/kernel/objects/object-validation.js`），非法数据与未注册类型不会创建对象；CLI 的 `add` / `add --file` / `batch` 与 `--dry-run` 复用该校验器并输出本地化错误。`add` 接受初始 `transform`（单命令 `--transform` 与 `--file` 条目），但不接受 `transformDelta`，增量变换请用 `modify --transform-delta`。
 
 ## .hwb 板包格式
 

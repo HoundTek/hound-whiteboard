@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { isSupportedObjectType } from "./object-deserializer.js";
+
 /**
  * 对象创建校验问题
  * @typedef {Object} ObjectValidationIssue
@@ -75,10 +77,17 @@ function issue(code, field, message) {
  * @returns {?ObjectValidationIssue} 问题；合法时为 null
  *
  * @description
- * 只约束高层「创建并提交」入口，不用于 GUI 手势草稿。未知类型不做类型专属校验，
- * 交给 deserialize 报错；data / property 允许携带类型额外字段。
+ * 只约束高层「创建并提交」入口，不用于 GUI 手势草稿。类型必须在反序列化注册表中；
+ * 已注册的自定义类型只做通用字段校验，data / property 允许携带类型额外字段。
  */
 function validateObjectProps(type, props) {
+  if (!isSupportedObjectType(type)) {
+    return issue(
+      "unknown_type",
+      "type",
+      `Unsupported object type: ${type}`,
+    );
+  }
   if (!isPlainObject(props)) {
     return issue("props_not_object", "props", "Object props must be a JSON object");
   }

@@ -10,6 +10,7 @@ import {
   ObjectValidationError,
   validateObjectProps,
 } from "../object-validation.js";
+import { registerDeserializer } from "../object-deserializer.js";
 
 describe("validateObjectProps", () => {
   test("四类对象的合法参数通过", () => {
@@ -88,8 +89,17 @@ describe("validateObjectProps", () => {
     }
   });
 
-  test("未知类型不做类型专属校验，额外 data 字段允许", () => {
-    expect(validateObjectProps("CustomObject", { data: {} })).toBeNull();
+  test("未知类型返回 unknown_type，已注册自定义类型通过", () => {
+    expect(validateObjectProps("NopeObject", { data: {} })).toMatchObject({
+      code: "unknown_type",
+      field: "type",
+    });
+    registerDeserializer("TestCustomObject", {
+      parse: (serialized) => serialized,
+    });
+    expect(
+      validateObjectProps("TestCustomObject", { data: {} }),
+    ).toBeNull();
     expect(
       validateObjectProps("StrokeObject", {
         data: { points: [{ x: 0, y: 0 }], closed: false },

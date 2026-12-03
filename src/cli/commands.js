@@ -28,7 +28,7 @@ import {
 } from "./errors.js";
 import {
   assertAddProps,
-  assertAddSpecHasNoTransform,
+  assertAddSpecHasNoTransformDelta,
 } from "./add-validation.js";
 import { canonicalJson } from "../kernel/utils/canonical-json.js";
 import { isValidChoiceName } from "../kernel/board/active-object-manager.js";
@@ -728,7 +728,10 @@ async function cmdStatus(flags) {
  * 默认输出单行 id（脚本捕获用）；--json 输出 {"id": ...}，批量输出 {"ids": [...]}。
  */
 async function cmdAdd(session, _args, flags) {
-  assertAddSpecHasNoTransform({ transform: flags.transform }, "add");
+  assertAddSpecHasNoTransformDelta(
+    { transformDelta: flags["transform-delta"] },
+    "add",
+  );
   if (typeof flags.file === "string" && flags.file !== "") {
     await cmdAddFile(session, flags);
     return;
@@ -743,6 +746,9 @@ async function cmdAdd(session, _args, flags) {
   const props = { position, data };
   if (typeof flags.property === "string") {
     props.property = parseLenientJson(flags.property, "--property");
+  }
+  if (flags.transform !== undefined) {
+    props.transform = normalizeMatrix(flags.transform, "transform");
   }
   assertAddProps(type, props, "add");
   if (flags["dry-run"] === true) {
@@ -776,7 +782,7 @@ function prepareAddSpec(spec, index) {
   if (!("data" in spec)) {
     throw usageError(t("err.addNeedData"));
   }
-  assertAddSpecHasNoTransform(spec, `objects[${index}]`);
+  assertAddSpecHasNoTransformDelta(spec, `objects[${index}]`);
   const position =
     spec.position === undefined
       ? { x: 0, y: 0 }
@@ -789,6 +795,12 @@ function prepareAddSpec(spec, index) {
     props.property = normalizeJsonValue(
       spec.property,
       `objects[${index}].property`,
+    );
+  }
+  if (spec.transform !== undefined) {
+    props.transform = normalizeMatrix(
+      spec.transform,
+      `objects[${index}].transform`,
     );
   }
   assertAddProps(spec.type, props, `objects[${index}]`);
@@ -806,7 +818,9 @@ async function cmdAddFile(session, flags) {
     flags.type !== undefined ||
     flags.data !== undefined ||
     flags.position !== undefined ||
-    flags.property !== undefined
+    flags.property !== undefined ||
+    flags.transform !== undefined ||
+    flags["transform-delta"] !== undefined
   ) {
     throw usageError(t("err.addFileConflict"));
   }

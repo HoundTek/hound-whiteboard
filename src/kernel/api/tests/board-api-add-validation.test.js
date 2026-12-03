@@ -35,6 +35,9 @@ describe("BoardApi.addObject 校验与回滚", () => {
     await expect(
       api.addObject("StrokeObject", { data: { points: [] } }),
     ).rejects.toBeInstanceOf(ObjectValidationError);
+    await expect(
+      api.addObject("NopeObject", { data: {} }),
+    ).rejects.toBeInstanceOf(ObjectValidationError);
     expect(api.queryObjectList().objects).toEqual([]);
     expect(api.queryBoardInfo().objects).toBe(0);
     expect(boardCore.operationLog.size).toBe(0);

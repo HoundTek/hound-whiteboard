@@ -319,6 +319,7 @@ const TOPICS = [
       f("file", "ph.jsonFile"),
       f("property", "ph.json"),
       f("position", "ph.xy"),
+      f("transform", "ph.abcd"),
       f("dry-run"),
       ...WRITE_TARGETING,
       f("json"),
