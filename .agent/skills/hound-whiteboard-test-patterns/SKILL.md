@@ -5,6 +5,12 @@ description: Hound Whiteboard 项目的测试模式、目录结构和编写规�
 
 # Hound Whiteboard Test Patterns
 
+## Agent 边界
+
+- 浏览器 / 桌面页面 E2E 不由 agent 执行：不打开 demo / probe 页面手动操作，不启动浏览器自动化。
+- 不新增浏览器 / 桌面页面 E2E 测试或脚本；工具级测试仍按本 skill 的归属规则。
+- CLI / board / daemon / history 的验证见 `hound-whiteboard-cli` 的「无浏览器冒烟验证」。
+
 ## 文件头规则
 
 测试文件（`.test.js`）**不应写 `@module`**。文件头只需要 `@file`、`@description`（可选）和 `@author`：

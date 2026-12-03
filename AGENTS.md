@@ -35,7 +35,7 @@ yarn bench:io:granularity       # I/O 文件粒度基准
 
 # 协作同步
 yarn relay                      # 启动同步中继（默认 8377 端口，仅绑 127.0.0.1；跨设备加 --host 0.0.0.0）
-yarn demo:web                   # 启动 demo 静态服务（默认 8000 端口，浏览器双端协作冒烟）
+yarn demo:web                   # 启动 demo 静态服务（默认 8000 端口；供人工浏览器冒烟，agent 不用它做 E2E）
 
 # CLI
 yarn cli <命令> [--daemon <名> | --path <板目录>]   # 读写板文件（见 src/cli/docs/cli-document.md）
@@ -61,6 +61,31 @@ IDE 侧由 `.vscode/settings.json` 的 `jest.nodeEnv` 注入 flag。
 - **hit 与历史 DAG** — `src/kernel/hit/` 统一承载操作记录、OperationLog、HitCommitter、HistoryGraph、Follow Group、Join Cursor 与历史投影。Undo Tree 是前端展示视角，设计见 [undo-tree-ui-document](src/kernel/hit/docs/undo-tree-ui-document.md)
 - **Follow Group 与 Join Cursor** — `groupId` 区分协作视图，默认 `main`，`null` 表示未分组本地工作。Join Cursor 由真实 frontier 派生单逻辑游标，普通多父写入自然汇合，不占自动 merge 记录；显式 `merge-version` 只用于有意义的历史汇合。不同 group 不做跨组物化自愈
 - **owner 驻留** — 对象实例按区块 FULL 持有；daemon owner 默认部分驻留（`--resident-chunks`，默认 32），开板不读对象文件，查询/写/undo 路由前经 `invokeBoardApiRoute` 准备驻留；AOM 成员所在区块固定不驱逐，对象类型索引按需扫描 `objects/`
+
+## 工程不变量
+
+只列会跨模块复发的硬规则；每条给一个可当场回答的判定。编号用于 review / PR 引用。
+
+- **ARCH-1（MUST）依赖方向单向**：kernel 不依赖 canvas / DOM / UI；依赖只能由外向内。
+  判定：把这条依赖反向加回去，kernel 还能在 Node / Worker 里跑吗？
+- **ARCH-2（SHOULD）新增模块只暴露一个入口面**：新代码不从模块内部深层路径导入；存量深层导入不强制迁移。
+  判定：新调用方需要知道这个模块的内部目录结构吗？
+- **OWNER-1（MUST）写权单一 owner**：板目录写入只经当前 owner；CLI 无 owner 时必须 `--autonomous` 并持 `.owner.lock`。
+  判定：这次写盘有没有绕过 owner 或锁？
+- **OWNER-2（MUST）一个概念一个所有者**：AOM 活动性、hit 提交、历史投影各自只有一个裁决点。
+  判定：这条规则改了要动几个模块？超过一个，所有权没定。
+- **DATA-1（MUST）边界数据先按未知接收再校验**：CLI / RPC / 文件输入先校验，再分配 id 或落盘。
+  判定：非法输入会不会已经创建对象或写日志？
+- **DATA-2（MUST）持久化契约显式版本化**：board 格式或对象数据契约变更走 `formatVersion` / 新接口，不静默改语义。
+  判定：旧板还能导入或打开吗？不能就缺版本迁移。
+- **DATA-3（SHOULD）结构化比较用规范化序列化**：键排序、统一精度，不用原始对象哈希或字符串比较。
+  判定：同一份数据换一个键顺序，比较结果还稳定吗？
+- **ERR-1（MUST）失败分三类**：可重试、不可重试、结果未知；超时属于未知，不盲目重发非幂等写。
+  判定：这次重试会不会产生第二条操作记录？
+- **CONC-1（MUST）pending 表三问**：谁推进、谁清理、关闭时谁等。
+  判定：daemon 关闭或交接时，这张表由谁排空？
+- **DOC-1（MUST）单一事实来源**：命令 spec、对象契约、错误文案不在多处手抄。
+  判定：这条规则改一次要动几个文件？超过一个，事实源没定。
 
 ## 代码规范
 
@@ -141,6 +166,24 @@ class ViewportRenderer {
 
 测试文件与源码同级放在 `tests/` 目录。**工具端到端测试放在工具目录下的 `tests/`（即 `src/ui/devices-dag/tools/<tool>/tests/`），不要放在 `src/tests/board-input-flow.test.js`。**
 
+### 原则
+
+- **TEST-1（MUST）回归测试必须复现原缺陷**：修之前能红，修之后能绿。
+  判定：把修复删掉，这条测试会失败吗？
+- **TEST-2（MUST）测试替身测交互，不测语义**：语义由真实依赖或契约测试证明。
+  判定：这个断言换成内存替身也能通过吗？能，就不是语义证据。
+- **TEST-3（SHOULD）一条测试一个失败原因**：测试名写清唯一失败条件，不写泛泛描述。
+  判定：这条测试失败时，能立刻说出唯一原因吗？
+- **TEST-4（SHOULD）测试优先测公共面**：私有实现变化不应导致测试大改。
+  判定：重构内部实现时，这条测试要不要改？
+
+### Agent 验证边界
+
+- **不做浏览器 / 桌面页面 E2E**：不打开 demo / probe 页面手动操作，不启动 Playwright / Puppeteer / 浏览器自动化，也不为验收启动 `yarn demo:web`；这类验证由用户或 CI 负责，当次任务明确要求除外。
+- **CLI 冒烟是允许的**：CLI / board / daemon / history 的改动，按 `hound-whiteboard-cli` 的「无浏览器冒烟验证」在临时板执行；不提交测试文件或临时板。
+- **逻辑用单测 / 集成**：kernel、renderer、DevicesDAG 用对应 `tests/` 验证；CLI 冒烟不能替代 GUI 手势、viewport / overlay、Tauri 壳层和真实浏览器多端验证。
+- **视觉确认用 render**：静态图用 `hwb render` 输出 PNG；它不覆盖 GUI 选中、overlay 和输入手势。
+
 ### 关键坑点
 
 1. **`board.width` / `board.height` 是区块边长，不是板尺寸** — 默认 1024，创建时归一化，不会是 0；世界本身无限大。改它会改变持久化落盘的粒度，且创建后不可变
@@ -156,6 +199,12 @@ class ViewportRenderer {
 - ⚠️ **先问**：添加新依赖、改 Rust 后端代码、改 Tauri 配置
 - 🚫 **绝不**：删除 `.agent/skills/` 下的技能文件、跨文件混放工具测试、绕过 `yarn test` 直接提交
 
+## 任务边界与授权
+
+- **授权按次生效**：提交 / 推送授权只对当次任务有效，不延续到后续修改。
+- **只修当次范围**：发现无关缺陷先报告，不顺手改；扩大范围前先征得用户确认。
+- **多 agent 共用工作区**：不覆盖、不回滚其他 agent 的未提交改动；提交前检查 `git status` / `git diff`。
+
 ## 项目技能
 
 | 技能                                  | 何时使用                     |
@@ -166,6 +215,7 @@ class ViewportRenderer {
 | `hound-whiteboard-benchmark-patterns` | 添加/迁移/审查 benchmark     |
 | `hound-whiteboard-git-convention`     | 准备提交时加载，确保格式一致 |
 | `hound-whiteboard-git-merge`          | 编写或审查 PR 正文时加载     |
+| `hound-whiteboard-cli`                | 操作 CLI：建板、读写对象、历史、渲染与冒烟验证 |
 
 ## Git 提交
 
