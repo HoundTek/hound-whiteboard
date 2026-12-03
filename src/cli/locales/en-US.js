@@ -68,7 +68,7 @@ export default {
     commonFlags: `Common flags:
   --daemon <name>     Target daemon (preferred for write commands; either/or with --path for reads)
   --path <board-dir>  Read commands read board files directly (zero disk writes); write commands without an owner require explicit --autonomous; daemon start locates the board
-  --source <source>   Operation author namespace; when omitted the mode decides (daemon identity via daemon, CLI identity for autonomous writes), determines new object id prefix
+  --source <source>   Operation author namespace; effective for autonomous writes and GUI owner, ignored for daemon writes (daemon start --source decides the prefix)
   --autonomous        Allow single-writer offline shard writes when no owner exists (--path writes only)
   --json              Output pure JSON (default is human-readable text)
   --json-errors       Output errors as JSON ({ok:false,error:{code,message}})
@@ -151,7 +151,7 @@ export default {
       field: {
         position: "World-space position of the object",
         transform:
-          "Transform matrix a,b,c,d; identity by default, not accepted by add, change with modify --transform / --transform-delta",
+          "Transform matrix a,b,c,d; identity by default, not accepted by add (passing it via --file is an error), change with modify --transform / --transform-delta",
         property: "Rendering properties; see each type's property list",
         data: "Type-specific persisted data; see each type's data list",
         pointsStroke:
@@ -173,7 +173,7 @@ export default {
     commonFlag: {
       daemon: "Target daemon name; write commands prefer the daemon, read commands choose either this or --path",
       path: "Board directory (~ expansion supported); reads read board files directly (zero disk writes), writes without an owner require explicit --autonomous",
-      source: "Operation author namespace; when omitted the mode decides (daemon identity via daemon, CLI identity for autonomous writes); determines new object id prefix and operation record source",
+      source: "Operation author namespace; autonomous writes use the persisted CLI identity, GUI-owner writes carry it with the request; ignored for daemon writes (daemon start --source decides the prefix)",
       autonomous: "Allow single-writer offline shard writes when no owner exists; omit to require a running daemon or a GUI-held board",
       json: "Output pure JSON (default is human-readable text)",
     },
@@ -684,6 +684,22 @@ hwb unchoose batch --apply --daemon board1`,
       "add --file cannot be combined with --type/--data/--position/--property.",
     addFileShape: "add --file requires an object array or {objects: [...]}.",
     addSpecInvalid: "add --file item {index} is not a valid object spec.",
+    addPropsInvalid: "{subject} object props must be a JSON object.",
+    addDataMustBeObject: "{subject} data must be a JSON object ({...}).",
+    addPropertyMustBeObject:
+      "{subject} property must be a JSON object ({...}).",
+    addPositionInvalid:
+      "{subject} position must be {x:number,y:number}.",
+    addTransformInvalid:
+      "{subject} transform must be {a,b,c,d} with finite values.",
+    addPointsInvalid:
+      "{subject} {type}.data.points must be a non-empty array of {x:number,y:number} finite points.",
+    addRadiusInvalid:
+      "{subject} CircleObject.data.radius must be a number greater than 0.",
+    addAxesInvalid:
+      "{subject} EllipseObject.data.radiusX / radiusY must be numbers greater than 0.",
+    addTransformUnsupported:
+      "{subject} does not accept transform; create it with add, then use modify --transform / --transform-delta.",
     batchNeedFile: "batch requires --file (use --file - to read stdin).",
     batchFileShape:
       "batch --file requires an operation array or {operations: [...]}.",

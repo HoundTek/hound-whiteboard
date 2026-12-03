@@ -118,14 +118,14 @@ describe("CLI 帮助", () => {
 
   test("--source 与 --autonomous 说明出现在写命令帮助中", async () => {
     const { stdout } = await runCli(["help", "add"]);
-    expect(stdout).toContain("经 daemon 用 daemon 身份");
-    expect(stdout).toContain("自治写用 CLI 身份");
+    expect(stdout).toContain("经 daemon 写时忽略");
+    expect(stdout).toContain("自治写用持久化 CLI 身份");
     expect(stdout).not.toContain("默认 cli");
     expect(stdout).toContain("--autonomous");
     const { stdout: jsonOut } = await runCli(["help", "--json", "add"]);
-    expect(
-      JSON.parse(jsonOut).flags.map((flag) => flag.flag),
-    ).toContain("autonomous");
+    const addJson = JSON.parse(jsonOut);
+    expect(addJson.flags.map((flag) => flag.flag)).toContain("autonomous");
+    expect(addJson.seeAlso).toContain("objects");
   });
 
   test("单命令帮助含参数、全局标志、环境变量、退出状态与相关命令", async () => {

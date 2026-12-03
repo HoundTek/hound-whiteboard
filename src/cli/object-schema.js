@@ -67,6 +67,12 @@ const COMMON_FIELDS = [
 ];
 
 /**
+ * 对象契约相关命令（文本与 JSON 共用的 seeAlso）
+ * @type {string[]}
+ */
+const OBJECT_SEE_ALSO = ["add", "batch", "modify", "show", "help"];
+
+/**
  * 由 kernel 默认属性生成 property 条目
  * @param {Record<string, *>} defaults - kernel 导出的默认属性
  * @returns {Array<{name: string, type: string, default: *, description: string}>} property 条目
@@ -241,7 +247,7 @@ function formatObjectsHelp() {
     lines.push(`    ${schema.cli}`);
   }
   lines.push("", t("help.label.seeAlso"));
-  for (const topic of ["add", "show", "modify", "help"]) {
+  for (const topic of OBJECT_SEE_ALSO) {
     lines.push(`  hwb ${topic}`);
   }
   return lines.join("\n");
@@ -282,7 +288,13 @@ function objectsHelpJson() {
       example: schema.example,
       cli: schema.cli,
     })),
+    seeAlso: [...OBJECT_SEE_ALSO],
   };
 }
 
-export { OBJECT_SCHEMAS, formatObjectsHelp, objectsHelpJson };
+export {
+  OBJECT_SCHEMAS,
+  OBJECT_SEE_ALSO,
+  formatObjectsHelp,
+  objectsHelpJson,
+};

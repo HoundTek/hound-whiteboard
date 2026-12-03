@@ -94,6 +94,71 @@ describe("CLI 批量与 dry-run", () => {
     }
   });
 
+  test("add --file/batch 在写入前拒绝非法对象数据与 transform", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    const objectsFile = path.join(dir, "..", "invalid-objects.json");
+    const transformFile = path.join(dir, "..", "transform-objects.json");
+    const opsFile = path.join(dir, "..", "invalid-ops.json");
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon("batch-validate", dir, { source: "cli" });
+
+      await fs.writeFile(
+        objectsFile,
+        JSON.stringify([
+          { type: "CircleObject", data: { radius: 10 } },
+          { type: "CircleObject", data: { radius: 0 } },
+        ]),
+      );
+      await expect(
+        runCli(["add", "--file", objectsFile, "--daemon", "batch-validate"]),
+      ).rejects.toMatchObject({ code: 2 });
+      await expect(
+        runCli([
+          "add", "--file", objectsFile, "--daemon", "batch-validate", "--dry-run",
+        ]),
+      ).rejects.toMatchObject({ code: 2 });
+      expect(
+        (await runCliJson(["list", "--daemon", "batch-validate"])).objects,
+      ).toEqual([]);
+
+      await fs.writeFile(
+        transformFile,
+        JSON.stringify([
+          {
+            type: "CircleObject",
+            data: { radius: 10 },
+            transform: { a: 1, b: 0, c: 0, d: 1 },
+          },
+        ]),
+      );
+      await expect(
+        runCli(["add", "--file", transformFile, "--daemon", "batch-validate"]),
+      ).rejects.toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining("不接受 transform"),
+      });
+
+      await fs.writeFile(
+        opsFile,
+        JSON.stringify([
+          { op: "add", type: "CircleObject", data: { radius: 10 } },
+          { op: "add", type: "CircleObject", data: { radius: 0 } },
+        ]),
+      );
+      await expect(
+        runCli(["batch", "--file", opsFile, "--daemon", "batch-validate"]),
+      ).rejects.toMatchObject({ code: 2 });
+      expect(
+        (await runCliJson(["list", "--daemon", "batch-validate"])).objects,
+      ).toEqual([]);
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+
   test("add/delete/modify dry-run 与 --json-errors", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;

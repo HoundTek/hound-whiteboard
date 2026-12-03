@@ -147,7 +147,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 
 - `--daemon <名>`：目标 daemon（写命令优先；读命令与 `--path` 二选一）
 - `--path <板目录>`：读命令直读板文件（零写盘）；写命令链路见下文"会话生命周期"；`create` 与 `daemon start` 指定板位置
-- `--source <来源>`：操作作者命名空间；省略时按运行模式取身份（经 daemon 用 `daemon-*`，自治写用持久化 CLI 身份），决定新对象 id 前缀（`<source>/<n>`）与操作记录 source。`daemon start` 的身份按注册表 name→source 映射，首启生成并持久化
+- `--source <来源>`：操作作者命名空间；自治写用持久化 CLI 身份，经 GUI owner 写时随请求携带；经 daemon 写时忽略，前缀由 `daemon start --source` 决定。`daemon start` 的身份按注册表 name→source 映射，首启生成并持久化
 - `--autonomous`：无 owner 时允许单写端离线直写分片（仅 `--path` 写命令）；省略时写命令要求先启动 daemon 或用 GUI 持板
 - `--json`：输出为纯 JSON（见下文输出契约）
 - `--json-errors`：错误也输出为 JSON（`{ok:false,error:{code,message}}`），并启用分层退出码
@@ -221,7 +221,7 @@ hwb status --path ~/boards/a --json
 - `add --file <json文件|->` 读取对象数组或 `{objects:[...]}`，批量创建并输出 id 列表；`-` 从 stdin 读取。
 - `add --data -` 从 stdin 读取单个对象数据；`add --file -` 与 `batch --file -` 同样支持 stdin。
 - `batch --file <json文件|->` 读取操作数组或 `{operations:[...]}`，在同一会话内顺序执行 `add/delete/undo/redo/modify`，遇错立即停止并报告下标。
-- `--dry-run` 对 `add`/`batch`/`delete`/`modify` 只校验并打印计划，不写入。
+- `--dry-run` 对 `add`/`batch`/`delete`/`modify` 只校验并打印计划，不写入；`add`/`batch` 的非法对象数据在写入前拒绝。
 
 ```json
 [
@@ -264,7 +264,7 @@ modify 的目标若属于某个 choice，batch 会拒绝并提示先 `unchoose`�
 
 全局标志（`-h` / `--help`、`--version`、`--json-errors`、`--`）可出现在命令之前或之后：`hwb --help add` 与 `hwb help add` 等价，`hwb --json list --path ...` 会正常执行 `list`。`--version` 优先于 `--help`。帮助主题形状不合法（如 `hwb help add extra`、`hwb help daemon nope`）按用法错误退出 2，错误消息回显完整主题。
 
-`hwb help --json [<主题>]` 输出同一份命令树的结构化 JSON。顶层含 `schemaVersion`、`synopsis`、`groups`、`referenceTopics`、`commonFlags`、`modifyFlags`、`globalFlags`、`environment`、`exitStatus`；单命令条目含 `schemaVersion` / `name` / `group` / `summary` / `usage` / `description` / `positionals` / `flags` / `globalFlags` / `environment` / `exitStatus` / `examples` / `seeAlso`；命令组条目另含 `subcommands`。`hwb completion <bash|zsh|fish>` 从 spec 生成 shell 补全脚本，覆盖顶层命令、daemon/history 子命令与常用标志。
+`hwb help --json [<主题>]` 输出同一份命令树的结构化 JSON。顶层含 `schemaVersion`、`synopsis`、`groups`、`referenceTopics`、`commonFlags`、`modifyFlags`、`globalFlags`、`environment`、`exitStatus`；单命令条目含 `schemaVersion` / `name` / `group` / `summary` / `usage` / `description` / `positionals` / `flags` / `globalFlags` / `environment` / `exitStatus` / `examples` / `seeAlso`；命令组条目另含 `subcommands`。`help --json objects` 返回 `schemaVersion` / `commonFields` / `types` / `seeAlso`。`hwb completion <bash|zsh|fish>` 从 spec 生成 shell 补全脚本，覆盖顶层命令、daemon/history 子命令与常用标志。
 
 CLI 全部用户可见文本（帮助、错误消息、状态输出）走消息字典，语言跟随系统环境：`HWB_LANG` > `LC_ALL` > `LC_MESSAGES` > `LANG`，`zh` 前缀用中文，其余（含未设置）用英文；`HWB_LANG=zh_CN` / `HWB_LANG=en_US` 可显式覆盖。字典在 `src/cli/locales/`（`zh-CN.js` 为权威 key 集，缺 key 回退中文）；命令帮助的结构化 spec 在 `src/cli/help.js`（总览与单命令帮助均由其生成，单一事实来源）。
 
@@ -278,7 +278,7 @@ CLI 全部用户可见文本（帮助、错误消息、状态输出）走消息�
 - `EllipseObject`：`position` 为椭圆中心，`data.radiusX` / `data.radiusY` 为双轴半径；属性默认同 `CircleObject`
 - `PolygonObject`：`position` 为世界锚点，`data.points` 为按顺序闭合的顶点列；属性默认 `fillColor #000000`、`strokeColor null`、`strokeWidth 0`
 
-契约 spec 在 `src/cli/object-schema.js`，`property` 默认值直接从 kernel 的 `DEFAULT_*_PROPERTY` 读取，并有测试防止两边漂移。
+契约 spec 在 `src/cli/object-schema.js`，`property` 默认值直接从 kernel 的 `DEFAULT_*_PROPERTY` 读取，并有测试防止两边漂移。`BoardApi.addObject` 在分配 id 前按同一套 kernel 规则校验（`src/kernel/objects/object-validation.js`），非法数据不会创建对象；CLI 的 `add` / `add --file` / `batch` 与 `--dry-run` 复用该校验器并输出本地化错误。`add` 不接受 `transform`，`--file` 条目携带 `transform` 会直接报错。
 
 ## .hwb 板包格式
 

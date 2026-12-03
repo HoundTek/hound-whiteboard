@@ -112,6 +112,85 @@ describe("CLI add 命令", () => {
     }
   });
 
+  test("add 支持四类对象的合法数据", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon(DAEMON, dir, { source: "cli" });
+      const cases = [
+        ["StrokeObject", "{points: [{x: 0, y: 0}, {x: 10, y: 10}]}"],
+        ["CircleObject", "{radius: 10}"],
+        ["EllipseObject", "{radiusX: 20, radiusY: 10}"],
+        [
+          "PolygonObject",
+          "{points: [{x: 0, y: 0}, {x: 10, y: 0}, {x: 5, y: 10}]}",
+        ],
+      ];
+      for (const [type, data] of cases) {
+        const { stdout } = await runCli([
+          "add", "--daemon", DAEMON, "--type", type, "--data", data,
+        ]);
+        expect(stdout.trim()).toMatch(/^cli\/\d+$/);
+      }
+      const listed = await runCliJson(["list", "--path", dir]);
+      expect(listed.objects).toHaveLength(4);
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+
+  test("add 拒绝不符合对象契约的数据", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon(DAEMON, dir, { source: "cli" });
+      const invalid = [
+        ["CircleObject", "{}"],
+        ["CircleObject", "{radius: 0}"],
+        ["CircleObject", "{radius: -5}"],
+        ["CircleObject", '{radius: "10"}'],
+        ["StrokeObject", "{points: []}"],
+        ["StrokeObject", "{points: [{x: 1}]}"],
+        ["EllipseObject", "{radiusX: 10}"],
+        ["PolygonObject", "{points: []}"],
+      ];
+      for (const [type, data] of invalid) {
+        await expect(
+          runCli(["add", "--daemon", DAEMON, "--type", type, "--data", data]),
+        ).rejects.toMatchObject({ code: 2 });
+      }
+      await expect(
+        runCli([
+          "add", "--daemon", DAEMON, "--type", "CircleObject",
+          "--data", "{radius: 10}", "--property", "[]",
+        ]),
+      ).rejects.toMatchObject({ code: 2 });
+      await expect(
+        runCli([
+          "add", "--daemon", DAEMON, "--type", "CircleObject",
+          "--data", "{radius: 10}", "--transform", "1,0,0,1",
+        ]),
+      ).rejects.toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining("不接受 transform"),
+      });
+      await expect(
+        runCli([
+          "add", "--daemon", DAEMON, "--type", "CircleObject",
+          "--data", "{}", "--dry-run",
+        ]),
+      ).rejects.toMatchObject({ code: 2 });
+      const listed = await runCliJson(["list", "--path", dir]);
+      expect(listed.objects).toEqual([]);
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+
   test("add 宽松解析 --data：裸属性名与单引号可接受", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;

@@ -68,7 +68,7 @@ export default {
     commonFlags: `通用标志：
   --daemon <名>    目标 daemon（写命令优先；读命令与 --path 二选一）
   --path <板目录>  读命令直读板文件（零写盘）；写命令无 owner 时需显式 --autonomous；daemon start 指定板位置
-  --source <来源>  操作作者命名空间；省略时按运行模式取身份（经 daemon 用 daemon 身份，自治写用 CLI 身份），决定新对象 id 前缀
+  --source <来源>  操作作者命名空间；自治写/GUI owner 生效，经 daemon 写时忽略（前缀由 daemon start --source 决定）
   --autonomous     无 owner 时允许单写端离线直写分片（仅 --path 写命令）
   --json           输出为纯 JSON（默认输出为人类可读文本）
   --json-errors    错误也输出为 JSON（{ok:false,error:{code,message}}）
@@ -149,7 +149,7 @@ export default {
       field: {
         position: "对象的世界坐标位置",
         transform:
-          "变换矩阵 a,b,c,d；默认单位矩阵，add 不接受，用 modify --transform / --transform-delta 修改",
+          "变换矩阵 a,b,c,d；默认单位矩阵，add 不接受（--file 传入会报错），用 modify --transform / --transform-delta 修改",
         property: "渲染属性对象，字段见各类型的 property 列表",
         data: "类型专属持久化数据，字段见各类型的 data 列表",
         pointsStroke: "笔画点列；至少 1 个点，单点渲染为圆点",
@@ -169,7 +169,7 @@ export default {
     commonFlag: {
       daemon: "目标 daemon 名；写命令优先经 daemon 执行，读命令与 --path 二选一",
       path: "板目录（支持 ~ 展开）；读命令直读板文件（零写盘），写命令无 owner 时需显式 --autonomous",
-      source: "操作作者命名空间；省略时按运行模式取身份（经 daemon 用 daemon 身份，自治写用 CLI 身份），决定新对象 id 前缀与操作记录来源",
+      source: "操作作者命名空间；自治写用持久化 CLI 身份，经 GUI owner 写时随请求携带；经 daemon 写时忽略（前缀由 daemon start --source 决定）",
       autonomous: "无 owner 时允许单写端离线直写分片；省略时要求先启动 daemon 或用 GUI 持板",
       json: "输出为纯 JSON（默认为人类可读文本）",
     },
@@ -676,6 +676,21 @@ hwb unchoose batch --apply --daemon board1`,
     addFileConflict: "add 的 --file 不能与 --type/--data/--position/--property 同时使用。",
     addFileShape: "add --file 需要对象数组或 {objects: [...]}。",
     addSpecInvalid: "add --file 第 {index} 项不是合法对象规格。",
+    addPropsInvalid: "{subject} 的对象创建参数必须是 JSON 对象。",
+    addDataMustBeObject: "{subject} 的 data 必须是 JSON 对象（{...}）。",
+    addPropertyMustBeObject:
+      "{subject} 的 property 必须是 JSON 对象（{...}）。",
+    addPositionInvalid: "{subject} 的 position 必须是 {x:number,y:number}。",
+    addTransformInvalid:
+      "{subject} 的 transform 必须是 {a,b,c,d} 有限数值。",
+    addPointsInvalid:
+      "{subject} 的 {type}.data.points 必须是非空点列，每个点为 {x:number,y:number}。",
+    addRadiusInvalid:
+      "{subject} 的 CircleObject.data.radius 必须是大于 0 的数字。",
+    addAxesInvalid:
+      "{subject} 的 EllipseObject.data.radiusX / radiusY 必须是大于 0 的数字。",
+    addTransformUnsupported:
+      "{subject} 不接受 transform；请先用 add 创建，再用 modify --transform / --transform-delta 修改。",
     batchNeedFile: "batch 需要 --file（可用 --file - 从 stdin 读取）。",
     batchFileShape: "batch --file 需要操作数组或 {operations: [...]}。",
     batchOpInvalid: "batch 第 {index} 项不是合法操作。",

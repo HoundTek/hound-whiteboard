@@ -26,6 +26,10 @@ import {
   notFoundError,
   usageError,
 } from "./errors.js";
+import {
+  assertAddProps,
+  assertAddSpecHasNoTransform,
+} from "./add-validation.js";
 import { canonicalJson } from "../kernel/utils/canonical-json.js";
 import { isValidChoiceName } from "../kernel/board/active-object-manager.js";
 
@@ -724,6 +728,7 @@ async function cmdStatus(flags) {
  * 默认输出单行 id（脚本捕获用）；--json 输出 {"id": ...}，批量输出 {"ids": [...]}。
  */
 async function cmdAdd(session, _args, flags) {
+  assertAddSpecHasNoTransform({ transform: flags.transform }, "add");
   if (typeof flags.file === "string" && flags.file !== "") {
     await cmdAddFile(session, flags);
     return;
@@ -739,6 +744,7 @@ async function cmdAdd(session, _args, flags) {
   if (typeof flags.property === "string") {
     props.property = parseLenientJson(flags.property, "--property");
   }
+  assertAddProps(type, props, "add");
   if (flags["dry-run"] === true) {
     printResult(
       flags,
@@ -770,6 +776,7 @@ function prepareAddSpec(spec, index) {
   if (!("data" in spec)) {
     throw usageError(t("err.addNeedData"));
   }
+  assertAddSpecHasNoTransform(spec, `objects[${index}]`);
   const position =
     spec.position === undefined
       ? { x: 0, y: 0 }
@@ -784,6 +791,7 @@ function prepareAddSpec(spec, index) {
       `objects[${index}].property`,
     );
   }
+  assertAddProps(spec.type, props, `objects[${index}]`);
   return { type: spec.type, props };
 }
 

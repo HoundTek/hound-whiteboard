@@ -8,9 +8,11 @@ import { jest } from "@jest/globals";
 
 import {
   OBJECT_SCHEMAS,
+  OBJECT_SEE_ALSO,
   formatObjectsHelp,
   objectsHelpJson,
 } from "../object-schema.js";
+import { validateObjectProps } from "../../kernel/objects/object-validation.js";
 import { deserialize } from "../../kernel/objects/object-deserializer.js";
 import {
   DEFAULT_STROKE_PROPERTY,
@@ -117,6 +119,26 @@ describe("对象数据契约", () => {
       position: { x: 100, y: 100 },
       data: { radius: 20 },
     });
+  });
+
+  test("四个示例通过 kernel 契约校验", () => {
+    for (const schema of OBJECT_SCHEMAS) {
+      expect(
+        validateObjectProps(schema.type, {
+          position: schema.example.position,
+          data: schema.example.data,
+        }),
+      ).toBeNull();
+    }
+  });
+
+  test("文本与 JSON 的 seeAlso 对齐", () => {
+    const json = objectsHelpJson();
+    expect(json.seeAlso).toEqual(OBJECT_SEE_ALSO);
+    const text = formatObjectsHelp();
+    for (const topic of OBJECT_SEE_ALSO) {
+      expect(text).toContain(`hwb ${topic}`);
+    }
   });
 
   test("文本含四类对象、data/property 与示例", () => {
