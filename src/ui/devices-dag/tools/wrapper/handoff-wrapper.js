@@ -59,7 +59,11 @@ class HandoffWrapperTool extends WrapperTool {
     }
     handoffSessionSeq += 1;
     this.#sessionKey = `handoff/${handoffSessionSeq}`;
-    context?.services?.boardApi?.beginSupra?.(this.#sessionKey);
+    const opening = context?.services?.boardApi?.beginSupra?.(this.#sessionKey);
+    // 生命周期 RPC 为 fire-and-forget：超时/失败不能成为未处理拒绝
+    opening?.catch?.((error) => {
+      console.error("[Handoff] Failed to begin session supra:", error);
+    });
   }
 
   /**
@@ -72,7 +76,10 @@ class HandoffWrapperTool extends WrapperTool {
     }
     const key = this.#sessionKey;
     this.#sessionKey = null;
-    this._resolveLatestServices()?.boardApi?.endSupra?.(key);
+    const closing = this._resolveLatestServices()?.boardApi?.endSupra?.(key);
+    closing?.catch?.((error) => {
+      console.error("[Handoff] Failed to close session supra:", error);
+    });
   }
 
   /**

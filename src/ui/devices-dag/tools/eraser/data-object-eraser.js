@@ -41,7 +41,13 @@ class DataObjectEraserTool extends ObjectEraserTool {
   beginGesture(interaction) {
     eraserSessionSeq += 1;
     this.#sessionKey = `eraser/${eraserSessionSeq}`;
-    interaction?.context?.services?.boardApi?.beginSupra?.(this.#sessionKey);
+    const opening = interaction?.context?.services?.boardApi?.beginSupra?.(
+      this.#sessionKey,
+    );
+    // 生命周期 RPC 为 fire-and-forget：超时/失败不能成为未处理拒绝
+    opening?.catch?.((error) => {
+      console.error("[Eraser] Failed to begin session supra:", error);
+    });
     super.beginGesture(interaction);
   }
 
@@ -89,7 +95,10 @@ class DataObjectEraserTool extends ObjectEraserTool {
     Promise.resolve(this.#lastErase)
       .catch(() => {})
       .finally(() => {
-        boardApi?.endSupra?.(key);
+        const closing = boardApi?.endSupra?.(key);
+        closing?.catch?.((error) => {
+          console.error("[Eraser] Failed to close session supra:", error);
+        });
       });
     this.#lastErase = null;
   }
