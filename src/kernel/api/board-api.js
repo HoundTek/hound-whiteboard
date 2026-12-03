@@ -11,6 +11,10 @@
 
 import { deserialize } from "../objects/object-deserializer.js";
 import {
+  ObjectValidationError,
+  validateObjectProps,
+} from "../objects/object-validation.js";
+import {
   OPERATION_TYPES,
   compareRecords,
   WHITEBOARD_OPERATION_TYPES,
@@ -1844,12 +1848,18 @@ class BoardApi {
    * @param {string} type - 对象类型名
    * @param {Object} [props={}] - 创建属性（position / transform / property / data，不含 id）
    * @returns {Promise<string>} 新对象的 objectId
+   * @throws {ObjectValidationError} 创建参数不符合对象契约时抛出
    *
    * @description
    * id 按板身份的对象 id 池续号分配。组合面供非本地前端（CLI / daemon 客户端）使用：
    * 若由客户端先读计数再创建，并发客户端可能取到同一计数而撞 id，故分配必须在持板侧串行完成。
+   * 参数校验在分配 id 前完成；commit 失败时回滚半提交的对象注册，避免留下 ghost 对象。
    */
   async addObject(type, props = {}) {
+    const validationIssue = validateObjectProps(type, props);
+    if (validationIssue !== null) {
+      throw new ObjectValidationError(validationIssue);
+    }
     const boardCore = this.#boardCore;
     const source = boardCore.hitCommitter.source;
     const counters = boardCore.getObjectIdCounters();
@@ -1861,9 +1871,14 @@ class BoardApi {
       id = pool.allocate();
     }
     this.createObject(type, { ...props, id });
-    // 计数在 commit 的异步让出前上报：并发调用分配时读到已上报的最新计数，避免撞号
-    this.reportObjectIdCounter(source, pool.counter);
-    await this.commitObjects([id]);
+    try {
+      // 计数在 commit 的异步让出前上报：并发调用分配时读到已上报的最新计数，避免撞号
+      this.reportObjectIdCounter(source, pool.counter);
+      await this.commitObjects([id]);
+    } catch (error) {
+      this.#removeObjectEffect(id, new Set());
+      throw error;
+    }
     return id;
   }
 
