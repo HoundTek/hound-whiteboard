@@ -13,14 +13,7 @@ import { DEVICE_DEFAULT_ROUTE } from "./constant.js";
  * @description
  * 五个通道路由节点（pointer / primary / secondary / auxiliary / wheel）
  * 均只设 defaultRoute = "default"，不再接受外部 processor 定制。
- * @returns {import("../dag-type.js").SubDAGDefinition & {
- *   resetState: () => void,
- *   getState: () => {
- *     activeButtons: {primary: boolean, secondary: boolean, auxiliary: boolean},
- *     lastPosition: any,
- *     lastWheelDelta: {deltaX: number, deltaY: number, deltaZ: number}|null,
- *   },
- * }}
+ * @returns {import("../dag-type.js").SubDAGDefinition}
  * @author Zhou Chenyu
  */
 function createMouseDevice() {
@@ -86,20 +79,6 @@ function createMouseDevice() {
         (buttonsValue & BUTTON_MASKS.auxiliary) === BUTTON_MASKS.auxiliary,
     };
   };
-
-  /**
-   * 获取设备当前状态快照
-   * @returns {{
-   *   activeButtons: {primary: boolean, secondary: boolean, auxiliary: boolean},
-   *   lastPosition: any,
-   *   lastWheelDelta: {deltaX: number, deltaY: number, deltaZ: number}|null,
-   * }}
-   */
-  const getState = () => ({
-    activeButtons: { ...activeButtons },
-    lastPosition: clonePosition(lastPosition),
-    lastWheelDelta: lastWheelDelta ? { ...lastWheelDelta } : null,
-  });
 
   /**
    * 根据输入包更新鼠标设备的内部状态
@@ -380,20 +359,7 @@ function createMouseDevice() {
   builder.edge("auxiliary", root, auxiliary);
   builder.edge("wheel", root, wheel);
 
-  return builder
-    .expose({
-      resetState() {
-        activeButtons = {
-          primary: false,
-          secondary: false,
-          auxiliary: false,
-        };
-        lastPosition = null;
-        lastWheelDelta = null;
-      },
-      getState,
-    })
-    .build();
+  return builder.build();
 }
 
 export { createMouseDevice };

@@ -123,10 +123,7 @@ flowchart LR
 - `lastPosition`：最近一次接收到的位置坐标
 - `lastWheelDelta`：最近一次滚轮信号的偏移量（`{ deltaX, deltaY, deltaZ }`）
 
-设备定义通过 `expose()` 暴露：
-
-- `resetState()`：清空内部状态
-- `getState()`：返回可序列化快照
+这些状态是设备私有运行态，不构成对外 API；需要观察时应由设备发布到所在节点的 `state`。
 
 ## 常量
 

@@ -271,19 +271,19 @@ flowchart TD
 - 调试和文档层通过 `semantics.prefix` 识别该职责
 - 真正的控制逻辑仍由 `handler` 和节点状态决定
 
-### routePolicy 语义标签
+### prefixKind 与信号策略
 
-`routePolicy` 是 `semantics` 上的一个文档性标签，描述该修饰节点的信号策略意图。它**不参与 DAG 分发引擎的决策**，仅用作调试、日志和未来扩展的预留点位。
+`prefixKind` 是 `semantics` 上的业务角色标签，用于在日志/调试中快速识别修饰节点类型，例如 `"random-circle-generator"`、`"circle-params"`、`"debug"`。
 
-当前使用的取值：
+按对信号的处理方式，常见的 prefix 可以归为三类。这只是文档分类，不是节点字段，也不参与 DAG 分发引擎的决策：
 
-| 值            | 含义                                      | 示例                                                                                        |
-| ------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `"inject"`    | 拦截上游信号后从零生成新信号注入子节点    | `random-circle-generator`：拦截 trigger → 随机计算 position/radius/property → 注入给 params |
-| `"transform"` | 接收上游信号做变换后转发                  | `circle-params`：接收 position+radius → 变换为三阶段信号的 sequence                         |
-| `"inspect"`   | 被动观测/记录信号元数据，原样转发给子节点 | `debug` prefix：记录 entryIndex/path/originalTo 后原样路由到 report 子节点                  |
+| 策略        | 含义                                      | 示例                                                                                        |
+| ----------- | ----------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `inject`    | 拦截上游信号后从零生成新信号注入子节点    | `random-circle-generator`：拦截 trigger → 随机计算 position/radius/property → 注入给 params |
+| `transform` | 接收上游信号做变换后转发                  | `circle-params`：接收 position+radius → 变换为三阶段信号的 sequence                         |
+| `inspect`   | 被动观测/记录信号元数据，原样转发给子节点 | `debug` prefix：记录 entryIndex/path/originalTo 后原样路由到 report 子节点                  |
 
-`prefixKind` 则是更细粒度的业务角色标签（如 `"random-circle-generator"`、`"circle-params"`），用于在日志/调试中快速识别修饰节点类型。
+prefix 的真实行为仍由 `handler`、`semantics.prefix` 和节点状态决定；`prefixKind` 只负责标识业务角色。
 
 ## 挂载模型
 

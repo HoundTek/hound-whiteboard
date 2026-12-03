@@ -92,53 +92,6 @@ describe("createSubDAG (Builder DSL)", () => {
     expect(() => builder.edge("e", {}, {})).toThrow(TypeError);
   });
 
-  describe("expose()", () => {
-    test("expose() 应将函数注册到 build() 输出中", () => {
-      const builder = createSubDAG("/exposed");
-      builder.node();
-      const getState = () => ({ count: 0 });
-      const resetState = () => {};
-      builder.expose({ getState, resetState });
-
-      const def = builder.build();
-      expect(def.getState).toBe(getState);
-      expect(def.resetState).toBe(resetState);
-    });
-
-    test("expose() 应忽略非函数值", () => {
-      const builder = createSubDAG("/exposed");
-      builder.node();
-      builder.expose({ validFn: () => {}, notFn: "string", alsoNot: 42 });
-
-      const def = builder.build();
-      expect(def.validFn).toBeInstanceOf(Function);
-      expect(def).not.toHaveProperty("notFn");
-      expect(def).not.toHaveProperty("alsoNot");
-    });
-
-    test("expose() 无参调用不应抛错", () => {
-      const builder = createSubDAG("/exposed");
-      builder.node();
-      expect(() => builder.expose()).not.toThrow();
-      expect(() => builder.build()).not.toThrow();
-    });
-  });
-
-  describe("label()", () => {
-    test("label() 为 no-op，不应影响构建", () => {
-      const builder = createSubDAG("/labeled");
-      const n = builder
-        .node()
-        .handler(() => {})
-        .label("my-node");
-      builder.build();
-
-      const def = builder.build();
-      const nodeDef = def.nodes.get(n._localId);
-      expect(nodeDef.handler).toBeInstanceOf(Function);
-    });
-  });
-
   describe("handler() 边界值", () => {
     test("handler(null) 应设置 null handler", () => {
       const builder = createSubDAG("/null-handler");

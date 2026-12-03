@@ -21,14 +21,6 @@ import { DEVICE_DEFAULT_ROUTE } from "./constant.js";
  */
 
 /**
- * 按钮组设备子图定义
- * @typedef {import("../dag-type.js").SubDAGDefinition & {
- *   getState: () => { activeTool: string },
- *   resetState: () => void,
- * }} ButtonGroupSubDAGDefinition
- */
-
-/**
  * 创建一张按钮组设备子图
  * @description
  * 接受 DOM 工具栏按钮发出的 button-press 信号（携带 toolName），
@@ -42,7 +34,7 @@ import { DEVICE_DEFAULT_ROUTE } from "./constant.js";
  * 根节点通过 "default" 边连接到下游 tool-switcher。
  *
  * @param {ButtonGroupDeviceOptions} options - 按钮组配置（`stateKey` 必传）
- * @returns {ButtonGroupSubDAGDefinition}
+ * @returns {import("../dag-type.js").SubDAGDefinition}
  */
 function createButtonGroupDevice(options = {}) {
   if (typeof options.stateKey !== "string" || !options.stateKey) {
@@ -64,20 +56,13 @@ function createButtonGroupDevice(options = {}) {
   // 无 sharedState 时的本地跟踪值
   let localActiveTool = defaultTool;
 
-  // 最近一次 dispatch 捕获的 sharedState 引用，供 getState / resetState 使用
-  let storeRef = null;
-
   /**
-   * 从上下文解析 sharedState 并缓存引用
+   * 从上下文解析 sharedState
    * @param {import("../dag-type.js").DevicesDAGHandlerContext} ctx - 设备图处理器上下文
    * @returns {import("../../../kernel/utils/shared-state-store.js").SharedStateStore|null}
    */
   const resolveSharedState = (ctx) => {
-    const sharedState = ctx?.services?.sharedState;
-    if (sharedState) {
-      storeRef = sharedState;
-    }
-    return sharedState ?? null;
+    return ctx?.services?.sharedState ?? null;
   };
 
   /**
@@ -125,36 +110,9 @@ function createButtonGroupDevice(options = {}) {
   };
 
   const builder = createSubDAG("/");
-  builder
-    .node()
-    .handler(rootHandler)
-    .defaultRoute(DEVICE_DEFAULT_ROUTE);
+  builder.node().handler(rootHandler).defaultRoute(DEVICE_DEFAULT_ROUTE);
 
-  return builder
-    .expose({
-      /**
-       * 获取当前激活工具状态
-       * @description 优先从 sharedState 读取，无 store 时返回本地跟踪值。
-       * @returns {{activeTool: string}}
-       */
-      getState() {
-        return { activeTool: storeRef?.get(stateKey) ?? localActiveTool };
-      },
-
-      /**
-       * 重置为默认工具
-       * @description store 可用时写入 store（同步通知订阅者），否则重置本地跟踪值。
-       * @returns {void}
-       */
-      resetState() {
-        if (storeRef) {
-          storeRef.set(stateKey, defaultTool);
-        } else {
-          localActiveTool = defaultTool;
-        }
-      },
-    })
-    .build();
+  return builder.build();
 }
 
 export { createButtonGroupDevice };

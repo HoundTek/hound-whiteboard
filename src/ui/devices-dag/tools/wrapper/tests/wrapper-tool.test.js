@@ -8,6 +8,7 @@ import { jest } from "@jest/globals";
 import { WrapperTool } from "../wrapper-tool.js";
 import { Tool } from "../../tool.js";
 import { DevicesDAGNode } from "../../../dag-core/dag-node-edge.js";
+import { DevicesDAG } from "../../../dag-core/dag.js";
 
 /**
  * 写入同名 state 键的测试工具
@@ -30,7 +31,7 @@ class StateWritingTool extends Tool {
     this.setContextObjects(context, [{ id: this.id }]);
   }
 
-  reset() { }
+  reset() {}
 }
 
 /**
@@ -45,7 +46,7 @@ class TestWrapper extends WrapperTool {
     }
   }
 
-  reset() { }
+  reset() {}
 
   getDebugInfo() {
     return { slots: this._listSlotIds() };
@@ -239,6 +240,10 @@ describe("WrapperTool", () => {
     expect(ctx.node).toBe(shell);
     expect(ctx.path).toBe("/wf/test/a");
     expect(ctx.services.board).toEqual({ marker: 1 });
+    expect(ctx.signalPacket).toBeNull();
+    expect(ctx.depth).toBe(0);
+    expect(ctx.defaultRoute).toBe("");
+    expect(ctx.resolvedDefaultRoutePath).toBe("/wf/test/a");
 
     // patchState / getState / delNodeState 只影响 shell 节点
     ctx.patchState({ phase: "x", count: 1 });
@@ -255,6 +260,13 @@ describe("WrapperTool", () => {
     expect(shell.state).toEqual({ reset: true });
     expect(ctx.getNodeState()).toEqual({ reset: true });
 
+    // 跨节点读写仍受单写者约束，不会静默落到槽位自己
+    expect(ctx.getNodeState("/other")).toEqual({});
+    ctx.setNodeState("/other", { hacked: true });
+    expect(shell.state).toEqual({ reset: true });
+    ctx.delNodeState("/other", "reset");
+    expect(shell.state).toEqual({ reset: true });
+
     // signal / routeToChild / stop 与 DAG 标准 helper 同形
     expect(ctx.signal("position", { x: 1 })).toEqual({
       type: "position",
@@ -264,5 +276,30 @@ describe("WrapperTool", () => {
       packets: [expect.objectContaining({ to: "next" })],
     });
     expect(ctx.stop()).toEqual({ packets: [] });
+  });
+
+  test("槽位上下文与真实 DAG 上下文键集一致", () => {
+    const dag = new DevicesDAG();
+    let realContext;
+    dag.ensureNode("/real");
+    dag.configureNode("/real", {
+      handler(_packet, context) {
+        realContext = context;
+        return context.stop();
+      },
+    });
+    dag.dispatch({ to: "/real", signals: [{ type: "test" }] });
+    expect(realContext).toBeDefined();
+
+    const wrapper = new TestWrapper();
+    wrapper._addSlot("a", new StateWritingTool(1));
+    const slotContext = wrapper._buildSlotContext("a", {
+      services: {},
+      path: "/wf/test",
+    });
+
+    expect(Object.keys(slotContext).sort()).toEqual(
+      Object.keys(realContext).sort(),
+    );
   });
 });

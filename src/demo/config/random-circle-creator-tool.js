@@ -121,7 +121,6 @@ function createRandomCircleSubDAG(options = {}) {
       }),
       {
         prefixKind: "random-circle-generator",
-        routePolicy: "inject",
       },
     )
     .defaultRoute("params");
@@ -195,7 +194,6 @@ function createRandomCircleSubDAG(options = {}) {
       }),
       {
         prefixKind: "circle-params",
-        routePolicy: "transform",
       },
     )
     .defaultRoute("tool");

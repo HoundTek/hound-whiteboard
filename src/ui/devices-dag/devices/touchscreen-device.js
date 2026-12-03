@@ -5,14 +5,6 @@
  * @author Zhou Chenyu
  */
 
-/**
- * 触摸屏设备子图定义
- * @typedef {import("../../devices-dag/dag-type.js").SubDAGDefinition & {
- *   clearTouches: () => void,
- *   getActiveTouches: () => Array<{touchId: string, position: any}>,
- * }} TouchscreenSubDAGDefinition
- */
-
 import { createSubDAG } from "../index.js";
 import { SignalPacket } from "../dag-core/signal.js";
 import { SIGNAL_TYPES } from "../dag-core/signal-types.js";
@@ -20,7 +12,7 @@ import { DEVICE_DEFAULT_ROUTE } from "./constant.js";
 
 /**
  * 创建一张触摸屏设备子图
- * @returns {TouchscreenSubDAGDefinition}
+ * @returns {import("../dag-type.js").SubDAGDefinition}
  */
 function createTouchscreenDevice() {
   const activeTouches = new Map();
@@ -148,15 +140,7 @@ function createTouchscreenDevice() {
     .defaultRoute(DEVICE_DEFAULT_ROUTE);
   builder.edge("contacts", root, contacts);
 
-  return builder
-    .expose({
-      clearTouches() {
-        activeTouches.clear();
-        lastChangedTouchIds = [];
-      },
-      getActiveTouches,
-    })
-    .build();
+  return builder.build();
 }
 
 export { createTouchscreenDevice };

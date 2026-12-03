@@ -42,7 +42,7 @@ describe("Tool", () => {
     ]);
   });
 
-  test("createProcessor 应吞掉工具的异步动作结果，不穿透为 handler 返回值", () => {
+  test("createProcessor 应原样透出工具的异步返回值，交由 DAG 层处理", async () => {
     class AsyncTestTool extends Tool {
       process() {
         return Promise.resolve([{ id: 1 }]);
@@ -54,7 +54,8 @@ describe("Tool", () => {
     const processor = new AsyncTestTool().createProcessor();
     const result = processor({ signals: [] }, { path: "/test" });
 
-    expect(result).toBeUndefined();
+    expect(result).toBeInstanceOf(Promise);
+    await expect(result).resolves.toEqual([{ id: 1 }]);
   });
 
   test("createProcessor 应透传工具的同步返回值", () => {

@@ -220,12 +220,11 @@ DAG 内经 `services.sharedState` 注入，图外代码持 `Board` 引用直接�
   edges: [
     { name: "child", fromNodeId: 0, toNodeId: 1 },
   ],
-  resetState,
-  getState,
 }
 ```
 
 推荐通过 `createSubDAG(rootPath).build()` 生成，而不是手写旧对象树协议。
+该定义只承载结构字段，不承载设备级函数 API。
 
 ## Tool
 

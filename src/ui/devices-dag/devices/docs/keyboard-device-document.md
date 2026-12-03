@@ -106,15 +106,8 @@ flowchart LR
 
 ## 设备状态
 
-键盘设备维护两份状态：
-
-- `activeKeys`：当前仍处于按下状态的键集合快照
-- `lastEvent`：最近一次处理过的键事件描述
-
-设备定义通过 `expose()` 暴露：
-
-- `resetState()`：清空内部状态
-- `getState()`：返回可序列化快照
+键盘设备不在闭包中保留按键状态；它只把当前输入包规整为 keydown / keyup / cancel 信号，
+并按 `repeat` 标志路由到 repeat 分支。按键是否仍被按住由下游工具或 prefix 自行维护。
 
 ## 常量
 

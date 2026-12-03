@@ -10,7 +10,6 @@
 - 子图根节点 `rootNodeId`
 - 节点定义表 `nodes`
 - 边定义表 `edges`
-- 可选的设备级状态接口，例如 `resetState()`、`getState()`
 
 在这个模型里，设备不是直接映射到某个物理硬件，而是一个“信号空间”的结构化路由。它定义了一个根路径与一张局部 DAG，用来接收、稳定化并分发已经归属的输入信号。
 
@@ -69,8 +68,6 @@ flowchart LR
   edges: [
     { name: "event", fromNodeId: 0, toNodeId: 1 },
   ],
-  resetState() {},
-  getState() {},
 }
 ```
 
@@ -87,12 +84,7 @@ const report = builder.node().handler(reportHandler);
 
 builder.edge("report", root, report);
 
-const device = builder
-  .expose({
-    resetState() {},
-    getState() {},
-  })
-  .build();
+const device = builder.build();
 ```
 
 构建器支持两组 API。
@@ -101,7 +93,6 @@ const device = builder
 
 - `node()`：声明一个节点并返回 `DAGNodeBuilder`
 - `edge(name, from, to)`：声明一条有向边
-- `expose(api)`：暴露设备级 API
 - `build()`：生成 `SubDAGDefinition`
 
 `DAGNodeBuilder` 级：
@@ -226,21 +217,20 @@ viewport.inputScope.mountDevice("keyboard", createKeyboardDevice());
 也可以指定额外挂载前缀：
 
 ```js
-viewport.inputScope.mountDevice("presentation/keyboard", createKeyboardDevice());
+viewport.inputScope.mountDevice(
+  "presentation/keyboard",
+  createKeyboardDevice(),
+);
 ```
 
 最终仍会由 Board 持有的 `DevicesDAG` 执行 `mountSubDAG(basePath, subDAGDefinition, mountContext)`。
 
 ## 状态暴露
 
-设备内部常有两类状态：
-
-- 私有运行态，例如 `Map`、`Set`、最近一次事件
-- 对外可观测快照，通过 `getState()` 返回
-
-如果设备需要被测试或调试，建议额外暴露 `resetState()`，由装配层或测试显式调用。
-
-需要跨节点共享的短生命周期状态，不建议继续塞回设备对象本身；更适合写入 `DevicesDAG` 节点 `state`。
+设备内部状态默认保留在闭包/实例字段，不通过定义对象对外暴露。
+需要观察设备状态时，由设备在状态变化时写入所在节点的 `state` 投影；
+需要重置时，通过 `cancel` / `end` 等信号或宿主生命周期流程触发，
+不在 `SubDAGDefinition` 上挂函数 API。
 
 ## 设计约束
 
@@ -259,7 +249,7 @@ viewport.inputScope.mountDevice("presentation/keyboard", createKeyboardDevice())
 
 - 根节点只做设备态更新与初始分流
 - 设备通过 `defaultRoute` + 出边连接到 `/<viewportId>/workflows/` 下的 workflow 节点
-- 设备状态通过 `expose()` 对外暴露
+- 设备状态保留在闭包；需要观察时发布到节点 `state`
 
 ## 相关文档
 

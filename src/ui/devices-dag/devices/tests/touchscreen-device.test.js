@@ -27,17 +27,6 @@ describe("touchscreen-device", () => {
       ],
     });
 
-    expect(touchscreenDevice.getActiveTouches()).toEqual([
-      {
-        touchId: "finger-1",
-        position: { x: 10, y: 20 },
-      },
-      {
-        touchId: "finger-2",
-        position: { x: 30, y: 40 },
-      },
-    ]);
-
     expect(result.packets).toEqual([
       {
         to: "",
@@ -95,13 +84,6 @@ describe("touchscreen-device", () => {
       ],
     });
 
-    expect(touchscreenDevice.getActiveTouches()).toEqual([
-      {
-        touchId: "finger-2",
-        position: { x: 31, y: 41 },
-      },
-    ]);
-
     expect(result.packets).toEqual([
       {
         to: "",
@@ -122,25 +104,5 @@ describe("touchscreen-device", () => {
         ],
       },
     ]);
-  });
-
-  test("clearTouches 应清空所有当前触点", () => {
-    const touchscreenDevice = createTouchscreenDevice();
-    const dag = new DevicesDAG();
-
-    dag.mountSubDAG("/viewport", touchscreenDevice);
-    dag.dispatch({
-      to: "/viewport/touchscreen",
-      signals: [
-        {
-          type: "position",
-          context: { touchId: "finger-1", value: { x: 10, y: 20 } },
-        },
-      ],
-    });
-
-    touchscreenDevice.clearTouches();
-
-    expect(touchscreenDevice.getActiveTouches()).toEqual([]);
   });
 });

@@ -11,7 +11,7 @@ function toPlainPackets(packets) {
 }
 
 describe("keyboard-device", () => {
-  test("按键按下应更新状态，并路由到 event、keydown 与按键专属节点", () => {
+  test("按键按下应路由到 event、keydown 与按键专属节点", () => {
     const dag = new DevicesDAG();
     const keyboardDevice = createKeyboardDevice();
     const tool = new CollectingTool();
@@ -54,30 +54,6 @@ describe("keyboard-device", () => {
           },
         },
       ],
-    });
-
-    expect(keyboardDevice.getState()).toEqual({
-      activeKeys: [
-        {
-          code: "Space",
-          key: " ",
-          repeat: false,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: false,
-          metaKey: false,
-        },
-      ],
-      lastEvent: {
-        type: "keydown",
-        code: "Space",
-        key: " ",
-        repeat: false,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        metaKey: false,
-      },
     });
 
     expect(toPlainPackets(result.packets)).toEqual([
@@ -143,7 +119,7 @@ describe("keyboard-device", () => {
     });
   });
 
-  test("重复按键应路由到 repeat，并保留当前激活键", () => {
+  test("重复按键应路由到 repeat", () => {
     const dag = new DevicesDAG();
     const keyboardDevice = createKeyboardDevice();
 
@@ -189,21 +165,9 @@ describe("keyboard-device", () => {
         ],
       },
     ]);
-
-    expect(keyboardDevice.getState().activeKeys).toEqual([
-      {
-        code: "KeyA",
-        key: "a",
-        repeat: true,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        metaKey: false,
-      },
-    ]);
   });
 
-  test("按键抬起与取消应清理状态", () => {
+  test("按键抬起应路由 keyup，取消应路由 cancel", () => {
     const dag = new DevicesDAG();
     const keyboardDevice = createKeyboardDevice();
 
@@ -239,24 +203,16 @@ describe("keyboard-device", () => {
         .sort(),
     ).toEqual(["keyup", "keyup"]);
 
-    expect(keyboardDevice.getState().activeKeys).toEqual([
-      {
-        code: "KeyA",
-        key: "a",
-        repeat: false,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        metaKey: false,
-      },
-    ]);
-
-    dag.dispatch({
+    const cancelResult = dag.dispatch({
       to: "/viewport/keyboard",
       signals: [{ type: "cancel", context: {} }],
     });
 
-    expect(keyboardDevice.getState().activeKeys).toEqual([]);
+    expect(
+      cancelResult.packets.flatMap((packet) =>
+        packet.signals.map((signal) => signal.type),
+      ),
+    ).toContain("cancel");
   });
 
   test("可在按键节点把信号改写为 position 并汇流到公共工具节点", () => {
@@ -272,9 +228,7 @@ describe("keyboard-device", () => {
       createEdgePrefix({
         handler(packet) {
           const signals = packet.signals
-            .filter(
-              (signal) => signal.type === "trigger",
-            )
+            .filter((signal) => signal.type === "trigger")
             .map((signal) => ({
               type: "position",
               context: {

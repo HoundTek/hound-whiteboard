@@ -143,16 +143,6 @@ class DAGNodeBuilder {
     });
     return this;
   }
-
-  /**
-   * 给当前节点设置标签（可选，便于调试）
-   * @param {string} _label
-   * @returns {DAGNodeBuilder}
-   */
-  label(_label = "") {
-    // 标签仅用于调试，不影响行为
-    return this;
-  }
 }
 
 /**
@@ -210,12 +200,6 @@ class DAGBuilder {
   _rootNodeId;
 
   /**
-   * 暴露的 API 映射
-   * @type {Object}
-   */
-  _exposedApi;
-
-  /**
    * @param {string} rootPath - 子图根路径前缀
    */
   constructor(rootPath = "/") {
@@ -224,7 +208,6 @@ class DAGBuilder {
     this._nodeDefs = new Map();
     this._edges = [];
     this._rootNodeId = null;
-    this._exposedApi = {};
   }
 
   /**
@@ -271,20 +254,6 @@ class DAGBuilder {
   }
 
   /**
-   * 暴露子图级状态 API
-   * @param {Record<string, Function>} api
-   * @returns {DAGBuilder}
-   */
-  expose(api = {}) {
-    for (const [name, value] of Object.entries(api)) {
-      if (typeof value === "function") {
-        this._exposedApi[name] = value;
-      }
-    }
-    return this;
-  }
-
-  /**
    * 生成子图定义
    * @returns {import("../dag-type.js").SubDAGDefinition}
    */
@@ -294,7 +263,6 @@ class DAGBuilder {
       rootNodeId: this._rootNodeId ?? 0,
       nodes: new Map(this._nodeDefs),
       edges: [...this._edges],
-      ...this._exposedApi,
     };
   }
 

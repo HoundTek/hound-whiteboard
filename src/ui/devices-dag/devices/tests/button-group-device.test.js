@@ -18,7 +18,7 @@ const TOOLS = [{ name: "stroke" }, { name: "circle" }, { name: "select" }];
  * 搭建按钮组设备测试 DAG
  * @param {Object} [options={}] - 配置项
  * @param {SharedStateStore|null} [options.sharedState=null] - 共享状态 store
- * @returns {{ dag: DevicesDAG, device: Object }}
+ * @returns {{ dag: DevicesDAG }}
  */
 function setup({ sharedState = null } = {}) {
   const dag = new DevicesDAG();
@@ -31,7 +31,7 @@ function setup({ sharedState = null } = {}) {
   if (sharedState) {
     dag.configureNode("/", { services: { sharedState } });
   }
-  return { dag, device };
+  return { dag };
 }
 
 /**
@@ -106,7 +106,7 @@ describe("createButtonGroupDevice（共享状态模式）", () => {
   });
 
   test("无 sharedState 时降级：本地跟踪值发信号，不抛错", () => {
-    const { dag, device } = setup();
+    const { dag } = setup();
 
     let result;
     expect(() => {
@@ -114,39 +114,6 @@ describe("createButtonGroupDevice（共享状态模式）", () => {
     }).not.toThrow();
 
     expect(findToolSwitchSignal(result)?.context?.activeTool).toBe("circle");
-    expect(device.getState()).toEqual({ activeTool: "circle" });
-  });
-
-  test("getState 应从 store 读取当前激活工具", () => {
-    const sharedState = new SharedStateStore();
-    const { dag, device } = setup({ sharedState });
-
-    dispatchPress(dag, "select");
-
-    expect(device.getState()).toEqual({ activeTool: "select" });
-  });
-
-  test("resetState 应写 store 重置为默认工具并通知订阅者", () => {
-    const sharedState = new SharedStateStore();
-    const subscriber = jest.fn();
-    sharedState.subscribe(ACTIVE_TOOL, subscriber);
-    const { dag, device } = setup({ sharedState });
-
-    dispatchPress(dag, "circle");
-    device.resetState();
-
-    expect(sharedState.get(ACTIVE_TOOL)).toBe("stroke");
-    expect(subscriber).toHaveBeenLastCalledWith("stroke", ACTIVE_TOOL);
-    expect(device.getState()).toEqual({ activeTool: "stroke" });
-  });
-
-  test("无 sharedState 时 resetState 重置本地跟踪值", () => {
-    const { dag, device } = setup();
-
-    dispatchPress(dag, "circle");
-    device.resetState();
-
-    expect(device.getState()).toEqual({ activeTool: "stroke" });
   });
 
   test("两个 button-group 实例使用不同 stateKey 互不干扰", () => {
@@ -189,14 +156,6 @@ describe("createButtonGroupDevice（共享状态模式）", () => {
     expect(findToolSwitchSignal(secondaryResult)?.context?.activeTool).toBe(
       "select",
     );
-
-    // 各自的 getState / resetState 也互不影响
-    expect(primary.getState()).toEqual({ activeTool: "circle" });
-    expect(secondary.getState()).toEqual({ activeTool: "select" });
-
-    secondary.resetState();
-    expect(sharedState.get("secondaryTool")).toBe("select");
-    expect(sharedState.get("primaryTool")).toBe("circle");
   });
 
   test("缺少必传选项时应抛 TypeError", () => {

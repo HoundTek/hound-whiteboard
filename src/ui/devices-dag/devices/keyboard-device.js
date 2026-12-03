@@ -14,36 +14,10 @@ import { DEVICE_DEFAULT_ROUTE, STANDARD_KEYBOARD_CODES } from "./constant.js";
  * @description
  * 仅按活跃键位列表预创建 code 节点；所有 code 节点的 defaultRoute 统一为 "default"。
  * 不再接受 processor / nodeConfigs 等定制参数——设备只负责信号产出，路由由外部通过边级 prefix 完成。
- * @returns {import("../dag-type.js").SubDAGDefinition & {
- *   resetState: () => void,
- *   getState: () => {
- *     activeKeys: Array<{
- *       code: string,
- *       key: string|null,
- *       repeat: boolean,
- *       ctrlKey: boolean,
- *       shiftKey: boolean,
- *       altKey: boolean,
- *       metaKey: boolean,
- *     }>,
- *     lastEvent: {
- *       type: string,
- *       code: string|null,
- *       key: string|null,
- *       repeat: boolean,
- *       ctrlKey: boolean,
- *       shiftKey: boolean,
- *       altKey: boolean,
- *       metaKey: boolean,
- *     }|null,
- *   },
- * }}
+ * @returns {import("../dag-type.js").SubDAGDefinition}
  * @author Zhou Chenyu
  */
 function createKeyboardDevice() {
-  const activeKeys = new Map();
-  let lastEvent = null;
-
   /**
    * 将原始键位编码规整为字符串或 null
    * @param {any} code - 原始键位编码
@@ -111,40 +85,6 @@ function createKeyboardDevice() {
   };
 
   /**
-   * 复制激活键状态，避免把内部可变对象直接暴露出去
-   * @param {{
-   *   code: string|null,
-   *   key: string|null,
-   *   repeat: boolean,
-   *   ctrlKey: boolean,
-   *   shiftKey: boolean,
-   *   altKey: boolean,
-   *   metaKey: boolean,
-   * }} state - 原始激活键状态
-   * @returns {{
-   *   code: string|null,
-   *   key: string|null,
-   *   repeat: boolean,
-   *   ctrlKey: boolean,
-   *   shiftKey: boolean,
-   *   altKey: boolean,
-   *   metaKey: boolean,
-   * }|null}
-   */
-  const cloneKeyState = (state) =>
-    state
-      ? {
-        code: state.code,
-        key: state.key,
-        repeat: Boolean(state.repeat),
-        ctrlKey: Boolean(state.ctrlKey),
-        shiftKey: Boolean(state.shiftKey),
-        altKey: Boolean(state.altKey),
-        metaKey: Boolean(state.metaKey),
-      }
-      : null;
-
-  /**
    * 从原始信号中提取键盘事件描述
    * @param {{type?: string, context?: Object}} signal - 输入信号
    * @returns {{
@@ -173,74 +113,6 @@ function createKeyboardDevice() {
       altKey: Boolean(context.altKey),
       metaKey: Boolean(context.metaKey),
     };
-  };
-
-  /**
-   * 获取键盘设备当前状态快照
-   * @returns {{
-   *   activeKeys: Array<{
-   *     code: string|null,
-   *     key: string|null,
-   *     repeat: boolean,
-   *     ctrlKey: boolean,
-   *     shiftKey: boolean,
-   *     altKey: boolean,
-   *     metaKey: boolean,
-   *   }>,
-   *   lastEvent: {
-   *     type: string,
-   *     code: string|null,
-   *     key: string|null,
-   *     repeat: boolean,
-   *     ctrlKey: boolean,
-   *     shiftKey: boolean,
-   *     altKey: boolean,
-   *     metaKey: boolean,
-   *   }|null,
-   * }}
-   */
-  const getState = () => ({
-    activeKeys: Array.from(activeKeys.values()).map((state) =>
-      cloneKeyState(state),
-    ),
-    lastEvent: lastEvent
-      ? {
-        type: lastEvent.type,
-        ...cloneKeyState(lastEvent),
-      }
-      : null,
-  });
-
-  /**
-   * 根据输入包更新键盘设备内部状态
-   * @param {SignalPacket} packet - 当前信号包
-   * @returns {void}
-   */
-  const updateStateFromPacket = (packet) => {
-    for (const signal of packet.signals) {
-      const descriptor = getSignalDescriptor(signal);
-      lastEvent = descriptor;
-
-      if (descriptor.type === "keydown") {
-        if (!descriptor.code) continue;
-        activeKeys.set(descriptor.code, descriptor);
-        continue;
-      }
-
-      if (descriptor.type === "keyup" || descriptor.type === "end") {
-        if (!descriptor.code) continue;
-        activeKeys.delete(descriptor.code);
-        continue;
-      }
-
-      if (descriptor.type === "cancel") {
-        if (descriptor.code) {
-          activeKeys.delete(descriptor.code);
-        } else {
-          activeKeys.clear();
-        }
-      }
-    }
   };
 
   /**
@@ -301,7 +173,6 @@ function createKeyboardDevice() {
    */
   const rootHandler = (signalPacket) => {
     const packet = SignalPacket.from(signalPacket, { defaultTo: "/" });
-    updateStateFromPacket(packet);
     return resolveRouteTargets(packet);
   };
 
@@ -330,15 +201,7 @@ function createKeyboardDevice() {
     builder.edge(segment, codeRoot, codeNode);
   }
 
-  return builder
-    .expose({
-      resetState() {
-        activeKeys.clear();
-        lastEvent = null;
-      },
-      getState,
-    })
-    .build();
+  return builder.build();
 }
 
 export { createKeyboardDevice };

@@ -87,15 +87,6 @@ describe("mouse-device", () => {
       "/viewport/mouse/auxiliary",
       "/viewport/mouse/wheel",
     ]);
-    expect(mouseDevice.getState()).toEqual({
-      activeButtons: {
-        primary: false,
-        secondary: false,
-        auxiliary: false,
-      },
-      lastPosition: { x: 10, y: 20 },
-      lastWheelDelta: null,
-    });
     expect(toPlainPackets(result.packets)).toEqual([
       {
         to: "",
@@ -139,16 +130,6 @@ describe("mouse-device", () => {
         .map((packet) => packet.signals[0].type)
         .sort(),
     ).toEqual(["pointer-routed", "primary-routed", "secondary-routed"]);
-
-    expect(mouseDevice.getState()).toEqual({
-      activeButtons: {
-        primary: true,
-        secondary: true,
-        auxiliary: false,
-      },
-      lastPosition: { x: 10, y: 20 },
-      lastWheelDelta: null,
-    });
   });
 
   test("扇出到多个通道时各分支的 signals 数组相互独立", () => {
@@ -218,20 +199,6 @@ describe("mouse-device", () => {
         .map((packet) => packet.signals[0].type)
         .sort(),
     ).toEqual(["primary-routed", "wheel-routed"]);
-
-    expect(mouseDevice.getState()).toEqual({
-      activeButtons: {
-        primary: true,
-        secondary: false,
-        auxiliary: false,
-      },
-      lastPosition: { x: 10, y: 20 },
-      lastWheelDelta: {
-        deltaX: 0,
-        deltaY: -120,
-        deltaZ: 0,
-      },
-    });
   });
 
   test("主键抬起时应继续把结束包路由到 primary，同时保留其它激活键", () => {
@@ -265,15 +232,6 @@ describe("mouse-device", () => {
       ],
     });
 
-    expect(mouseDevice.getState()).toEqual({
-      activeButtons: {
-        primary: false,
-        secondary: true,
-        auxiliary: false,
-      },
-      lastPosition: { x: 18, y: 36 },
-      lastWheelDelta: null,
-    });
     expect(
       toPlainPackets(releaseResult.packets)
         .map((packet) => packet.signals[0].type)
@@ -292,13 +250,19 @@ describe("mouse-device", () => {
     dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 1, y: 1 }, buttons: 2, button: 2 } },
+        {
+          type: "position",
+          context: { value: { x: 1, y: 1 }, buttons: 2, button: 2 },
+        },
       ],
     });
     dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 2, y: 2 }, buttons: 3, button: 0 } },
+        {
+          type: "position",
+          context: { value: { x: 2, y: 2 }, buttons: 3, button: 0 },
+        },
       ],
     });
 
@@ -309,7 +273,9 @@ describe("mouse-device", () => {
     });
 
     expect(
-      toPlainPackets(releaseResult.packets).map((packet) => packet.signals[0].type),
+      toPlainPackets(releaseResult.packets).map(
+        (packet) => packet.signals[0].type,
+      ),
     ).toEqual(["primary-routed"]);
   });
 
@@ -324,13 +290,19 @@ describe("mouse-device", () => {
     dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 1, y: 1 }, buttons: 1, button: 0 } },
+        {
+          type: "position",
+          context: { value: { x: 1, y: 1 }, buttons: 1, button: 0 },
+        },
       ],
     });
     dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 2, y: 2 }, buttons: 3, button: 2 } },
+        {
+          type: "position",
+          context: { value: { x: 2, y: 2 }, buttons: 3, button: 2 },
+        },
       ],
     });
 
@@ -341,7 +313,9 @@ describe("mouse-device", () => {
     });
 
     expect(
-      toPlainPackets(releaseResult.packets).map((packet) => packet.signals[0].type),
+      toPlainPackets(releaseResult.packets).map(
+        (packet) => packet.signals[0].type,
+      ),
     ).toEqual(["secondary-routed"]);
   });
 
@@ -355,13 +329,19 @@ describe("mouse-device", () => {
     dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 1, y: 1 }, buttons: 1, button: 0 } },
+        {
+          type: "position",
+          context: { value: { x: 1, y: 1 }, buttons: 1, button: 0 },
+        },
       ],
     });
     dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 2, y: 2 }, buttons: 3, button: 2 } },
+        {
+          type: "position",
+          context: { value: { x: 2, y: 2 }, buttons: 3, button: 2 },
+        },
       ],
     });
 
@@ -375,10 +355,14 @@ describe("mouse-device", () => {
     });
 
     expect(
-      toPlainPackets(releasePrimary.packets).map((packet) => packet.signals[0].type),
+      toPlainPackets(releasePrimary.packets).map(
+        (packet) => packet.signals[0].type,
+      ),
     ).toEqual(["primary-routed"]);
     expect(
-      toPlainPackets(releaseSecondary.packets).map((packet) => packet.signals[0].type),
+      toPlainPackets(releaseSecondary.packets).map(
+        (packet) => packet.signals[0].type,
+      ),
     ).toEqual(["secondary-routed"]);
   });
 
@@ -393,7 +377,10 @@ describe("mouse-device", () => {
     dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 1, y: 1 }, buttons: 3, button: 0 } },
+        {
+          type: "position",
+          context: { value: { x: 1, y: 1 }, buttons: 3, button: 0 },
+        },
       ],
     });
 
@@ -420,7 +407,10 @@ describe("mouse-device", () => {
     dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 1, y: 1 }, buttons: 3, button: 0 } },
+        {
+          type: "position",
+          context: { value: { x: 1, y: 1 }, buttons: 3, button: 0 },
+        },
       ],
     });
 
@@ -430,7 +420,9 @@ describe("mouse-device", () => {
     });
 
     expect(
-      toPlainPackets(cancelResult.packets).map((packet) => packet.signals[0].type),
+      toPlainPackets(cancelResult.packets).map(
+        (packet) => packet.signals[0].type,
+      ),
     ).toEqual(["secondary-routed"]);
   });
 
@@ -445,13 +437,19 @@ describe("mouse-device", () => {
     dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 1, y: 1 }, buttons: 2, button: 2 } },
+        {
+          type: "position",
+          context: { value: { x: 1, y: 1 }, buttons: 2, button: 2 },
+        },
       ],
     });
     dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 2, y: 2 }, buttons: 3, button: 0 } },
+        {
+          type: "position",
+          context: { value: { x: 2, y: 2 }, buttons: 3, button: 0 },
+        },
       ],
     });
 
@@ -459,7 +457,10 @@ describe("mouse-device", () => {
     const moveResult = dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 3, y: 3 }, buttons: 2, button: -1 } },
+        {
+          type: "position",
+          context: { value: { x: 3, y: 3 }, buttons: 2, button: -1 },
+        },
       ],
     });
 
@@ -470,9 +471,9 @@ describe("mouse-device", () => {
     const secondaryReport = moveResult.packets.find(
       (p) => p.signals[0].type === "secondary-routed",
     );
-    expect(
-      primaryReport.signals[0].context.signals.map((s) => s.type),
-    ).toEqual(["position", "end"]);
+    expect(primaryReport.signals[0].context.signals.map((s) => s.type)).toEqual(
+      ["position", "end"],
+    );
     expect(
       secondaryReport.signals[0].context.signals.map((s) => s.type),
     ).toEqual(["position"]);
@@ -493,7 +494,10 @@ describe("mouse-device", () => {
     dag.dispatch({
       to: "/viewport/mouse",
       signals: [
-        { type: "position", context: { value: { x: 1, y: 1 }, buttons: 1, button: 0 } },
+        {
+          type: "position",
+          context: { value: { x: 1, y: 1 }, buttons: 1, button: 0 },
+        },
       ],
     });
 
@@ -505,9 +509,9 @@ describe("mouse-device", () => {
     const primaryReport = releaseResult.packets.find(
       (p) => p.signals[0].type === "primary-routed",
     );
-    expect(
-      primaryReport.signals[0].context.signals.map((s) => s.type),
-    ).toEqual(["end"]);
+    expect(primaryReport.signals[0].context.signals.map((s) => s.type)).toEqual(
+      ["end"],
+    );
   });
 
   test("可同时把同一包交给多个注入处理器", () => {
@@ -535,7 +539,7 @@ describe("mouse-device", () => {
         });
       }
 
-      reset() { }
+      reset() {}
     }
 
     dag.mountSubDAG("/viewport", mouseDevice);

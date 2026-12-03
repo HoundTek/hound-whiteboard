@@ -135,6 +135,23 @@ class ObjectCreatorTool extends GestureTool {
   }
 
   /**
+   * 工具能力声明
+   * @returns {import("../tool.js").ToolCapabilities}
+   */
+  get capabilities() {
+    return { ...super.capabilities, autoCommit: true };
+  }
+
+  /**
+   * 设置动作完成时是否自动提交
+   * @param {boolean} enabled - 是否启用
+   * @returns {void}
+   */
+  setAutoCommit(enabled) {
+    this.autoCommit = enabled !== false;
+  }
+
+  /**
    * 解析序列化的对象生成工具数据以创建工具实例
    * @static
    * @abstract
@@ -208,8 +225,8 @@ class ObjectCreatorTool extends GestureTool {
   resolveCreatedObjectProperty(interaction) {
     const baseProperty =
       this.property &&
-        typeof this.property === "object" &&
-        !Array.isArray(this.property)
+      typeof this.property === "object" &&
+      !Array.isArray(this.property)
         ? this.property
         : {};
 
@@ -589,7 +606,7 @@ class ObjectCreatorTool extends GestureTool {
     if (this._entry?.type !== this.getCreatedObjectType()) {
       throw new Error(
         `${this.constructor.name}: entry.type (${this._entry?.type}) must match getCreatedObjectType() (${this.getCreatedObjectType()}). ` +
-        "Check the `create()` implementation against the LightweightObjectEntry protocol.",
+          "Check the `create()` implementation against the LightweightObjectEntry protocol.",
       );
     }
 
@@ -597,7 +614,7 @@ class ObjectCreatorTool extends GestureTool {
     if (!boundingBox) {
       throw new Error(
         `${this.constructor.name}: resolveCreatedObjectBoundingBox() must return a bounding box. ` +
-        "The handoff/modifier admission check depends on entry.boundingBox.",
+          "The handoff/modifier admission check depends on entry.boundingBox.",
       );
     }
     this._entry.boundingBox = boundingBox;
@@ -652,10 +669,7 @@ class ObjectCreatorTool extends GestureTool {
         }
       })
       .catch((error) => {
-        console.error(
-          `[Creator] Failed to commit object ${objectId}:`,
-          error,
-        );
+        console.error(`[Creator] Failed to commit object ${objectId}:`, error);
       });
   }
 
@@ -798,7 +812,12 @@ class ObjectCreatorTool extends GestureTool {
         runItems.push(...entry.items);
       } else {
         flushAppendRun();
-        boardApi.replaceListItem?.(objectId, entry.key, entry.index, entry.item);
+        boardApi.replaceListItem?.(
+          objectId,
+          entry.key,
+          entry.index,
+          entry.item,
+        );
       }
     }
     flushAppendRun();
@@ -829,7 +848,12 @@ class ObjectCreatorTool extends GestureTool {
       if (entry.items) {
         boardApi.appendListItem?.(objectId, entry.key, entry.items);
       } else {
-        boardApi.replaceListItem?.(objectId, entry.key, entry.index, entry.item);
+        boardApi.replaceListItem?.(
+          objectId,
+          entry.key,
+          entry.index,
+          entry.item,
+        );
       }
     }
     if (pending.closing === "end" && pending.commit) {
@@ -943,7 +967,7 @@ class ObjectCreatorTool extends GestureTool {
    * @returns {void}
    * @protected
    */
-  afterCompleteCreatedObject(interaction, completedObject) { }
+  afterCompleteCreatedObject(interaction, completedObject) {}
 
   /**
    * 完成整个对象创建（编排钩子流程）
@@ -1093,7 +1117,7 @@ class ObjectCreatorTool extends GestureTool {
  * @description
  * 一次对象创建只对应一个手势。手势结束即对象结束，手势取消即对象取消。
  */
-class SingleGestureObjectCreatorTool extends ObjectCreatorTool { }
+class SingleGestureObjectCreatorTool extends ObjectCreatorTool {}
 
 /**
  * 多手势对象创建工具

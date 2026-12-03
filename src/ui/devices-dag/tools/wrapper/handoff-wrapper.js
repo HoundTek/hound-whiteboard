@@ -26,8 +26,8 @@ let handoffSessionSeq = 0;
  * 并通过 `context.patchState` 镜像到 wrapper 自己的节点 state 供外部观察。
  *
  * 构造时会自动适配子工具的提交语义：
- * - first 若有 `autoCommit` 属性则置为 false，阻止对象提前进入静态图
- * - second 若有 `autoUmountOnApply` 属性则置为 false，阻止提交后自卸载
+ * - first 若声明 `autoCommit` 能力则关闭自动提交，阻止对象提前进入静态图
+ * - second 若声明 `autoUmountOnApply` 能力则关闭提交后自卸载
  *
  * @example
  * const handoff = new HandoffWrapperTool({
@@ -91,12 +91,12 @@ class HandoffWrapperTool extends WrapperTool {
       this.#sessionKey === null
         ? parentContext
         : {
-          ...parentContext,
-          services: {
-            ...parentContext?.services,
-            supraKey: this.#sessionKey,
+            ...parentContext,
+            services: {
+              ...parentContext?.services,
+              supraKey: this.#sessionKey,
+            },
           },
-        },
     );
   }
 
@@ -172,7 +172,9 @@ class HandoffWrapperTool extends WrapperTool {
       throw new TypeError("HandoffWrapperTool: first must be a Tool instance.");
     }
     if (!second || typeof second.createProcessor !== "function") {
-      throw new TypeError("HandoffWrapperTool: second must be a Tool instance.");
+      throw new TypeError(
+        "HandoffWrapperTool: second must be a Tool instance.",
+      );
     }
     if (first === second) {
       throw new TypeError(
@@ -185,11 +187,11 @@ class HandoffWrapperTool extends WrapperTool {
     this.#autoBridgeObjects = autoBridgeObjects !== false;
 
     // wrapper 嵌入场景：阻止 creator 提前 commit、modifier 提交后自卸载
-    if ("autoCommit" in first) {
-      first.autoCommit = false;
+    if (first.capabilities?.autoCommit) {
+      first.setAutoCommit(false);
     }
-    if ("autoUmountOnApply" in second) {
-      second.autoUmountOnApply = false;
+    if (second.capabilities?.autoUmountOnApply) {
+      second.setAutoUmountOnApply(false);
     }
 
     this._addSlot("first", first);

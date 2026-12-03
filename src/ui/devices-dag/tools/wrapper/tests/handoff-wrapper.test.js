@@ -89,10 +89,14 @@ describe("HandoffWrapperTool", () => {
       ).toThrow(/same tool instance/i);
     });
 
-    test("构造时应将 first 的 autoCommit 与 second 的 autoUmountOnApply 置为 false", () => {
+    test("构造时应按能力声明关闭 first 的自动提交与 second 的提交后自卸载", () => {
       const stroke = new StrokeCreatorTool();
-      const modifier = new CommonObjectModifierTool({ processor: new DragGestureProcessor() });
+      const modifier = new CommonObjectModifierTool({
+        processor: new DragGestureProcessor(),
+      });
 
+      expect(stroke.capabilities.autoCommit).toBe(true);
+      expect(modifier.capabilities.autoUmountOnApply).toBe(true);
       expect(stroke.autoCommit).toBe(true);
       expect(modifier.autoUmountOnApply).toBe(true);
 
@@ -105,7 +109,9 @@ describe("HandoffWrapperTool", () => {
 
   test("first 完成 → 相位切到 second，对象桥接到 second 且不提前 commit", () => {
     const stroke = new StrokeCreatorTool();
-    const modifier = new CommonObjectModifierTool({ processor: new DragGestureProcessor() });
+    const modifier = new CommonObjectModifierTool({
+      processor: new DragGestureProcessor(),
+    });
     const wrapper = new HandoffWrapperTool({ first: stroke, second: modifier });
     const { services, boardApi } = createCreatorServices("100");
     const { dag } = mountHandoff(wrapper, services);
@@ -180,7 +186,9 @@ describe("HandoffWrapperTool", () => {
     const object = { id: "7", position: new Vector(5, 5) };
     const first = createMockCreator();
     first._entry = object;
-    const second = new CommonObjectModifierTool({ processor: new DragGestureProcessor() });
+    const second = new CommonObjectModifierTool({
+      processor: new DragGestureProcessor(),
+    });
     const wrapper = new HandoffWrapperTool({ first, second });
 
     const { services, board, boardApi } = createCreatorServices("7");
@@ -217,7 +225,9 @@ describe("HandoffWrapperTool", () => {
     const object = { id: "8", position: new Vector(5, 5) };
     const first = createMockCreator();
     first._entry = object;
-    const second = new CommonObjectModifierTool({ processor: new DragGestureProcessor() });
+    const second = new CommonObjectModifierTool({
+      processor: new DragGestureProcessor(),
+    });
     const wrapper = new HandoffWrapperTool({ first, second });
 
     const { services, board, boardApi, viewport } = createCreatorServices("8");
@@ -255,7 +265,10 @@ describe("HandoffWrapperTool", () => {
   test("异步完成（RectangleObjectChooserTool 的 Promise 完成）→ 正确切换", async () => {
     const chooser = new RectangleObjectChooserTool();
     const modifier = createMockModifier();
-    const wrapper = new HandoffWrapperTool({ first: chooser, second: modifier });
+    const wrapper = new HandoffWrapperTool({
+      first: chooser,
+      second: modifier,
+    });
 
     const selectedSummary = {
       id: "199",
@@ -305,7 +318,9 @@ describe("HandoffWrapperTool", () => {
     const object = { id: "7", position: new Vector(5, 5) };
     const first = createMockCreator();
     first._entry = object;
-    const second = new CommonObjectModifierTool({ processor: new DragGestureProcessor() });
+    const second = new CommonObjectModifierTool({
+      processor: new DragGestureProcessor(),
+    });
     const wrapper = new HandoffWrapperTool({ first, second });
 
     const { services, board, boardApi } = createCreatorServices("7");
@@ -340,7 +355,9 @@ describe("HandoffWrapperTool", () => {
 
   test("endAction 传播到当前相位工具并完成其动作", () => {
     const stroke = new StrokeCreatorTool();
-    const modifier = new CommonObjectModifierTool({ processor: new DragGestureProcessor() });
+    const modifier = new CommonObjectModifierTool({
+      processor: new DragGestureProcessor(),
+    });
     const wrapper = new HandoffWrapperTool({ first: stroke, second: modifier });
     const { services } = createCreatorServices("300");
     const { dag } = mountHandoff(wrapper, services);
@@ -421,13 +438,12 @@ describe("HandoffWrapperTool", () => {
 
   test("undo 命中 choose：会话终止，wrapper 复位相位并清理会话超分子（真实内核）", async () => {
     const { BoardApi } = await import("../../../../../kernel/api/board-api.js");
-    const { BoardCore } = await import("../../../../../kernel/board/board-core.js");
-    const { createDefaultAomRenderHooks } = await import(
-      "../../../../../kernel/board/aom-render-hooks.js"
-    );
-    const { createDefaultPersistenceAdapter } = await import(
-      "../../../../../kernel/board/persistence-adapter.js"
-    );
+    const { BoardCore } =
+      await import("../../../../../kernel/board/board-core.js");
+    const { createDefaultAomRenderHooks } =
+      await import("../../../../../kernel/board/aom-render-hooks.js");
+    const { createDefaultPersistenceAdapter } =
+      await import("../../../../../kernel/board/persistence-adapter.js");
     const boardCore = new BoardCore({
       width: 800,
       height: 600,
@@ -442,13 +458,23 @@ describe("HandoffWrapperTool", () => {
       id: "demo/1",
       position: { x: 0, y: 0 },
       property: { width: 2 },
-      data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+      data: {
+        points: [
+          { x: 0, y: 0 },
+          { x: 10, y: 0 },
+        ],
+      },
     });
     await api.commitObjects(["demo/1"]);
 
     const chooser = new RectangleObjectChooserTool();
-    const modifier = new CommonObjectModifierTool({ processor: new DragGestureProcessor() });
-    const wrapper = new HandoffWrapperTool({ first: chooser, second: modifier });
+    const modifier = new CommonObjectModifierTool({
+      processor: new DragGestureProcessor(),
+    });
+    const wrapper = new HandoffWrapperTool({
+      first: chooser,
+      second: modifier,
+    });
     const { dag } = mountHandoff(wrapper, {
       board: boardCore,
       boardApi: api,
@@ -497,13 +523,12 @@ describe("HandoffWrapperTool", () => {
 
   test("会话未闭合时撤销落到 choose（撤销粒度缺陷的内核修复）", async () => {
     const { BoardApi } = await import("../../../../../kernel/api/board-api.js");
-    const { BoardCore } = await import("../../../../../kernel/board/board-core.js");
-    const { createDefaultAomRenderHooks } = await import(
-      "../../../../../kernel/board/aom-render-hooks.js"
-    );
-    const { createDefaultPersistenceAdapter } = await import(
-      "../../../../../kernel/board/persistence-adapter.js"
-    );
+    const { BoardCore } =
+      await import("../../../../../kernel/board/board-core.js");
+    const { createDefaultAomRenderHooks } =
+      await import("../../../../../kernel/board/aom-render-hooks.js");
+    const { createDefaultPersistenceAdapter } =
+      await import("../../../../../kernel/board/persistence-adapter.js");
     const boardCore = new BoardCore({
       width: 800,
       height: 600,
@@ -517,7 +542,12 @@ describe("HandoffWrapperTool", () => {
       id: "demo/1",
       position: { x: 0, y: 0 },
       property: { width: 2 },
-      data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+      data: {
+        points: [
+          { x: 0, y: 0 },
+          { x: 10, y: 0 },
+        ],
+      },
     });
     await api.commitObjects(["demo/1"]);
 
@@ -531,6 +561,8 @@ describe("HandoffWrapperTool", () => {
 
     // choose 已撤（成员在已撤销分支），abortSupra 退化为纯句柄清理
     api.abortSupra("handoff/1");
-    expect(boardCore.operationLog.toArray().filter((r) => r.type === "undo")).toHaveLength(1);
+    expect(
+      boardCore.operationLog.toArray().filter((r) => r.type === "undo"),
+    ).toHaveLength(1);
   });
 });

@@ -51,6 +51,13 @@ function resolveObjectIds(objects) {
 }
 
 /**
+ * 工具能力声明
+ * @typedef {Object} ToolCapabilities
+ * @property {boolean} [autoCommit] - 是否支持自动提交开关
+ * @property {boolean} [autoUmountOnApply] - 是否支持提交后自卸载开关
+ */
+
+/**
  * 工具基类
  *
  * @class
@@ -96,6 +103,14 @@ class Tool {
   }
 
   /**
+   * 工具能力声明
+   * @returns {ToolCapabilities}
+   */
+  get capabilities() {
+    return {};
+  }
+
+  /**
    * 解析序列化的工具数据以创建工具实例
    * @returns {Tool} 创建的工具实例
    * @static
@@ -118,19 +133,15 @@ class Tool {
    * 创建一个可直接挂载到设备图节点上的处理器
    * @description
    * DAG handler 必须是同步的：工具的异步动作结果（如 chooser 的
-   * hitTest 提交）经事件通道（`action:complete` / `afterChoose`）传递，
-   * 不允许穿透为 handler 返回值——DAG 层会忽略并告警。
+   * hitTest 提交）经事件通道（`action:complete` / `afterChoose`）传递。
+   * 若 `process()` 返回 Promise，处理器会原样透出，由 DAG 层按 strict 策略抛错或告警。
    * @returns {import("../dag-type.js").DevicesDAGHandler}
    */
   createProcessor() {
     const uiOverlayBinding = this.createUiOverlayBinding();
     const processor = (signalPacket, handlerContext = {}) => {
       uiOverlayBinding?.sync(handlerContext);
-      const result = this.process(
-        SignalPacket.from(signalPacket),
-        handlerContext,
-      );
-      return result instanceof Promise ? undefined : result;
+      return this.process(SignalPacket.from(signalPacket), handlerContext);
     };
 
     processor.dispose = (handlerContext = {}) => {

@@ -13,10 +13,8 @@
  */
 
 import { isPlainObject, normalizeHandlerResult } from "./dag-utils.js";
-import {
-  wouldCreateCycle,
-  applyNodeDefinitionToNode,
-} from "./dag-utils.js";
+import { wouldCreateCycle, applyNodeDefinitionToNode } from "./dag-utils.js";
+import { createHandlerContext, snapshotServices } from "./dag-context.js";
 import { SignalPacket } from "./signal.js";
 import { normalizePath, joinPath } from "../../../kernel/utils/path.js";
 import { Logger } from "../../../utils/log/logger.js";
@@ -27,15 +25,6 @@ import { logBus } from "../../../utils/log/log-bus.js";
  * @type {Logger}
  */
 const nodeLog = new Logger("DevicesDAGNode", "WARN", logBus);
-
-/**
- * 读取节点声明的服务上下文快照
- * @param {Object} services - 节点声明的服务集合
- * @returns {Object}
- */
-function snapshotServices(services = {}) {
-  return isPlainObject(services) ? { ...services } : {};
-}
 
 /**
  * 合并上下文层并禁止覆盖已有键
@@ -626,7 +615,10 @@ class DevicesDAGNode {
         finalPackets.push(primaryPacket);
       } else if (primaryPacket.signals !== currentPacket.signals) {
         // 主包 to 为空：就地替换信号，保留原路由信息沿剩余路径继续
-        currentPacket = new SignalPacket(currentPacket.to, primaryPacket.signals);
+        currentPacket = new SignalPacket(
+          currentPacket.to,
+          primaryPacket.signals,
+        );
       }
 
       // 额外包在主包路由决策之后处理：无 to 的包沿主包生效路径延迟分发
@@ -685,7 +677,6 @@ class DevicesDAGNode {
   _trace(trace, entry) {
     if (trace) trace.push(entry);
   }
-
 
   /**
    * 从此节点路由信号包（不处理本节点 handler）
@@ -764,92 +755,13 @@ class DevicesDAGNode {
    * @private
    */
   _buildHandlerContext(packet, { path, services, depth, dag, strict = false }) {
-    const defaultRoute = this.defaultRoute ?? "";
-    const resolvedDefaultRoutePath = defaultRoute
-      ? joinPath(path, defaultRoute)
-      : path;
-
-    const isSelf = (pathOrId) => pathOrId === path || pathOrId === this.id;
-
-    const readNodeState = () => {
-      if (dag) return dag.getNodeState(path);
-      return { ...this.state };
-    };
-
-    /**
-     * 跨节点写入检查：节点状态只能由拥有者发布到自己的节点
-     * @param {string|number} pathOrId - 写入目标
-     * @param {string} operation - 操作名（用于错误信息）
-     * @returns {void}
-     */
-    const guardCrossNodeWrite = (pathOrId, operation) => {
-      if (isSelf(pathOrId)) return;
-      const message = `[DevicesDAGNode] cross-node ${operation} from "${path}" to "${pathOrId}". Node state can only be published to the owning node.`;
-      if (strict) throw new Error(message);
-      nodeLog.warn(message);
-    };
-
-    return {
-      node: this,
-      dag,
+    return createHandlerContext(this, packet, {
       path,
-      semantics: { ...this.semantics },
-      defaultRoute,
-      resolvedDefaultRoutePath,
+      services,
       depth,
-      signalPacket: packet,
-      services: snapshotServices(services),
-      state: readNodeState(),
-      getState: readNodeState,
-      setState: (nextState) => {
-        if (dag) return dag.setNodeState(path, nextState);
-        this.state = isPlainObject(nextState) ? { ...nextState } : {};
-        return { ...this.state };
-      },
-      patchState(partial = {}) {
-        const current = readNodeState();
-        const next = isPlainObject(partial)
-          ? { ...current, ...partial }
-          : current;
-        if (dag) return dag.setNodeState(path, next);
-        this.state = next;
-        return { ...this.state };
-      },
-      getNodeState: (pathOrId = path) => {
-        if (dag) return dag.getNodeState(pathOrId);
-        return isSelf(pathOrId) ? { ...this.state } : {};
-      },
-      setNodeState: (pathOrId = path, state) => {
-        guardCrossNodeWrite(pathOrId, "setNodeState");
-        if (dag) return dag.setNodeState(pathOrId, state);
-        if (isSelf(pathOrId)) {
-          this.state = isPlainObject(state) ? { ...state } : {};
-          return { ...this.state };
-        }
-        return {};
-      },
-      delNodeState(pathOrId = path, ...keys) {
-        guardCrossNodeWrite(pathOrId, "delNodeState");
-        if (dag) {
-          const current = dag.getNodeState(pathOrId);
-          for (const key of keys) delete current[key];
-          dag.setNodeState(pathOrId, current);
-        } else if (isSelf(pathOrId)) {
-          for (const key of keys) delete this.state[key];
-        }
-      },
-      routeToChild(to, signals = packet?.signals) {
-        return { packets: [new SignalPacket(to, signals)] };
-      },
-      stop() {
-        return { packets: [] };
-      },
-      signal(type, value, extra) {
-        const base = isPlainObject(extra) ? { ...extra } : {};
-        if (value !== undefined) base.value = value;
-        return { type, context: base };
-      },
-    };
+      dag,
+      strict,
+    });
   }
 }
 

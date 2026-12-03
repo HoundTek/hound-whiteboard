@@ -127,10 +127,7 @@ class MultiToolWrapper extends WrapperTool {
       return this.endAction(deviceContext);
     }
 
-    if (
-      !firstSignal ||
-      firstSignal.type !== SIGNAL_TYPES.TOUCH_CONTACTS
-    ) {
+    if (!firstSignal || firstSignal.type !== SIGNAL_TYPES.TOUCH_CONTACTS) {
       return;
     }
 
@@ -138,7 +135,7 @@ class MultiToolWrapper extends WrapperTool {
       firstSignal.context ?? {};
 
     // 对账：设备报告的活跃触点集是权威集合，#instances 中已不活跃的触点
-    // 按丢失 end 处理（防御设备 resetState / clearTouches 等外部重置导致的槽位泄漏）
+    // 按丢失 end 处理（防御事件丢失或上游强制结束导致的槽位泄漏）
     const activeIds = new Set(
       activeTouchIds ?? (contacts ?? []).map((contact) => contact.touchId),
     );

@@ -235,9 +235,19 @@ describe("Viewport (constructor unit)", () => {
       viewport.setViewportState({ origin: { x: 120.37, y: 80.62 }, zoom: 2 });
       const unit = 2 * viewport.devicePixelRatio;
       // 吸附单位是「缩放 × 设备倍率」，误差不超过半个设备像素
-      expect(Math.abs(viewport.origin.x * unit - Math.round(viewport.origin.x * unit))).toBeLessThan(1e-9);
-      expect(Math.abs(viewport.origin.y * unit - Math.round(viewport.origin.y * unit))).toBeLessThan(1e-9);
-      expect(Math.abs(viewport.origin.x - 120.37)).toBeLessThanOrEqual(0.5 / unit);
+      expect(
+        Math.abs(
+          viewport.origin.x * unit - Math.round(viewport.origin.x * unit),
+        ),
+      ).toBeLessThan(1e-9);
+      expect(
+        Math.abs(
+          viewport.origin.y * unit - Math.round(viewport.origin.y * unit),
+        ),
+      ).toBeLessThan(1e-9);
+      expect(Math.abs(viewport.origin.x - 120.37)).toBeLessThanOrEqual(
+        0.5 / unit,
+      );
     } finally {
       viewport.destroy();
     }
@@ -514,7 +524,7 @@ function createReportSubDAG() {
           return prefixContext.routeToChild("report", sigs);
         },
       }),
-      { prefixKind: "debug", routePolicy: "inspect" },
+      { prefixKind: "debug" },
     )
     .defaultRoute("report");
 

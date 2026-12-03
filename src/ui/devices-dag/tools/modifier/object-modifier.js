@@ -98,6 +98,23 @@ class ObjectModifierTool extends GestureTool {
   autoUmountOnApply = true;
 
   /**
+   * 工具能力声明
+   * @returns {import("../tool.js").ToolCapabilities}
+   */
+  get capabilities() {
+    return { ...super.capabilities, autoUmountOnApply: true };
+  }
+
+  /**
+   * 设置提交后是否自动卸载
+   * @param {boolean} enabled - 是否启用
+   * @returns {void}
+   */
+  setAutoUmountOnApply(enabled) {
+    this.autoUmountOnApply = enabled !== false;
+  }
+
+  /**
    * 收集 modifier 当前声明的兼容 ui overlay
    * @param {{
    *   viewport?: import("../../../components/orchestration/viewport.js").Viewport,
@@ -439,7 +456,9 @@ class ObjectModifierTool extends GestureTool {
       return false;
     }
 
-    boardApi.commitObjects(objectIds, { supraKey: context?.services?.supraKey });
+    boardApi.commitObjects(objectIds, {
+      supraKey: context?.services?.supraKey,
+    });
     this._overlayModifiedObjects = [];
     this.clearContextObjects(context);
 
@@ -463,7 +482,7 @@ class ObjectModifierTool extends GestureTool {
    * @returns {void}
    * @protected
    */
-  afterApplyModifiedObjects(context, objects, result) { }
+  afterApplyModifiedObjects(context, objects, result) {}
 
   /**
    * GestureTool 生命周期适配：动作完成后的通知
@@ -493,7 +512,9 @@ class ObjectModifierTool extends GestureTool {
     const objectIds = this.resolveObjectIds(context, normalizedObjects);
 
     if (boardApi && objectIds.length > 0) {
-      boardApi.discardActiveObjects(objectIds, { supraKey: context?.services?.supraKey });
+      boardApi.discardActiveObjects(objectIds, {
+        supraKey: context?.services?.supraKey,
+      });
     }
 
     this._overlayModifiedObjects = [];
@@ -545,7 +566,9 @@ class ObjectModifierTool extends GestureTool {
     const objectIds = this.resolveObjectIds(context, normalizedObjects);
 
     if (boardApi && objectIds.length > 0) {
-      boardApi.discardActiveObjects(objectIds, { supraKey: context?.services?.supraKey });
+      boardApi.discardActiveObjects(objectIds, {
+        supraKey: context?.services?.supraKey,
+      });
     }
 
     this._overlayModifiedObjects = [];
@@ -729,9 +752,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
     if (ids.length === 0) return;
     Promise.resolve(boardApi.queryObjects(ids))
       .then((summaries) => {
-        const byId = new Map(
-          (summaries ?? []).map((s) => [String(s?.id), s]),
-        );
+        const byId = new Map((summaries ?? []).map((s) => [String(s?.id), s]));
         for (const obj of objects) {
           const summary = byId.get(String(this.resolveObjectId(obj)));
           const position = Vector.parse(summary?.position);
@@ -741,7 +762,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
         }
         this.requestUiOverlayRefresh(context);
       })
-      .catch(() => { });
+      .catch(() => {});
   }
 
   /**
@@ -924,9 +945,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
         (this._molPending !== null && forcedIds.length > 0));
     return Promise.resolve(boardApi.queryObjects(ids))
       .then((summaries) => {
-        const byId = new Map(
-          (summaries ?? []).map((s) => [String(s?.id), s]),
-        );
+        const byId = new Map((summaries ?? []).map((s) => [String(s?.id), s]));
         // 失效 = 对象不存在或已被移出活动层（如撤销了选择）：
         // 存在但非活动的对象不能继续持有（幽灵选择）
         const stale = ids.some((id) => {
@@ -965,7 +984,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
           this.#syncHeldEntryPositions(held, byId, context);
         }
       })
-      .catch(() => { });
+      .catch(() => {});
   }
 
   /**
@@ -1032,18 +1051,27 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
   _handleDelete(interaction, context, objects) {
     const boardApi = context?.services?.boardApi;
     const objectIds = this.resolveObjectIds(context, objects);
-    if (typeof boardApi?.deleteObjects !== "function" || objectIds.length === 0) {
+    if (
+      typeof boardApi?.deleteObjects !== "function" ||
+      objectIds.length === 0
+    ) {
       return;
     }
 
-    if (this.isGestureActive || this._molId !== null || this._molPending !== null) {
+    if (
+      this.isGestureActive ||
+      this._molId !== null ||
+      this._molPending !== null
+    ) {
       this.#abortMol(context);
       this._molBeginPositions = null;
       this.isGestureActive = false;
       this.processor.reset();
     }
 
-    boardApi.deleteObjects(objectIds, { supraKey: context?.services?.supraKey });
+    boardApi.deleteObjects(objectIds, {
+      supraKey: context?.services?.supraKey,
+    });
     this.completeAction(context);
   }
 

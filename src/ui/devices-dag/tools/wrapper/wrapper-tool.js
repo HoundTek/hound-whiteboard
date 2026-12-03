@@ -7,7 +7,7 @@
 
 import { SignalPacket } from "../../dag-core/signal.js";
 import { DevicesDAGNode } from "../../dag-core/dag-node-edge.js";
-import { isPlainObject } from "../../dag-core/dag-utils.js";
+import { createHandlerContext } from "../../dag-core/dag-context.js";
 import { Tool } from "../tool.js";
 
 /**
@@ -151,8 +151,8 @@ class WrapperTool extends Tool {
   /**
    * 构造面向指定槽位的工具调用上下文
    * @description
-   * 形状对齐真实 DAG 的 handlerContext：state 读写落在槽位 shell 节点自身 state 上
-   * （`dag` 恒为 null，状态不会穿透到真实 DAG），services 从父上下文透传。
+   * 复用共享的 handler context 工厂，字段与真实 DAG 一致；`dag` 恒为 null，
+   * `signalPacket` 为 null，`depth` 为 0，状态读写落在槽位 shell 节点自身 state 上。
    * 用于在信号分发之外直接调用子工具的生命周期方法（如 `endAction` / `cancelAction` / `discardAction`），
    * 保证子工具在这些路径上的状态读写与信号流程中一致。
    * @param {string} scopeId - 槽位标识
@@ -168,48 +168,13 @@ class WrapperTool extends Tool {
       return { services, path };
     }
 
-    const node = slot.node;
-    const readState = () => ({ ...node.state });
-
-    /**
-     * 写入槽位 shell 节点状态
-     * @param {Object} state - 新状态
-     * @returns {Object} 写入后的状态
-     */
-    const writeState = (state) => {
-      node.state = isPlainObject(state) ? { ...state } : {};
-      return { ...node.state };
-    };
-
-    return {
-      node,
-      dag: null,
+    return createHandlerContext(slot.node, null, {
       path,
       services,
-      semantics: { ...node.semantics },
-      state: readState(),
-      getState: readState,
-      setState: writeState,
-      patchState(partial = {}) {
-        return writeState(
-          isPlainObject(partial) ? { ...node.state, ...partial } : node.state,
-        );
-      },
-      getNodeState: () => readState(),
-      setNodeState: (_pathOrId, state) => writeState(state),
-      delNodeState(_pathOrId, ...keys) {
-        for (const key of keys) delete node.state[key];
-      },
-      routeToChild: (to, signals) => ({
-        packets: [new SignalPacket(to, signals)],
-      }),
-      stop: () => ({ packets: [] }),
-      signal(type, value, extra) {
-        const base = isPlainObject(extra) ? { ...extra } : {};
-        if (value !== undefined) base.value = value;
-        return { type, context: base };
-      },
-    };
+      depth: 0,
+      dag: null,
+      strict: false,
+    });
   }
 
   /**

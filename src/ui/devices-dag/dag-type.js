@@ -31,13 +31,13 @@
  *
  * @typedef {Object} DevicesDAGHandlerContext
  * @property {DevicesDAGNode} node - 当前正在处理的节点
- * @property {DevicesDAG} dag - 所属设备图
+ * @property {DevicesDAG|null} dag - 所属设备图；槽位生命周期上下文为 null
  * @property {string} path - 当前节点路径（分发所用路径；同一节点可能有多条路径）
  * @property {Object} semantics - 当前节点语义元数据快照
  * @property {string} defaultRoute - 当前节点声明的默认出边名
  * @property {string} resolvedDefaultRoutePath - 当前默认出边对应的绝对路径
  * @property {number} depth - 当前分发深度
- * @property {SignalPacket|undefined} signalPacket - 当前已规整的输入信号包
+ * @property {SignalPacket|null} signalPacket - 当前已规整的输入信号包；生命周期直调为 null
  * @property {DevicesDAGServiceContext} services - 静态服务上下文
  * @property {Object} state - 当前节点状态的只读快照
  * @property {() => any} getState - 重读节点最新状态
@@ -102,8 +102,6 @@
  * @property {number} rootNodeId - 子图根节点（局部 id）
  * @property {Map<number, SubDAGNodeDefinition>} nodes - 节点定义（局部 id → 定义）
  * @property {SubDAGEdgeDefinition[]} edges - 边定义列表
- * @property {() => void} [resetState] - 重置子图内部状态
- * @property {() => any} [getState] - 读取子图内部状态
  */
 
 /**
@@ -131,4 +129,4 @@
  * @typedef {import("./tools/tool.js").Tool} Tool
  */
 
-export { };
+export {};
