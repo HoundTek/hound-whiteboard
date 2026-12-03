@@ -19,7 +19,7 @@ import { createDefaultAomRenderHooks } from "./aom-render-hooks.js";
 import { OperationLog } from "../hit/operation-log.js";
 import { HitCommitter } from "../hit/hit-committer.js";
 import { HistoryGraph } from "../hit/history-graph.js";
-import { compareRecords } from "../hit/operation.js";
+import { compareRecords, OPERATION_TYPES } from "../hit/operation.js";
 import {
   CHUNK_LOAD_EVENTS,
   CHUNK_LOAD_STRATEGIES,
@@ -410,6 +410,12 @@ class BoardCore {
       if (Number.isInteger(counter)) {
         this.#objectIdCounters.set(source, counter);
       }
+    }
+    // 计数器必须覆盖日志里已存在的对象 id：元数据可能落后于实际对象
+    //（上报丢失、崩溃前未落盘），否则重开后 UI 会分配出重复 id
+    for (const record of this.operationLog.toArray()) {
+      if (record.type !== OPERATION_TYPES.ADD_OBJECT) continue;
+      this.#observeObjectIdSequence(record.payload?.objectId);
     }
 
     this.#bindChunkLoadEvents();
@@ -1134,6 +1140,23 @@ class BoardCore {
   }
 
   /**
+   * 从对象 id 提取来源前缀与序号并单调推进计数
+   * @description id 形态为 `{source}/{n}` 或 `{source}/core/{n}`，取最后一个斜杠前作为前缀。
+   * 供日志恢复、对象注册等路径兜底：计数不得低于板上已有对象的序号。
+   * @param {*} objectId - 对象 id
+   * @returns {void}
+   * @private
+   */
+  #observeObjectIdSequence(objectId) {
+    if (typeof objectId !== "string") return;
+    const slash = objectId.lastIndexOf("/");
+    if (slash <= 0) return;
+    const seq = Number(objectId.slice(slash + 1));
+    if (!Number.isInteger(seq) || seq <= 0) return;
+    this.reportObjectIdCounter(objectId.slice(0, slash), seq);
+  }
+
+  /**
    * 获取对象当前完整加载计数
    * @param {string} objectId - 对象 id
    * @returns {number}
@@ -1166,6 +1189,8 @@ class BoardCore {
     this.#objectTypes.set(obj.id, obj.type ?? obj.constructor?.name ?? null);
     // 实例回到内存：解除驻留驱逐标记
     this.#evictedObjectIds.delete(obj.id);
+    // 实例 id 也推进计数：createObject 的分配先于计数上报，上报丢失时以此兜底
+    this.#observeObjectIdSequence(obj.id);
 
     return obj;
   }

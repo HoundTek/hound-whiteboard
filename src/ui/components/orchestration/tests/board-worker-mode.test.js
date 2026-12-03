@@ -85,7 +85,7 @@ class FakeWorkerEndpoint {
       this.emit({
         type: "rpc-response",
         msgId: message.msgId,
-        result: true,
+        result: this.reportAccepted !== false,
       });
     }
   }
@@ -204,6 +204,27 @@ describe("Board worker mode", () => {
       (m) => m.type === "rpc" && m.method === "reportObjectIdCounter",
     );
     expect(reports.map((m) => m.params.counter)).toEqual([10, 11]);
+  });
+
+  test("上报被拒时按内核计数续种，避免同 source 继续撞号", async () => {
+    const board = new Board({ width: 800, height: 600, idSource: "demo" });
+    const worker = new FakeWorkerEndpoint();
+    worker.objectIdCounters = { demo: 2 };
+
+    const enablePromise = board.enableWorkerMode(worker);
+    worker.emit({ type: "ready" });
+    await enablePromise;
+
+    expect(board.allocateObjectId()).toBe("demo/3");
+
+    // 同 source 的 daemon/CLI 已把内核计数推进到 9：本端上报被拒
+    worker.objectIdCounters = { demo: 9 };
+    worker.reportAccepted = false;
+    expect(board.allocateObjectId()).toBe("demo/4");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // 续种后不再从本地旧计数继续分配
+    expect(board.allocateObjectId()).toBe("demo/10");
   });
 
   test("空板时 id 池从 1 开始", async () => {

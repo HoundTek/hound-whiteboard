@@ -221,11 +221,34 @@ class Board {
   allocateObjectId() {
     const id = this.#idPool.allocate();
     // 计数随板元数据持久化（上报在随后的 createObject 之前到达内核，同一通道保序）
-    void this.#boardApi?.reportObjectIdCounter?.(
+    const report = this.#boardApi?.reportObjectIdCounter?.(
       this.idSource,
       this.#idPool.counter,
     );
+    // 上报被拒说明内核计数已领先（同 source 的 daemon/CLI 先分配过）：
+    // 拉取内核计数续种，避免后续分配继续撞号
+    Promise.resolve(report)
+      .then((accepted) => {
+        if (accepted === false) return this.#reconcileIdPoolWithWorker();
+        return undefined;
+      })
+      .catch(() => {});
     return id;
+  }
+
+  /**
+   * 从内核计数表续种本地对象 id 池
+   * @returns {Promise<void>} 续种完成
+   * @private
+   */
+  async #reconcileIdPoolWithWorker() {
+    const boardApi = this.#boardApi;
+    if (typeof boardApi?.getObjectIdCounters !== "function") return;
+    try {
+      this.#reseedIdPool(await boardApi.getObjectIdCounters());
+    } catch {
+      // 结果未知：保持本地池，下一次上报再尝试
+    }
   }
 
   /**
