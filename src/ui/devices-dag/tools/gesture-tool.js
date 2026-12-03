@@ -449,29 +449,6 @@ class GestureTool extends Tool {
  */
 class MultiGestureTool extends GestureTool {
   /**
-   * 结束当前动作（多手势语义）
-   * @description
-   * 多手势模式下，结束动作等同于提交整个对象（等同 object-end 语义）。
-   * @param {import("../dag-type.js").DevicesDAGHandlerContext} [context={}]
-   * @returns {*}
-   */
-  endAction(context = {}) {
-    if (this.isGestureActive) {
-      const interaction = this.buildInteraction(
-        SignalPacket.from({ signals: [] }),
-        context,
-      );
-      this.completeGesture(interaction);
-      this.isGestureActive = false;
-      this._emit("gesture:end", interaction);
-    }
-
-    if (this.isActionActive) {
-      return this.completeAction(context);
-    }
-  }
-
-  /**
    * 处理 end 信号（多手势语义）
    * @param {GestureInteraction} interaction - 当前手势交互上下文
    * @returns {void}

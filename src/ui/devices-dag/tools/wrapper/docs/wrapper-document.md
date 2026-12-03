@@ -35,7 +35,8 @@ shell 节点的 `dag` 为 `null`，因此 dispatch 上下文的 state 读写降�
 ### 上下文传递
 
 - **services 透传**：父上下文的 `services` 原样传入槽位 dispatch，并缓存为最近一次 services 供完成回调使用
-- **`_buildSlotContext(scopeId, parentContext)`**：构造面向指定槽位的调用上下文（state 读写落 shell 节点），用于在信号分发之外直接调用子工具的生命周期方法（如 `discardAction`）
+- **执行选项继承**：`strict` / `maxDepth` / `trace` 从父上下文透传，槽位 dispatch 的 `depth` 递增一级；生命周期直调上下文保持 `depth: 0`
+- **`_buildSlotContext(scopeId, parentContext)`**：复用共享 context 工厂构造槽位调用上下文（state 读写落 shell 节点），用于在信号分发之外直接调用子工具的生命周期方法（如 `discardAction`）
 
 ### 可观察性约定
 

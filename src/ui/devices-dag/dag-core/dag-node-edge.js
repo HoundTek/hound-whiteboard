@@ -369,8 +369,10 @@ class DevicesDAGNode {
       path,
       services: mergedServices,
       depth,
+      maxDepth,
       dag,
       strict,
+      trace,
     });
 
     /**
@@ -518,12 +520,14 @@ class DevicesDAGNode {
    * @param {string} options.path - 当前节点路径
    * @param {Object} options.services - 合并后的静态服务上下文
    * @param {number} options.depth - 当前递归深度
+   * @param {number} options.maxDepth - 最大分发深度
    * @param {Object|null} options.dag - 所属 DAG 实例
    * @param {boolean} options.strict - strict 模式下 handler 报错直接抛出
+   * @param {Array|null} options.trace - 路由追踪收集器
    * @returns {import("../dag-type.js").DevicesDAGHandlerResult} 规整后的 handler 结果
    * @private
    */
-  _invoke(pkt, { path, services, depth, dag, strict }) {
+  _invoke(pkt, { path, services, depth, maxDepth, dag, strict, trace }) {
     const handler = this.getHandler?.() ?? this.handler;
     if (typeof handler !== "function") {
       return {
@@ -536,8 +540,10 @@ class DevicesDAGNode {
       path,
       services,
       depth,
+      maxDepth,
       dag,
       strict,
+      trace,
     });
 
     let rawResult;
@@ -749,18 +755,25 @@ class DevicesDAGNode {
    * @param {string} opts.path - 节点路径
    * @param {Object} opts.services - 静态服务上下文
    * @param {number} opts.depth - 递归深度
+   * @param {number} opts.maxDepth - 最大分发深度
    * @param {Object|null} opts.dag - DAG 实例
    * @param {boolean} [opts.strict=false] - strict 模式下跨节点状态写入直接抛出
+   * @param {Array|null} opts.trace - 路由追踪收集器
    * @returns {Object}
    * @private
    */
-  _buildHandlerContext(packet, { path, services, depth, dag, strict = false }) {
+  _buildHandlerContext(
+    packet,
+    { path, services, depth, maxDepth, dag, strict = false, trace = null },
+  ) {
     return createHandlerContext(this, packet, {
       path,
       services,
       depth,
+      maxDepth,
       dag,
       strict,
+      trace,
     });
   }
 }

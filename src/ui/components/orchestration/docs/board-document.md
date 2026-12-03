@@ -57,7 +57,7 @@ demo 默认走 `enableWorkerMode()` 路径。
 | `rootPath`         | 白板根路径；为空时通常意味着内存模式                         |
 | `viewports`        | `Map<string, Viewport>`                                      |
 | `signalsEventBus`  | 输入事件总线                                                 |
-| `devicesDAG`       | 白板级唯一设备图                                             |
+| `devicesDAG`       | 白板级唯一设备图，默认 strict；`new Board({ strict: false })` 可关闭 |
 | `#boardApi`        | `BoardApiRpc` 实例                                           |
 | `#worker`          | 当前绑定的 Worker 端点                                       |
 | `#idPool`          | UI 侧 `objectId` 分配器（`IncrementalIdPool`）               |

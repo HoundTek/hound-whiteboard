@@ -38,14 +38,24 @@ function snapshotServices(services = {}) {
  * @param {string} options.path - 节点路径
  * @param {Object} [options.services] - 静态服务上下文
  * @param {number} [options.depth=0] - 分发深度
+ * @param {number} [options.maxDepth=32] - 最大分发深度
  * @param {Object|null} [options.dag=null] - 所属 DAG；槽位 shell 节点为 null
  * @param {boolean} [options.strict=false] - strict 模式下跨节点状态写入直接抛出
+ * @param {Array|null} [options.trace=null] - 路由追踪收集器
  * @returns {import("../dag-type.js").DevicesDAGHandlerContext}
  */
 function createHandlerContext(
   node,
   packet,
-  { path, services, depth = 0, dag = null, strict = false } = {},
+  {
+    path,
+    services,
+    depth = 0,
+    maxDepth = 32,
+    dag = null,
+    strict = false,
+    trace = null,
+  } = {},
 ) {
   const defaultRoute = node.defaultRoute ?? "";
   const resolvedDefaultRoutePath = defaultRoute
@@ -80,6 +90,7 @@ function createHandlerContext(
     defaultRoute,
     resolvedDefaultRoutePath,
     depth,
+    execution: { strict, maxDepth, trace },
     signalPacket: packet,
     services: snapshotServices(services),
     state: readNodeState(),

@@ -1,4 +1,4 @@
-import { DevicesDAG, createSubDAG } from "../index.js";
+import { DevicesDAG, createSubDAG } from "../../index.js";
 import { createEdgePrefix } from "../../prefixes/index.js";
 import { createKeyboardDevice } from "../keyboard-device.js";
 import { CollectingTool } from "../../../../test-support/mock-tools.js";

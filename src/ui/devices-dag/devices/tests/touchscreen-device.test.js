@@ -1,5 +1,5 @@
 import { createTouchscreenDevice } from "../touchscreen-device.js";
-import { DevicesDAG } from "../index.js";
+import { DevicesDAG } from "../../index.js";
 
 describe("touchscreen-device", () => {
   test("应聚合同一包中的多个触点位置，并输出多指状态", () => {

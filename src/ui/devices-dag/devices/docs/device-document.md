@@ -243,7 +243,7 @@ viewport.inputScope.mountDevice(
 
 ## 当前实践
 
-当前仓库内的 button-group、keyboard、mouse、touchscreen 四台设备都基于 `createSubDAG(rootPath)` 模型构建，并由 `devices/index.js` 统一导出（含 button-group 的 `createButtonGroupDevice` 登记）。
+当前仓库内的 button-group、keyboard、mouse、touchscreen 四台设备都基于 `createSubDAG(rootPath)` 模型构建，由各自的工厂函数导出。
 
 它们的共同特点是：
 

@@ -187,7 +187,7 @@ viewport.inputScope.addEdge({
 
 per-touch 子图通过 `DevicesDAGNode.createGraph()` 创建，脱离主 DAG 运行。这意味着：
 
-- `dag === null`：子图内 `getNodeState` / `setNodeState` 退化为仅读写本节点 `state`
+- `dag === null`：本节点状态仍读写 shell 节点；`getNodeState` 对其他路径返回 `{}`，`setNodeState` / `delNodeState` 跨节点会告警且不落盘
 - 子图节点不注册到主 DAG 的全局节点表
 - 子图节点不可通过 `dag.getNode(path)` 访问
 

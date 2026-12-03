@@ -139,10 +139,11 @@ const BUTTON_MASKS = {
 };
 ```
 
-从 `devices/index.js` 统一导出：
+从设备模块直接导入：
 
 ```js
-import { createMouseDevice, DEVICE_DEFAULT_ROUTE } from "../devices/index.js";
+import { createMouseDevice } from "./mouse-device.js";
+import { DEVICE_DEFAULT_ROUTE } from "./constant.js";
 ```
 
 ## 设计要点

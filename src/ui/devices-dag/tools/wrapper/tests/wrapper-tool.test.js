@@ -302,4 +302,60 @@ describe("WrapperTool", () => {
       Object.keys(realContext).sort(),
     );
   });
+
+  test("槽位 dispatch 继承 strict，异步子工具在 strict DAG 中应抛错", () => {
+    class AsyncSlotTool extends Tool {
+      process() {
+        return Promise.resolve();
+      }
+
+      reset() {}
+    }
+
+    const dag = new DevicesDAG({ strict: true });
+    const wrapper = new TestWrapper();
+    wrapper._addSlot("a", new AsyncSlotTool());
+    dag.mountWorkflow("/wf", wrapper);
+
+    expect(() =>
+      dag.dispatch({ to: "/wf", signals: [{ type: "test" }] }),
+    ).toThrow(/async handler/);
+  });
+
+  test("槽位 dispatch 继承 strict，跨节点状态写入应抛错", () => {
+    class CrossNodeSlotTool extends Tool {
+      process(_packet, context) {
+        context.setNodeState("/other", { hacked: true });
+      }
+
+      reset() {}
+    }
+
+    const dag = new DevicesDAG({ strict: true });
+    const wrapper = new TestWrapper();
+    wrapper._addSlot("a", new CrossNodeSlotTool());
+    dag.mountWorkflow("/wf", wrapper);
+
+    expect(() =>
+      dag.dispatch({ to: "/wf", signals: [{ type: "test" }] }),
+    ).toThrow(/cross-node setNodeState/);
+  });
+
+  test("槽位 dispatch 把 trace 与递增 depth 传回父 trace", () => {
+    const dag = new DevicesDAG();
+    const wrapper = new TestWrapper();
+    wrapper._addSlot("a", new StateWritingTool(1));
+    dag.mountWorkflow("/wf", wrapper);
+
+    const { trace } = dag.dispatchWithTrace({
+      to: "/wf",
+      signals: [{ type: "test" }],
+    });
+    const wrapperEntry = trace.find((entry) => entry.path === "/wf");
+    const slotEntry = trace.find((entry) => entry.path === "/wf/a");
+
+    expect(wrapperEntry).toBeDefined();
+    expect(slotEntry).toBeDefined();
+    expect(slotEntry.depth).toBe(wrapperEntry.depth + 1);
+  });
 });

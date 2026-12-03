@@ -166,6 +166,7 @@ DAG 内经 `services.sharedState` 注入，图外代码持 `Board` 引用直接�
 - `defaultRoute`
 - `resolvedDefaultRoutePath`
 - `depth`
+- `execution`
 - `signalPacket`
 - `state`
 - `getState()`
@@ -180,8 +181,9 @@ DAG 内经 `services.sharedState` 注入，图外代码持 `Board` 引用直接�
 
 ### 稳定语义
 
+- 槽位生命周期上下文中 `dag` 与 `signalPacket` 为 `null`；`execution` 是内部执行选项（strict / maxDepth / trace），工具通常不需要读取
 - 节点 `state` 是拥有者发布的只读投影；真相源放闭包 / 实例字段
-- `setNodeState` / `delNodeState` 仅限写入自身节点，跨节点写入在 strict 模式抛错、非 strict 模式告警
+- `setNodeState` / `delNodeState` 仅限写入自身节点，跨节点写入在 strict 模式抛错、非 strict 模式告警；`dag=null` 时不写入其他节点
 - `ctx.state` 是入口快照；写入后若要读取最新值，应调用 `getState()`
 - `routeToChild()` 是向下转发信号的统一方式
 - `signal()` 统一构造 `{ type, context }` 结构

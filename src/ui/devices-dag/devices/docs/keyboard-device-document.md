@@ -130,17 +130,14 @@ flowchart LR
 
 `DEVICE_DEFAULT_ROUTE` 定义为字符串 `"default"`，是所有设备叶节点的默认路由名。
 
-从 `devices/index.js` 统一导出设备构建函数与常量，信号类型从 `dag-core/signal-types.js` 导入：
+从各设备模块直接导入构建函数，常量从 `constant.js` 导入，信号类型从 `dag-core/signal-types.js` 导入：
 
 ```js
-import {
-  createKeyboardDevice,
-  createMouseDevice,
-  createTouchscreenDevice,
-  createButtonGroupDevice,
-  STANDARD_KEYBOARD_CODES,
-  DEVICE_DEFAULT_ROUTE,
-} from "../devices/index.js";
+import { createKeyboardDevice } from "./keyboard-device.js";
+import { createMouseDevice } from "./mouse-device.js";
+import { createTouchscreenDevice } from "./touchscreen-device.js";
+import { createButtonGroupDevice } from "./button-group-device.js";
+import { STANDARD_KEYBOARD_CODES, DEVICE_DEFAULT_ROUTE } from "./constant.js";
 import { SIGNAL_TYPES } from "../dag-core/signal-types.js";
 ```
 
@@ -245,7 +242,7 @@ prefix handler 不应指定 `to:`。路由由 `defaultRoute: "default"` 自动�
 - 设备只负责信号产出：原始键盘事件 → `trigger` / `trigger-repeat` / `release` / `cancel`
 - 信号转换交给 `edge.prefix`：在 mount 时注入，不修改设备节点
 - 多键位汇聚到同一 workflow：通过 `edge.prefix` 各走各的 prefix，汇聚到共享 workflow 节点
-- 常量从 `devices/constant.js` 集中管理，`devices/index.js` 统一导出
+- 常量从 `devices/constant.js` 集中管理，各设备模块按需导入
 
 ## 相关文档
 

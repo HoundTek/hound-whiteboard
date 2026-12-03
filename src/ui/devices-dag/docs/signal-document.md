@@ -69,7 +69,7 @@ src/ui/devices-dag/dag-core/signal.js
 - **框架级信号**必须取 `SIGNAL_TYPES`（[signal-types.js](../dag-core/signal-types.js)）中的值，禁止在模块内另立本地枚举
 - **应用/演示级类型**（如 demo 的 `trigger`、`radius`、`debug:*`）不进注册表，由应用层自行声明
 
-框架级信号共 15 个：
+框架级信号共 16 个：
 
 | type | 含义 |
 | --- | --- |

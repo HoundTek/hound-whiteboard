@@ -45,6 +45,30 @@ describe("Board 输入信道兜底", () => {
     }
   });
 
+  test("Board 默认启用 strict，显式 strict:false 时关闭", () => {
+    const strictBoard = new Board({ width: 800, height: 600 });
+    strictBoard.devicesDAG.configureNode("/async", {
+      handler: async () => {},
+    });
+    expect(() =>
+      strictBoard.devicesDAG.dispatch({
+        to: "/async",
+        signals: [{ type: "test" }],
+      }),
+    ).toThrow(/async handler/);
+
+    const lenientBoard = new Board({ width: 800, height: 600, strict: false });
+    lenientBoard.devicesDAG.configureNode("/async", {
+      handler: async () => {},
+    });
+    expect(() =>
+      lenientBoard.devicesDAG.dispatch({
+        to: "/async",
+        signals: [{ type: "test" }],
+      }),
+    ).not.toThrow();
+  });
+
   test("input 事件 dispatch 正常时不产生错误日志", () => {
     const board = new Board({ width: 800, height: 600 });
 

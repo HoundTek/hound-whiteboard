@@ -2,7 +2,7 @@
 
 ## 概述
 
-所有 DevicesDAG 节点 handler 的 `handler(packet, ctx)` 签名的第二个参数 `ctx`，即 `DevicesDAGHandlerContext`，由 `DevicesDAGNode._buildHandlerContext` 在分发时统一构建。所有 handler（设备根节点、prefix handler、工具 processor，以及直接挂在节点上的裸 handler）拿到的都是同一套接口。
+所有 DevicesDAG 节点 handler 的 `handler(packet, ctx)` 签名的第二个参数 `ctx`，即 `DevicesDAGHandlerContext`，由 `createHandlerContext` 在分发或生命周期直调时统一构建。真实 DAG 节点经 `DevicesDAGNode._buildHandlerContext` 委托，wrapper 槽位经 `_buildSlotContext` 复用同一工厂。所有 handler（设备根节点、prefix handler、工具 processor，以及直接挂在节点上的裸 handler）拿到的都是同一套接口。
 
 `createPrefixNodeHandler` 仅在此基础上为 `ctx.state` / `ctx.getState()` 叠加 `initialState` 默认值，不引入额外字段。
 
@@ -41,14 +41,17 @@ process(signalPacket, ctx) {
 
 | 成员                           | 类型             | 说明                                |
 | ------------------------------ | ---------------- | ----------------------------------- |
-| `ctx.path`                     | `string`         | 当前节点路径（如 `/mouse/primary`） |
-| `ctx.dag`                      | `DevicesDAG`     | 所属设备图实例                      |
-| `ctx.node`                     | `DevicesDAGNode` | 当前节点                            |
-| `ctx.semantics`                | `Object`         | 节点语义元数据快照                  |
-| `ctx.defaultRoute`             | `string`         | 当前节点默认出边名                  |
-| `ctx.resolvedDefaultRoutePath` | `string`         | 默认出边的绝对路径                  |
-| `ctx.depth`                    | `number`         | 当前分发深度                        |
-| `ctx.signalPacket`             | `SignalPacket`   | 当前输入信号包                      |
+| `ctx.path`                     | `string`                | 当前节点路径（如 `/mouse/primary`） |
+| `ctx.dag`                      | `DevicesDAG\|null`      | 所属设备图实例；槽位生命周期上下文为 `null` |
+| `ctx.node`                     | `DevicesDAGNode`        | 当前节点                            |
+| `ctx.semantics`                | `Object`                | 节点语义元数据快照                  |
+| `ctx.defaultRoute`             | `string`                | 当前节点默认出边名                  |
+| `ctx.resolvedDefaultRoutePath` | `string`                | 默认出边的绝对路径                  |
+| `ctx.depth`                    | `number`                | 当前分发深度                        |
+| `ctx.execution`                | `{strict, maxDepth, trace}` | 内部执行选项；工具通常不需要读取 |
+| `ctx.signalPacket`             | `SignalPacket\|null`    | 当前输入信号包；生命周期直调为 `null` |
+
+槽位生命周期直调没有信号包，`ctx.signalPacket` 为 `null`；信号经槽位 dispatch 时仍会带上父上下文透传的 `execution`。
 
 ### 静态服务上下文
 
@@ -66,9 +69,9 @@ process(signalPacket, ctx) {
 | `ctx.getState()`                      | `() => Object`                        | 重读节点最新状态                                                       |
 | `ctx.setState(nextState)`             | `(Object) => Object`                  | 全量覆盖节点状态                                                       |
 | `ctx.patchState(partial)`             | `(Object) => Object`                  | 浅合并 `{ ...current, ...partial }`                                    |
-| `ctx.getNodeState(pathOrId?)`         | `(string\|number?) => Object`         | 读取任意节点（默认为当前节点）状态                                     |
-| `ctx.setNodeState(pathOrId, state)`   | `(string\|number, Object) => Object`  | 发布自身节点状态；跨节点写入受限（strict 抛错，非 strict 告警但仍写入） |
-| `ctx.delNodeState(pathOrId, ...keys)` | `(string\|number, ...string) => void` | 删除自身节点的状态键；跨节点删除同 `setNodeState` 受限                 |
+| `ctx.getNodeState(pathOrId?)`         | `(string\|number?) => Object`         | 读取任意节点（默认为当前节点）状态；`dag=null` 时对其他路径返回 `{}` |
+| `ctx.setNodeState(pathOrId, state)`   | `(string\|number, Object) => Object`  | 发布自身节点状态；strict 抛错，非 strict 告警；`dag=null` 时不写入其他节点 |
+| `ctx.delNodeState(pathOrId, ...keys)` | `(string\|number, ...string) => void` | 删除自身节点状态键；跨节点删除同 `setNodeState` 受限                 |
 
 ### 路由
 

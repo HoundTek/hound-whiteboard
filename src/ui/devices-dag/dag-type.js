@@ -37,6 +37,7 @@
  * @property {string} defaultRoute - 当前节点声明的默认出边名
  * @property {string} resolvedDefaultRoutePath - 当前默认出边对应的绝对路径
  * @property {number} depth - 当前分发深度
+ * @property {{strict: boolean, maxDepth: number, trace: Array|null}} execution - 内部执行选项，工具通常不需要读取
  * @property {SignalPacket|null} signalPacket - 当前已规整的输入信号包；生命周期直调为 null
  * @property {DevicesDAGServiceContext} services - 静态服务上下文
  * @property {Object} state - 当前节点状态的只读快照

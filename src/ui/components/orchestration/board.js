@@ -138,6 +138,7 @@ class Board {
    *   idSource?: string,
    *   syncUrl?: string,
    *   boardId?: string,
+   *   strict?: boolean,
    * }} [options={}] - 白板初始化选项
    */
   constructor(options = {}) {
@@ -170,7 +171,7 @@ class Board {
     this.signalsEventBus = new EventBus();
     this.devicesDAG = new DevicesDAG({
       maxDispatchDepth: 32,
-      strict: globalThis.__JEST__ === true,
+      strict: options.strict ?? true,
     });
     this.sharedState = new SharedStateStore();
 

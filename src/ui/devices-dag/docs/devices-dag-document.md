@@ -53,7 +53,8 @@ wrapper 是第四角色：它对外呈现为普通 `Tool`，内部把多个子�
 
 - `node.dispatch(packet, options)` — 调用节点 handler 后按结果沿出边递归路由
 - `node._routeFrom(packet, options)` — 不调 handler，仅沿边路由到子节点（用于延迟路由）
-- `DevicesDAGNode._buildHandlerContext(packet, opts)` — 统一构建 handler 上下文
+- `DevicesDAGNode._buildHandlerContext(packet, opts)` — 委托共享工厂构建 handler 上下文
+- `createHandlerContext(node, packet, opts)` — 真实 DAG 与 wrapper 槽位共用的上下文工厂
 
 `DevicesDAG.dispatch()` 是此机制的入口点：从 ghost 节点出发，沿 `/` 出边走到根节点后递归下钻。
 

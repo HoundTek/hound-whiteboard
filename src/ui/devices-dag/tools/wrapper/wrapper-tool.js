@@ -125,6 +125,7 @@ class WrapperTool extends Tool {
    * 将信号包分发到指定槽位
    * @description
    * services 从父上下文透传并缓存为最近一次 services（供完成回调使用）；
+   * strict、maxDepth、trace 与父上下文共享，depth 在槽位入口递增一级；
    * 子上下文路径为 `${parentContext.path}/${scopeId}`，仅作标识用途。
    * @param {string} scopeId - 槽位标识
    * @param {SignalPacket|Object} packet - 输入信号包
@@ -142,9 +143,14 @@ class WrapperTool extends Tool {
       this.#latestServices = parentContext.services;
     }
 
+    const execution = parentContext?.execution ?? {};
     return slot.node.dispatch(SignalPacket.from(packet), {
       services: parentContext?.services,
       path: `${parentContext?.path ?? ""}/${scopeId}`,
+      depth: (parentContext?.depth ?? 0) + 1,
+      maxDepth: execution.maxDepth,
+      strict: execution.strict,
+      trace: execution.trace,
     });
   }
 
@@ -153,6 +159,7 @@ class WrapperTool extends Tool {
    * @description
    * 复用共享的 handler context 工厂，字段与真实 DAG 一致；`dag` 恒为 null，
    * `signalPacket` 为 null，`depth` 为 0，状态读写落在槽位 shell 节点自身 state 上。
+   * strict、maxDepth、trace 从父上下文继承，保证生命周期直调与信号分发策略一致。
    * 用于在信号分发之外直接调用子工具的生命周期方法（如 `endAction` / `cancelAction` / `discardAction`），
    * 保证子工具在这些路径上的状态读写与信号流程中一致。
    * @param {string} scopeId - 槽位标识
@@ -168,12 +175,15 @@ class WrapperTool extends Tool {
       return { services, path };
     }
 
+    const execution = parentContext?.execution ?? {};
     return createHandlerContext(slot.node, null, {
       path,
       services,
       depth: 0,
+      maxDepth: execution.maxDepth ?? 32,
       dag: null,
-      strict: false,
+      strict: execution.strict ?? false,
+      trace: execution.trace ?? null,
     });
   }
 
