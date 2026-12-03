@@ -81,6 +81,9 @@ class DebuggerTool extends Tool {
         case "debug:hit":
           board.getBoardApi()?.requestDebug("hitState");
           break;
+        case "debug:hitgraph":
+          board.getBoardApi()?.requestDebug("hitGraph");
+          break;
         case "debug:board":
           board.getBoardApi()?.requestDebug("boardState");
           break;

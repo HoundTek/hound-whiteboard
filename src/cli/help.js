@@ -98,7 +98,8 @@ const TOPIC_SEE_ALSO = {
   stats: ["info", "status"],
   status: ["info", "daemon.status"],
   ops: ["list", "tree"],
-  tree: ["info", "history"],
+  tree: ["graph", "info", "history"],
+  graph: ["tree", "history"],
   choices: ["choose", "unchoose"],
   "history.preview": ["history.current", "tree"],
   "history.current": ["history.preview", "tree"],
@@ -242,6 +243,7 @@ const TOPICS = [
     flags: [f("source", "ph.source"), f("type", "ph.type"), f("limit", "ph.n"), ...TARGETING, f("json")],
   },
   { name: "tree", key: "tree", group: "read", flags: [...TARGETING, f("json")] },
+  { name: "graph", key: "graph", group: "read", flags: [...TARGETING, f("json")] },
   {
     name: "history.preview",
     key: "historyPreview",

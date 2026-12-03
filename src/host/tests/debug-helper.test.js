@@ -149,4 +149,41 @@ describe("debug-helper", () => {
       graphNodes: 0,
     });
   });
+
+  test("hitGraph 应输出类 lazygit 字符图", async () => {
+    const boardCore = createBoardCore();
+    const api = new BoardApi(boardCore);
+
+    api.createObject("StrokeObject", {
+      id: "1",
+      position: { x: 0, y: 0 },
+      property: { width: 2 },
+      data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+    });
+    await api.commitObjects(["1"]);
+
+    const capture = captureDebugEntries();
+    try {
+      handleDebugQuery(boardCore, "hitGraph", {}, api);
+    } finally {
+      capture.stop();
+    }
+
+    const graphEntry = capture.entries.find((entry) =>
+      entry.args?.some(
+        (arg) => typeof arg === "string" && arg.includes("hitGraph #"),
+      ),
+    );
+    expect(graphEntry).toBeDefined();
+
+    const text = graphEntry.args.find((arg) => typeof arg === "string");
+    expect(text).toContain("● ");
+    expect(text).toContain("add-object");
+    expect(text).toContain("[视图, 写入]");
+  });
+
+  test("hitGraph 在缺 BoardApi 时只告警不抛错", () => {
+    const boardCore = createBoardCore();
+    expect(() => handleDebugQuery(boardCore, "hitGraph")).not.toThrow();
+  });
 });
