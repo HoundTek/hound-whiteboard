@@ -36,6 +36,22 @@ const EDGE_CHARS = new Map([
 const DIR_ORDER = "udlr";
 
 /**
+ * 状态标记文案默认值
+ * @description group/groupHead 中的 `{name}` 由组名替换；groupId 为 null 的节点标 ungrouped（未分组本地工作）；
+ * members 中的 `{names}` 由组成员列表替换（按各来源最后一条写入记录确定归属），仅追加在组 frontier 头节点上。
+ * @type {{view: string, write: string, undone: string, group: string, groupHead: string, ungrouped: string, members: string}}
+ */
+const DEFAULT_LABELS = Object.freeze({
+  view: "视图",
+  write: "写入",
+  undone: "已撤销",
+  group: "组：{name}",
+  groupHead: "组：{name}（头）",
+  ungrouped: "未分组",
+  members: "成员：{names}",
+});
+
+/**
  * 取节点在已知集合内的父版本 id 列表（去重、保持原顺序）
  * @param {Object} node - 历史展示节点
  * @param {Map<string, Object>} byId - id 到节点的索引
@@ -108,11 +124,25 @@ function glyphOf(node) {
 /**
  * 渲染节点行右侧的标签文本
  * @param {Object} node - 历史展示节点
- * @param {{view: string, write: string, undone: string}} labels - 标记文案
+ * @param {{view: string, write: string, undone: string, group: string, groupHead: string, ungrouped: string, members: string}} labels - 标记文案
+ * @param {Map<string, Set<string>>} headIdsByGroup - 组 id 到 frontier 头节点 id 集合的索引
+ * @param {Map<string, Set<string>>} membersByGroup - 组 id 到组成员（写入来源）集合的索引
  * @returns {string} 标签文本（id、类型、来源与状态标记）
  */
-function labelOf(node, labels) {
+function labelOf(node, labels, headIdsByGroup, membersByGroup) {
   const marks = [];
+  if (node.groupId === null) {
+    marks.push(labels.ungrouped);
+  } else if (typeof node.groupId === "string" && node.groupId !== "") {
+    const isHead = headIdsByGroup.get(node.groupId)?.has(node.id) === true;
+    marks.push((isHead ? labels.groupHead : labels.group).replace("{name}", node.groupId));
+    if (isHead) {
+      const members = [...(membersByGroup.get(node.groupId) ?? [])].sort();
+      if (members.length > 0) {
+        marks.push(labels.members.replace("{names}", members.join(", ")));
+      }
+    }
+  }
   if (node.isView) marks.push(labels.view);
   if (node.isWrite) marks.push(labels.write);
   if (node.active === false) marks.push(labels.undone);
@@ -195,17 +225,43 @@ function renderEdgeRow(columns, next, nodeCol, parentCount, endpoints) {
  * 将共享历史 DAG 渲染为类 lazygit 的字符图
  * @description 最新版本在顶部；每行一个节点，左侧为分支结构，右侧为 id、类型、来源与状态标记。
  * 节点字形：● 参与当前投影，○ 未参与（已撤销），◆ 多父合并版本。空历史返回空串，由调用方决定占位文案。
- * @param {Array<{id: string, parentIds?: string[], type?: ?string, source?: ?string, active?: boolean, isView?: boolean, isWrite?: boolean}>} nodes - 历史展示节点（旧→新，即 queryHistory().nodes）
+ * 所有版本（含未分组本地工作与其他 follow group 的分支）一律入图，不按当前跟随组过滤；
+ * 节点携带 groupId 时追加组标记：组成员标组名，组 frontier 头节点标头并在其后列出组成员
+ * （按各来源最后一条写入记录确定当前归属，最后活动落在未分组记录上的来源不属于任何组；
+ * 由 nodes 的 source 归集，不写记录的跟随者不可见，非实时在线名单），groupId 为 null 标未分组，
+ * groupId 缺省（未携带）时不标组，保持旧调用方输出不变。
+ * @param {Array<{id: string, parentIds?: string[], type?: ?string, source?: ?string, groupId?: ?string, active?: boolean, isView?: boolean, isWrite?: boolean}>} nodes - 历史展示节点（旧→新，即 queryHistory().nodes）
  * @param {Object} [options={}] - 渲染选项
- * @param {{view?: string, write?: string, undone?: string}} [options.labels] - 状态标记文案（默认中文）
+ * @param {{view?: string, write?: string, undone?: string, group?: string, groupHead?: string, ungrouped?: string, members?: string}} [options.labels] - 状态标记文案（默认中文；group/groupHead 中 `{name}` 为组名占位，members 中 `{names}` 为成员列表占位）
+ * @param {Array<{groupId: string, headIds?: string[]}>} [options.groups] - follow group 快照（queryGroups() 结果），用于标记组 frontier 头节点
  * @returns {string} 多行字符图；空历史为空串
  */
 function formatHistoryDag(nodes, options = {}) {
-  const labels = { view: "视图", write: "写入", undone: "已撤销", ...(options.labels ?? {}) };
+  const labels = { ...DEFAULT_LABELS, ...(options.labels ?? {}) };
+  const headIdsByGroup = new Map();
+  for (const group of options.groups ?? []) {
+    if (group && typeof group.groupId === "string") {
+      headIdsByGroup.set(group.groupId, new Set(group.headIds ?? []));
+    }
+  }
   if (!Array.isArray(nodes) || nodes.length === 0) return "";
   const byId = new Map();
+  // 按各来源的最后一条记录确定其当前组归属：nodes 为旧→新序，遍历即得最后活动；
+  // 最后活动落在未分组记录（groupId 为 null）上的来源视为已离开所有组
+  const lastGroupBySource = new Map();
   for (const node of nodes) {
-    if (node && typeof node.id === "string") byId.set(node.id, node);
+    if (!node || typeof node.id !== "string") continue;
+    byId.set(node.id, node);
+    if (typeof node.source === "string" && node.source !== "" &&
+        (typeof node.groupId === "string" || node.groupId === null)) {
+      lastGroupBySource.set(node.source, node.groupId);
+    }
+  }
+  const membersByGroup = new Map();
+  for (const [source, groupId] of lastGroupBySource) {
+    if (typeof groupId !== "string" || groupId === "") continue;
+    if (!membersByGroup.has(groupId)) membersByGroup.set(groupId, new Set());
+    membersByGroup.get(groupId).add(source);
   }
   if (byId.size === 0) return "";
   const ordered = orderNewestFirst([...byId.values()]);
@@ -235,7 +291,7 @@ function formatHistoryDag(nodes, options = {}) {
       if (col === nodeCol) return glyphOf(node);
       return expected === null ? " " : "│";
     });
-    lines.push(`${trimLineEnd(row.join(""))} ${labelOf(node, labels)}`);
+    lines.push(`${trimLineEnd(row.join(""))} ${labelOf(node, labels, headIdsByGroup, membersByGroup)}`);
 
     const next = [...columns];
     for (const col of collapsing) next[col] = null;

@@ -2182,6 +2182,7 @@ class BoardApi {
         molId: record?.molId ?? null,
         supraId: record?.supraId ?? null,
         source: record?.source ?? null,
+        groupId: record?.groupId === undefined ? "main" : record.groupId,
         active: whiteboard ? active.get(version.id) === true : true,
         isView: viewParentIds.includes(version.id),
         isWrite: writeParentIds.includes(version.id),

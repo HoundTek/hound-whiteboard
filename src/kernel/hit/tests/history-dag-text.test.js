@@ -120,6 +120,58 @@ describe("formatHistoryDag", () => {
     expect(graph).toBe("○ s/op-1  add-object  s  [view, write, undone]");
   });
 
+  test("携带 groupId 的节点标注组名，frontier 头节点标注头并列出组成员", () => {
+    const graph = formatHistoryDag(
+      [
+        node("a", [], { groupId: "main", source: "u1" }),
+        node("b", ["a"], { groupId: "main", source: "u1" }),
+        node("c", ["a"], { groupId: "group:x", source: "u2", isView: true, isWrite: true }),
+      ],
+      { groups: [{ groupId: "main", headIds: ["b"] }, { groupId: "group:x", headIds: ["c"] }] },
+    );
+    expect(graph).toBe(
+      [
+        "● c  add-object  u2  [组：group:x（头）, 成员：u2, 视图, 写入]",
+        "│● b  add-object  u1  [组：main（头）, 成员：u1]",
+        "●│ a  add-object  u1  [组：main]",
+        "╰╯",
+      ].join("\n"),
+    );
+  });
+
+  test("组成员按各来源最后一条记录确定归属，最后活动未分组的来源离开所有组", () => {
+    const graph = formatHistoryDag(
+      [
+        node("a", [], { groupId: "main", source: "u2" }),
+        node("b", ["a"], { groupId: "main", source: "u1" }),
+        node("c", ["a"], { groupId: null, source: "u2" }),
+      ],
+      { groups: [{ groupId: "main", headIds: ["b"] }] },
+    );
+    // u2 最后一条记录 c 未分组，不再是 main 成员；成员只出现在组头节点
+    expect(graph).toContain("[组：main（头）, 成员：u1]");
+    expect(graph).toContain("c  add-object  u2  [未分组]");
+    expect(graph.match(/成员：/g)).toHaveLength(1);
+  });
+
+  test("groupId 为 null 的未分组节点标注未分组且照常入图", () => {
+    const graph = formatHistoryDag([
+      node("a", [], { groupId: "main" }),
+      node("b", ["a"], { groupId: null }),
+    ]);
+    expect(graph).toBe(
+      [
+        "● b  add-object  s  [未分组]",
+        "● a  add-object  s  [组：main]",
+      ].join("\n"),
+    );
+  });
+
+  test("未携带 groupId 的节点不标组（旧调用方输出不变）", () => {
+    const graph = formatHistoryDag([node("a", [])], { groups: [{ groupId: "main", headIds: ["a"] }] });
+    expect(graph).toBe("● a  add-object  s");
+  });
+
   test("空历史返回空串", () => {
     expect(formatHistoryDag([])).toBe("");
   });

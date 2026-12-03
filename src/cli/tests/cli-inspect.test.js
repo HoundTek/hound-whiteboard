@@ -151,14 +151,27 @@ describe("CLI 查询命令", () => {
 
       const { stdout } = await runCli(["graph", "--path", dir]);
       expect(stdout).toContain("分组：main");
-      expect(stdout).toContain("● cli/op-3  undo  cli  [视图, 写入]");
-      expect(stdout).toContain("○ cli/op-2  add-object  cli  [已撤销]");
-      expect(stdout).toContain("● cli/op-1  add-object  cli");
+      expect(stdout).toContain("● cli/op-3  undo  cli  [组：main（头）, 成员：cli, 视图, 写入]");
+      expect(stdout).toContain("○ cli/op-2  add-object  cli  [组：main, 已撤销]");
+      expect(stdout).toContain("● cli/op-1  add-object  cli  [组：main]");
       expect(stdout).toContain("重做栈：cli/op-2");
 
       const graph = await runCliJson(["graph", "--path", dir]);
       expect(Array.isArray(graph.nodes)).toBe(true);
       expect(graph.nodes.map((n) => n.id)).toEqual(["cli/op-1", "cli/op-2", "cli/op-3"]);
+
+      await runCli(["history", "unfollow", "--daemon", "inspect-test"]);
+      await runCli([
+        "add",
+        "--daemon",
+        "inspect-test",
+        "--type",
+        "StrokeObject",
+        "--data",
+        STROKE_DATA,
+      ]);
+      const { stdout: ungroupedOut } = await runCli(["graph", "--path", dir]);
+      expect(ungroupedOut).toContain("add-object  cli  [未分组, 已撤销]");
     } finally {
       if (daemon) await daemon.close();
       cleanup();

@@ -57,12 +57,12 @@ group 可以有多个并发 head。`JoinCursor` 把真实 frontier 表示为一�
 `queryHistory()` 返回可序列化数据：
 
 - `versions`：真实版本的 id、parentIds、operationSetRoot、operationIds、sourceWatermark。
-- `nodes`：用于缩进 DAG 展示的父子关系、深度、类型、active、isView、isWrite。
+- `nodes`：用于缩进 DAG 展示的父子关系、深度、类型、active、isView、isWrite、groupId（缺省按 `main` 归一化，`null` 表示未分组本地工作）。
 - `activeOperationIds`：当前视图仍参与投影的白板操作。
 - `redoStack`：本端可重做的 Undo 及其目标。
 - `following`、`groupId`、`viewCursor`、`writeParentIds`、`previewing`。
 
-CLI `tree`/`graph` 与 demo `hwb.history()`/`hwb.graph()` 共用这份数据。active 只表示操作是否参与当前视图投影，不表示 DAG 节点是否存在；被 Undo 或被其他组遮盖的操作仍留在完整历史中。`graph` 与 `hwb.graph()` 经 kernel 的 `formatHistoryDag` 渲染为类 lazygit 字符图，始终展示全部版本（不限于当前 follow group）。
+CLI `tree`/`graph` 与 demo `hwb.history()`/`hwb.graph()` 共用这份数据。active 只表示操作是否参与当前视图投影，不表示 DAG 节点是否存在；被 Undo 或被其他组遮盖的操作仍留在完整历史中。`graph` 与 `hwb.graph()` 经 kernel 的 `formatHistoryDag` 渲染为类 lazygit 字符图，始终展示全部版本（不限于当前 follow group），节点标注所属组（`[组：名]`，组 frontier 头节点标 `（头）` 并列出组成员——按各来源最后一条写入记录确定当前归属，最后活动落在未分组记录上的来源不属于任何组；不写记录的跟随者不可见，非实时在线名单。未分组标 `[未分组]`）。
 
 ## demo 命令
 

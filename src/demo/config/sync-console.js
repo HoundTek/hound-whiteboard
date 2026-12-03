@@ -307,20 +307,26 @@ function installSyncConsole({ getBoard } = {}) {
 
     /**
      * 以类 lazygit 字符图打印共享历史 DAG（始终显示所有分支，不限于当前跟随组）
-     * @description 经 queryHistory 取全部版本后在 UI 控制台直接渲染，与 CLI graph 命令同一图形语义：
-     * 最新版本在顶部，● 参与当前投影，○ 未参与（已撤销），◆ 多父合并版本。
+     * @description 经 queryHistory 取全部版本、queryGroups 取组 frontier 后在 UI 控制台直接渲染，
+     * 与 CLI graph 命令同一图形语义：最新版本在顶部，● 参与当前投影，○ 未参与（已撤销），◆ 多父合并版本；
+     * 节点追加组标记（组成员标组名、frontier 头标头、未分组本地工作标未分组）。
      * @returns {void}
      */
     graph() {
       invoke("graph", async (api) => {
-        const history = await api.queryHistory();
+        const [history, groups] = await Promise.all([
+          api.queryHistory(),
+          typeof api.queryGroups === "function"
+            ? api.queryGroups()
+            : Promise.resolve([]),
+        ]);
         const view = history.viewCursor?.key ?? "无";
         const write =
           Array.isArray(history.writeParentIds) && history.writeParentIds.length > 0
             ? history.writeParentIds.join(", ")
             : "无";
         const header = `分组：${history.groupId ?? "null"}；JoinCursor：${view}；writeParentIds：${write}`;
-        const graph = formatHistoryDag(history.nodes);
+        const graph = formatHistoryDag(history.nodes, { groups });
         const redo =
           Array.isArray(history.redoStack) && history.redoStack.length > 0
             ? `\n重做栈：${history.redoStack.map((entry) => entry.targetId).join(", ")}`

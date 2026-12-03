@@ -179,7 +179,8 @@ describe("debug-helper", () => {
     const text = graphEntry.args.find((arg) => typeof arg === "string");
     expect(text).toContain("● ");
     expect(text).toContain("add-object");
-    expect(text).toContain("[视图, 写入]");
+    expect(text).toContain("组：main");
+    expect(text).toContain("[组：main（头）, 成员：core, 视图, 写入]");
   });
 
   test("hitGraph 在缺 BoardApi 时只告警不抛错", () => {

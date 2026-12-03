@@ -1009,9 +1009,13 @@ async function cmdTree(session, _args, flags) {
  * @description
  * 与 tree 共用同一历史视图（queryHistory）与游标文案；图形渲染由 kernel 的
  * formatHistoryDag 承担，最新版本在顶部：● 参与当前投影，○ 未参与（已撤销），◆ 多父合并版本。
+ * 所有分支（含未分组本地工作）一律入图，节点追加组标记（组成员标组名、frontier 头标头并列出组成员、未分组标未分组）。
  */
 async function cmdGraph(session, _args, flags) {
-  const history = await session.api.queryHistory();
+  const [history, groups] = await Promise.all([
+    session.api.queryHistory(),
+    session.api.queryGroups(),
+  ]);
   if (flags.json === true) {
     console.log(JSON.stringify(history, null, 2));
     return;
@@ -1028,7 +1032,12 @@ async function cmdGraph(session, _args, flags) {
       view: t("out.treeView"),
       write: t("out.treeWrite"),
       undone: t("out.treeUndone"),
+      group: t("out.graphGroup"),
+      groupHead: t("out.graphGroupHead"),
+      ungrouped: t("out.graphUngrouped"),
+      members: t("out.graphMembers"),
     },
+    groups,
   });
   console.log(graph === "" ? t("out.treeEmpty") : graph);
   if (history.redoStack.length > 0) {
