@@ -45,6 +45,7 @@ import { intersectsRanges, RectangleRange } from "../range/index.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { Chunk } from "../chunk/chunk.js";
 import { collectRecordChunkIds } from "./undo-transition.js";
+import { computeVersionDepths } from "./version-depth.js";
 import {
   ANONYMOUS_CHOICE_NAME,
   isValidChoiceName,
@@ -2166,13 +2167,7 @@ class BoardApi {
       return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
     };
     const versions = [...versionById.values()].sort(compareVersions);
-    const depthOf = (versionId, visiting = new Set()) => {
-      const version = versionById.get(versionId);
-      if (!version || version.parentIds.length === 0) return 1;
-      if (visiting.has(versionId)) return 1;
-      const nextVisiting = new Set(visiting).add(versionId);
-      return 1 + Math.max(...version.parentIds.map((id) => depthOf(id, nextVisiting)));
-    };
+    const depthById = computeVersionDepths(versionById);
     const viewParentIds = this.#historyCursor.getViewCursor().parentIds;
     const writeParentIds = this.#historyCursor.getWriteParentIds();
     const nodes = versions.map((version) => {
@@ -2182,7 +2177,7 @@ class BoardApi {
         id: version.id,
         parentId: version.parentIds[0] ?? null,
         parentIds: [...version.parentIds],
-        depth: depthOf(version.id),
+        depth: depthById.get(version.id) ?? 1,
         type: record?.discard === true ? `${record.type}(discard)` : record?.type ?? null,
         molId: record?.molId ?? null,
         supraId: record?.supraId ?? null,
