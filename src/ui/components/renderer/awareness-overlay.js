@@ -19,9 +19,11 @@ const AWARENESS_LABEL_HEIGHT = 16;
 
 /**
  * 本端光标上报的节流间隔（毫秒）
+ * @description 与 amend 预览转发间隔（33ms）对齐，让对端的光标与草稿形状
+ * 以同一节奏更新，避免两条 awareness 通道节奏不同造成光标脱离草稿。
  * @type {number}
  */
-const CURSOR_REPORT_THROTTLE_MS = 50;
+const CURSOR_REPORT_THROTTLE_MS = 33;
 
 /**
  * 远程光标的过期时长（毫秒，无更新即消失）

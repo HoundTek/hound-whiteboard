@@ -81,6 +81,14 @@ function molPreviewKey(source, molId) {
 const MOL_PREVIEW_TIMEOUT_MS = 3000;
 
 /**
+ * 渲染帧合并间隔（毫秒）
+ * @description 宿主无 requestAnimationFrame 时，按约 60fps 合并触摸/鼠标高频写产生的新帧，
+ * 只渲染每批输入后的最新状态，避免逐事件出帧造成积压。
+ * @type {number}
+ */
+const RENDER_FRAME_BATCH_MS = 16;
+
+/**
  * Core Worker 运行时
  * @class
  * @description
@@ -151,6 +159,18 @@ class CoreWorkerRuntime {
    * @type {boolean}
    */
   #flushScheduled;
+
+  /**
+   * 已调度的渲染帧 flush 定时器句柄（无 rAF 时使用）
+   * @type {ReturnType<typeof setTimeout> | null}
+   */
+  #flushHandle = null;
+
+  /**
+   * 已调度的渲染帧 flush rAF 句柄
+   * @type {number | null}
+   */
+  #flushRafId = null;
 
   /**
    * 日志跟随者（持久化模式非空）
@@ -273,6 +293,8 @@ class CoreWorkerRuntime {
     this.#offWorkerLogs = null;
     this.#started = false;
     this.#flushScheduled = false;
+    this.#flushHandle = null;
+    this.#flushRafId = null;
     this.#journaler = null;
     this.#coordinator = null;
     this.#unsubscribeRemoteActivity = null;
@@ -330,6 +352,7 @@ class CoreWorkerRuntime {
     }
 
     this.#host.removeEventListener("message", this.#messageListener);
+    this.#cancelScheduledFlush();
     this.#offDebugLog?.();
     this.#offDebugLog = null;
     this.#offWorkerLogs?.();
@@ -1488,21 +1511,45 @@ class CoreWorkerRuntime {
   }
 
   /**
-   * 安排一次渲染帧 flush（同周期去重）
+   * 安排一次渲染帧 flush（按显示节奏合并）
    * @description
-   * 在对象 mutation RPC 完成后安排渲染回传，消除 rAF 等待延迟。
-   * 同一 microtask 周期内多次调用只执行一次 flush。
+   * 对象 mutation RPC 完成后安排渲染回传，消除 rAF 等待延迟；
+   * 同一显示周期内的多次调用只安排一次 flush，高频 amend 只渲染最新状态，
+   * 不按事件逐帧出图。宿主无 rAF 时退化为 16ms 定时合并。
    * @returns {void}
    */
   #scheduleFlushRenderFrames() {
     if (this.#flushScheduled) return;
     this.#flushScheduled = true;
-    queueMicrotask(() => {
+    const run = () => {
       this.#flushScheduled = false;
-      for (const viewportCore of this.#viewportCores.values()) {
-        viewportCore.flushRenderFrame();
-      }
-    });
+      this.#flushHandle = null;
+      this.#flushRafId = null;
+      if (!this.#started) return;
+      this.#flushRenderFrames();
+    };
+    if (typeof globalThis.requestAnimationFrame === "function") {
+      this.#flushRafId = globalThis.requestAnimationFrame(run);
+      return;
+    }
+    this.#flushHandle = setTimeout(run, RENDER_FRAME_BATCH_MS);
+  }
+
+  /**
+   * 取消已调度的渲染帧 flush
+   * @returns {void}
+   * @private
+   */
+  #cancelScheduledFlush() {
+    if (this.#flushRafId !== null) {
+      globalThis.cancelAnimationFrame?.(this.#flushRafId);
+      this.#flushRafId = null;
+    }
+    if (this.#flushHandle !== null) {
+      clearTimeout(this.#flushHandle);
+      this.#flushHandle = null;
+    }
+    this.#flushScheduled = false;
   }
 
   /**

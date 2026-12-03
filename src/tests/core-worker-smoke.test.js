@@ -428,6 +428,76 @@ describe("core-worker", () => {
     runtime.stop();
   });
 
+  test("同一显示周期内高频修改只回传最新一帧", async () => {
+    const host = new FakeWorkerHost();
+    const runtime = createCoreWorkerRuntime(host).start();
+
+    host.emit({
+      type: "rpc",
+      msgId: "create-board",
+      method: "createBoard",
+      params: { width: 800, height: 600 },
+    });
+    await settle(host);
+
+    host.emit({
+      type: "rpc",
+      msgId: "create-viewport",
+      method: "createViewport",
+      params: {
+        options: { viewportId: "main", width: 400, height: 300 },
+      },
+    });
+    await settle(host);
+
+    host.emit({
+      type: "viewport-change",
+      viewportId: "main",
+      origin: { x: 0, y: 0 },
+      zoom: 1,
+      viewportSize: { width: 400, height: 300 },
+      force: true,
+    });
+    host.emit({ type: "request-render-flush", viewportId: "main" });
+    await settle(host);
+
+    host.emit({
+      type: "rpc",
+      msgId: "create-object",
+      method: "createObject",
+      params: {
+        type: "CircleObject",
+        props: { id: 100, position: { x: 10, y: 20 }, data: { radius: 5 } },
+      },
+    });
+    await settle(host);
+
+    const framesBefore = host.postedMessages.filter(
+      (m) => m?.type === "render-frame",
+    ).length;
+
+    // 背靠背两次修改：同一显示周期内只应产出一帧（最新状态）
+    for (const [index, x] of [20, 40].entries()) {
+      host.emit({
+        type: "rpc",
+        msgId: `modify-${index}`,
+        method: "modifyObject",
+        params: {
+          objectId: 100,
+          patch: { position: { x, y: 20 } },
+        },
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const framesAfter = host.postedMessages.filter(
+      (m) => m?.type === "render-frame",
+    ).length;
+    expect(framesAfter - framesBefore).toBe(1);
+
+    runtime.stop();
+  });
+
   test("hitTest 应在未加载区块上 FullLoad 并找到已提交对象", async () => {
     const host = new FakeWorkerHost();
     const runtime = createCoreWorkerRuntime(host).start();

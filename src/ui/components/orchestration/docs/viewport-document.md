@@ -12,7 +12,9 @@
 - 持有 `UiRenderer`，管理 UI 覆盖层的注册与补绘
 - 维护本地视口状态副本（`origin` / `zoom` / `width` / `height`）
 - 发送 `viewport-change` 与 `request-render-flush` 到 Worker 侧 `ViewportCore`
-- 接收 `render-frame` 后 `drawImage` 绘制 Worker 侧合成后的位图
+- 接收 `render-frame` 后 `drawImage` 绘制 Worker 侧合成后的位图；同一显示周期内
+  收到多帧时只保留最新帧，旧的位图立即 `close`，在下一 rAF 统一上屏——
+  避免高频 amend 产生的积压帧把主线程耗在整画布拷贝上、拖慢输入与光标上报
 - 持有 `inputScope`（`InputScope` 实例），供外部挂载设备子图与 workflow
 
 ## 渲染层分工
@@ -66,7 +68,8 @@
 
 **Worker → UI**：
 
-- `render-frame`：含 `liveBitmap`（已合成 base + live 层）
+- `render-frame`：含 `liveBitmap`（已合成 base + live 层）。Worker 侧对 mutation RPC
+  的自动出帧按显示节奏合并（rAF，无 rAF 时 16ms），同一周期内的多次 amend 只渲染最新状态
 - `render-dirty`：Worker 内容变脏时通知 UI 唤醒休眠的 flush 循环
 - `awareness`：协作感知下行，`awarenessType` 区分载荷（`remote-activity` / `hit-changed` / `cursor` / `selection-region` / `mol-begin` / `mol-amend` / `mol-end` / `mol-abort` / `peer-left` / `disconnect`）；`Viewport` 分发到 `addAwarenessListener` 注册的监听器。`selection-region` 的 `worldRect` 为 null 表示框选结束。
 

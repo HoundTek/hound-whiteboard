@@ -434,6 +434,68 @@ describe("Viewport (constructor unit)", () => {
     }
   });
 
+  test("同一帧内多张回传位图只绘制最新一帧，旧位图被关闭", () => {
+    const { flushNextFrame, restore } = installMockAnimationFrame();
+    const context = {
+      ...createNoopCanvasContext2D(),
+      clearRect: jest.fn(),
+      drawImage: jest.fn(),
+    };
+    const worker = new FakeWorkerEndpoint();
+    const canvas = createNoopCanvas({ context });
+    const uiCanvas = createNoopCanvas();
+    const board = {
+      width: 800,
+      height: 600,
+      devicesDAG: new DevicesDAG(),
+      getBoardApi() {
+        return null;
+      },
+    };
+
+    try {
+      const viewport = new Viewport(
+        {
+          rootElement: {},
+          canvas,
+          uiCanvas,
+          worker,
+        },
+        board,
+        { width: 800, height: 600 },
+        "main",
+      );
+      const bitmaps = [1, 2, 3].map(() =>
+        createNoopImageBitmap({ width: 800, height: 600 }),
+      );
+
+      for (const [index, liveBitmap] of bitmaps.entries()) {
+        worker.emit({
+          type: "render-frame",
+          viewportId: "main",
+          frameId: index + 1,
+          liveBitmap,
+        });
+      }
+
+      // 绘制被合并到 rAF，消息到达时不立即上屏
+      expect(context.drawImage).not.toHaveBeenCalled();
+      for (let i = 0; i < 4 && context.drawImage.mock.calls.length === 0; i++) {
+        flushNextFrame();
+      }
+
+      expect(context.drawImage).toHaveBeenCalledTimes(1);
+      expect(context.drawImage).toHaveBeenCalledWith(bitmaps[2], 0, 0, 800, 600);
+      expect(bitmaps[0].closed).toBe(true);
+      expect(bitmaps[1].closed).toBe(true);
+      expect(bitmaps[2].closed).toBe(true);
+
+      viewport.destroy();
+    } finally {
+      restore();
+    }
+  });
+
   test("onRenderFrame 应将合成位图绘制到 canvas 并关闭位图", () => {
     const { restore } = installMockAnimationFrame();
     const context = {

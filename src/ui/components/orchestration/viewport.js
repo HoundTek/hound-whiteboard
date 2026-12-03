@@ -233,6 +233,20 @@ class Viewport {
   #pendingViewportSizeSync;
 
   /**
+   * 待绘制的最新渲染帧（同帧内只保留最新，旧的位图被丢弃）
+   * @type {{ liveBitmap?: ImageBitmap } | null}
+   * @private
+   */
+  #pendingRenderFrame = null;
+
+  /**
+   * 待绘制渲染帧的 rAF id
+   * @type {number | ReturnType<typeof setTimeout> | null}
+   * @private
+   */
+  #pendingFrameDrawRafId = null;
+
+  /**
    * @param {{
    *   rootElement?: HTMLElement | null,
    *   canvas?: HTMLCanvasElement | null,
@@ -267,6 +281,8 @@ class Viewport {
     this.useTiles = useTiles;
     this.#pendingViewportRafId = null;
     this.#pendingFlushRafId = null;
+    this.#pendingFrameDrawRafId = null;
+    this.#pendingRenderFrame = null;
     this.#workerSyncStarted = false;
     this.#pendingViewportForce = false;
     this.#pendingViewportSizeSync = false;
@@ -770,6 +786,12 @@ class Viewport {
       cancel(this.#pendingFlushRafId);
       this.#pendingFlushRafId = null;
     }
+    if (this.#pendingFrameDrawRafId != null) {
+      cancel(this.#pendingFrameDrawRafId);
+      this.#pendingFrameDrawRafId = null;
+    }
+    this.#pendingRenderFrame?.liveBitmap?.close?.();
+    this.#pendingRenderFrame = null;
 
     this.#worker.removeEventListener("message", this.#workerMessageListener);
     this.#awarenessListeners.clear();
@@ -829,7 +851,33 @@ class Viewport {
     if (message.type !== "render-frame") return;
 
     this.#receivedFrameCount++;
-    this.onRenderFrame(message);
+    this.#queueRenderFrame(message);
+  }
+
+  /**
+   * 排队一帧渲染结果，按显示节奏只绘制最新一帧
+   * @description
+   * Worker 可能在一帧内回传多张位图（高频 amend 各自触发过出帧）；
+   * 直接逐张绘制会让主线程排队在整画布拷贝上，输入事件与光标上报随之延迟。
+   * 这里只保留最新位图，旧的立即 close，并在下一次 rAF 统一上屏。
+   * @param {{ liveBitmap?: ImageBitmap }} frameData - 渲染帧消息
+   * @returns {void}
+   * @private
+   */
+  #queueRenderFrame(frameData) {
+    if (this.#pendingRenderFrame?.liveBitmap) {
+      this.#pendingRenderFrame.liveBitmap.close?.();
+    }
+    this.#pendingRenderFrame = frameData;
+    if (this.#pendingFrameDrawRafId != null) return;
+
+    const { request } = resolveAnimationFrameHost();
+    this.#pendingFrameDrawRafId = request(() => {
+      this.#pendingFrameDrawRafId = null;
+      const pending = this.#pendingRenderFrame;
+      this.#pendingRenderFrame = null;
+      if (pending) this.onRenderFrame(pending);
+    });
   }
 
   /**
