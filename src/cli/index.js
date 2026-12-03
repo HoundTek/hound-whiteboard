@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * @file Hound Whiteboard CLI 入口
- * @description 命令行前端：读命令直读板文件或经 daemon 查询；写命令经 daemon 执行，daemon 不在时按 --path 自治直写（布局 v2 分片）。
+ * @description 命令行前端：读命令直读板文件或经 daemon 查询；写命令经 daemon 执行，无 owner 时需显式 --autonomous 才直写分片（布局 v2）。
  * @module cli/index
  * @author Zhou Chenyu
  */
@@ -21,7 +21,7 @@ import {
   isEntryAlive,
   listEntries,
 } from "./daemon-registry.js";
-import { isOwnerClaimAlive, readOwnerClaim } from "./board-claim.js";
+import { isOwnerClaimAlive, readOwnerClaim, acquireOwnerLock } from "./board-claim.js";
 import { connectOwnerByClaim } from "./owner-client.js";
 import { OWNER_TRANSPORT_KINDS } from "../kernel/board/owner-claim.js";
 import { resolveBoardPath } from "./board-path.js";
@@ -44,6 +44,8 @@ import { formatCompletion } from "./completion.js";
 import {
   COMMANDS,
   READ_COMMANDS,
+  requireHistorySubcommand,
+  classifyHistorySubcommand,
   cmdExport,
   cmdImport,
   cmdStatus,
@@ -599,6 +601,82 @@ async function runDaemonCommand(args, flags) {
 }
 
 /**
+ * 持 owner 锁执行自治写；持锁后复查 owner，出现则改走 RPC
+ * @param {string} board - 板目录
+ * @param {Object} spec - 命令 spec
+ * @param {string[]} args - 位置参数
+ * @param {Object} flags - 标志
+ * @param {string} source - 自治写身份
+ * @returns {Promise<void>}
+ *
+ * @description
+ * 自治写是短生命周期 owner：先拿 `.owner.lock`，再复查 daemon 与 claim，确认仍无 owner
+ * 才打开板会话写入；若持锁期间 owner 出现，先释放锁再按 owner 类型走 RPC 或报冲突。
+ */
+async function runAutonomousWrite(board, spec, args, flags, source) {
+  let releaseLock;
+  try {
+    releaseLock = await acquireOwnerLock(board);
+  } catch (error) {
+    throw conflictError(error?.message ?? String(error));
+  }
+  let released = false;
+  const release = async () => {
+    if (released) return;
+    released = true;
+    await releaseLock();
+  };
+  try {
+    const live = await connectDaemonByPath(board);
+    if (live !== null) {
+      await release();
+      live.mode = "daemon";
+      try {
+        await spec.run(live, args, flags);
+      } finally {
+        live.close();
+      }
+      return;
+    }
+    const ownerClaim = await readOwnerClaim(board);
+    if (ownerClaim !== null && (await isOwnerClaimAlive(ownerClaim))) {
+      await release();
+      if (ownerClaim.transport.kind === OWNER_TRANSPORT_KINDS.GUI) {
+        const owner = await connectOwnerByClaim(ownerClaim, {
+          rootPath: board,
+          source,
+        });
+        if (owner === null) {
+          throw rpcError(t("err.ownerRpcConnectFailed"));
+        }
+        owner.mode = "owner";
+        try {
+          await spec.run(owner, args, flags);
+        } finally {
+          owner.close();
+        }
+        return;
+      }
+      throw conflictError(t("err.boardOwnedByOther"));
+    }
+    const session = await openBoardSession(board, {
+      create: false,
+      source,
+    });
+    session.rootPath = board;
+    session.mode = "file";
+    try {
+      await spec.run(session, args, flags);
+      await session.flush();
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await release();
+  }
+}
+
+/**
  * CLI 主流程：解析 → 寻址 → 执行命令
  * @returns {Promise<void>}
  */
@@ -717,7 +795,11 @@ async function main() {
     process.exit(0);
   }
 
-  const isRead = READ_COMMANDS.has(command);
+  let commandMode = READ_COMMANDS.has(command) ? "read" : "write";
+  if (command === "history") {
+    const sub = requireHistorySubcommand(args);
+    commandMode = classifyHistorySubcommand(sub);
+  }
   if (command === "create") {
     // 离线建板：不经 daemon，直开会话创建
     const board = resolveBoardPath(flags.path);
@@ -742,16 +824,19 @@ async function main() {
   if (hasName && hasPath) {
     reportError(usageError(t("err.daemonPathConflict")));
   }
+  if (flags.autonomous === true && hasName) {
+    reportError(usageError(t("err.autonomousWithDaemon")));
+  }
   if (!hasName && !hasPath) {
     reportError(
       usageError(
-        isRead
-          ? t("err.missingTargetRead", {
+        commandMode === "write"
+          ? t("err.missingTargetWrite", {
+              command,
               name: t("ph.name"),
               boardDir: t("ph.boardDir"),
             })
-          : t("err.missingTargetWrite", {
-              command,
+          : t("err.missingTargetRead", {
               name: t("ph.name"),
               boardDir: t("ph.boardDir"),
             }),
@@ -761,7 +846,7 @@ async function main() {
 
   if (hasPath) {
     const board = resolveBoardPath(flags.path);
-    if (isRead) {
+    if (commandMode === "read") {
       // 直读板文件：不接 daemon，指纹种子保证 flush 零写盘
       const session = await openBoardSession(board, {
         create: false,
@@ -777,7 +862,17 @@ async function main() {
       }
       return;
     }
-    // 写命令：优先走当前 owner；无 owner 则自治直写自己分片（布局 v2 离线语义）
+    try {
+      await access(path.join(board, "board.json"));
+    } catch {
+      throw notFoundError(
+        t("err.boardNotFoundWithHint", {
+          path: board,
+          boardDir: t("ph.boardDir"),
+        }),
+      );
+    }
+    // owner-only 与写命令：优先走当前 owner
     const source = flags.source ?? (await resolveCliIdentity());
     const live = await connectDaemonByPath(board);
     if (live !== null) {
@@ -809,18 +904,18 @@ async function main() {
       }
       throw conflictError(t("err.boardOwnedByOther"));
     }
-    const session = await openBoardSession(board, {
-      create: false,
-      source,
-    });
-    session.rootPath = board;
-    session.mode = "file";
-    try {
-      await spec.run(session, args, flags);
-      await session.flush();
-    } finally {
-      await session.close();
+    if (commandMode === "owner") {
+      throw usageError(t("err.historyViewNeedsOwner"));
     }
+    if (flags.autonomous !== true) {
+      throw usageError(
+        t("err.autonomousRequired", {
+          name: t("ph.name"),
+          boardDir: t("ph.boardDir"),
+        }),
+      );
+    }
+    await runAutonomousWrite(board, spec, args, flags, source);
     return;
   }
 

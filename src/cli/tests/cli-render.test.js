@@ -167,11 +167,11 @@ describe("CLI 渲染出图", () => {
     try {
       await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
       await runCli([
-        "add", "--path", dir, "--type", "CircleObject",
+        "add", "--path", dir, "--autonomous", "--type", "CircleObject",
         "--data", "{radius: 20}", "--position", "50,50",
       ]);
       await runCli([
-        "add", "--path", dir, "--type", "CircleObject",
+        "add", "--path", dir, "--autonomous", "--type", "CircleObject",
         "--data", "{radius: 20}", "--position", "1700,50",
       ]);
 

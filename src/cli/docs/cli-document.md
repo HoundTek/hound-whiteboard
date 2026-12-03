@@ -8,7 +8,7 @@
 
 ## 定位
 
-CLI 是白板的**第二前端**：写命令（add/batch/delete/undo/redo/choose/unchoose/modify）经当前 owner 的 WebSocket RPC 执行（daemon owner 走 daemon RPC；GUI owner 走本地 owner RPC，请求携带 CLI source）；读命令（info/list/show/inspect/find/stats/ops/tree/choices）既可经 daemon 查询，也可 `--path` 直读板文件（零写盘）。`status` 是独立的本地状态总览，不打开板会话；`render` 离线读取板文件并输出图片。
+CLI 是白板的**第二前端**：写命令（add/batch/delete/undo/redo/choose/unchoose/modify）经当前 owner 的 WebSocket RPC 执行（daemon owner 走 daemon RPC；GUI owner 走本地 owner RPC，请求携带 CLI source）；无 owner 时写命令需显式 `--autonomous`，以短生命周期 owner 身份直写自己的分片。读命令（info/list/show/inspect/find/stats/ops/tree/choices）既可经 daemon 查询，也可 `--path` 直读板文件（零写盘）。`status` 是独立的本地状态总览，不打开板会话；`render` 离线读取板文件并输出图片。
 
 ## daemon 与注册表
 
@@ -59,7 +59,7 @@ GUI 退出后 proxy daemon 接管板目录，时序如下：
 
 ## 命令寻址
 
-- **写命令**（add/batch/delete/undo/redo/choose/unchoose/modify）：`--daemon <name>` 经 daemon RPC；`--path` 先探测当前 owner，daemon owner 同走 RPC，GUI owner 走本地 owner RPC（带 token 与 CLI source），无 owner 时自治直写自己分片
+- **写命令**（add/batch/delete/undo/redo/choose/unchoose/modify）：`--daemon <name>` 经 daemon RPC；`--path` 先探测当前 owner，daemon owner 同走 RPC，GUI owner 走本地 owner RPC（带 token 与 CLI source）；无 owner 时必须显式传 `--autonomous` 才以单写端离线方式直写自己的分片
 - **读命令**（info/list/show/inspect/find/stats/ops/tree/choices）：`--daemon <name>` 经 daemon 查询，或 `--path <板目录>` 直读板文件（不接 daemon），二选一且互斥
 - **status**：只读 board.json、owner claim 与注册表，不打开板会话；`--daemon` 与 `--path` 二选一
 - **create / export / import / render / completion / help --json**：离线或纯本地命令；render 用 `--path` 或 `--daemon` 定位板目录后只读板文件
@@ -148,6 +148,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 - `--daemon <名>`：目标 daemon（写命令优先；读命令与 `--path` 二选一）
 - `--path <板目录>`：读命令直读板文件（零写盘）；写命令链路见下文"会话生命周期"；`create` 与 `daemon start` 指定板位置
 - `--source <来源>`：操作作者命名空间；省略时按运行模式取身份（经 daemon 用 `daemon-*`，自治写用持久化 CLI 身份），决定新对象 id 前缀（`<source>/<n>`）与操作记录 source。`daemon start` 的身份按注册表 name→source 映射，首启生成并持久化
+- `--autonomous`：无 owner 时允许单写端离线直写分片（仅 `--path` 写命令）；省略时写命令要求先启动 daemon 或用 GUI 持板
 - `--json`：输出为纯 JSON（见下文输出契约）
 - `--json-errors`：错误也输出为 JSON（`{ok:false,error:{code,message}}`），并启用分层退出码
 - `--dry-run`：`add`/`batch`/`delete`/`modify` 只校验并打印计划，不写入
@@ -165,7 +166,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 - **branch**：写入一条 `branch-group` 控制记录并切换到新组，后续写入从目标版本继续，不会带上目标版本之后的无关操作。branch 前会闭合本端在途 mol。
 - **merge**：把当前 `writeParentIds` 与指定版本显式合并为一条真实 `merge-version`，不改变跟随组；普通并发写入与 Join 不会自动产生 merge 记录。预览中执行 merge 会报错，需先 `history current`。
 - **restore**：把目标版本状态作为基线追加到当前写入位置；原始操作保留可查，早于基线的迟到操作可能被遮盖，晚于基线的操作继续生效。
-- **groups / follow / refollow / unfollow**：分别列出协作组、沿确定性 successor 跟随、精确跟随与退出当前组；这四个子命令与 preview/current 一样，需要活 owner 会话。
+- **groups / follow / refollow / unfollow**：分别列出协作组、沿确定性 successor 跟随、精确跟随与退出当前组；`groups` 是只读查询，`follow/refollow/unfollow` 与 preview/current 一样需要活 owner 会话。
 - **diff**：比较两个版本的对象差异；省略目标版本时使用当前写入 frontier，多父 frontier 需显式指定目标版本。
 
 ```bash
@@ -337,7 +338,7 @@ choice 全量修改（--position/--transform/--property/--data）仅单成员 ch
 
 ## 会话生命周期
 
-- **写命令**：`--daemon` 按 name 查注册表 → 连 owner daemon → 经 RPC 执行（owner 侧同步完成 + 响应前落盘）→ 断开；`--path` 先探测当前 owner：daemon owner 同走 RPC，GUI owner 经 token 连接本地 owner RPC（请求携带 CLI source），无 owner 时**自治**：自己加载（对象直读 + 各流归并）→ 执行 → 落自己分片（`hit/<cli-*>/` + `meta/<cli-*>.json` + 影响的对象文件）→ 关闭。自治身份取 `~/.hound-whiteboard/cli-identity.json`（首启生成 `cli-*` 持久化）
+- **写命令**：`--daemon` 按 name 查注册表 → 连 owner daemon → 经 RPC 执行（owner 侧同步完成 + 响应前落盘）→ 断开；`--path` 先探测当前 owner：daemon owner 同走 RPC，GUI owner 经 token 连接本地 owner RPC（请求携带 CLI source）；无 owner 时必须显式 `--autonomous`，才进入短生命周期 owner 流程：拿 `.owner.lock` → 复查 daemon/claim → 自己加载（对象直读 + 各流归并）→ 执行 → 落自己分片（`hit/<cli-*>/` + `meta/<cli-*>.json` + 影响的对象文件）→ flush → 释放锁。自治身份取 `~/.hound-whiteboard/cli-identity.json`（首启生成 `cli-*` 持久化）
 - **读命令直读**：CLI 进程内开 BoardApi 会话加载板（`writeMeta:false` 保持零写盘）→ 查询 → flush（指纹种子保证零写盘）→ 关闭。这个形态使每次直读都走一遍恢复路径——撤销、trash、id 续号在跨进程场景下的正确性被持续检验
 
 ## 关键设计点
@@ -352,7 +353,7 @@ choice 全量修改（--position/--transform/--property/--data）仅单成员 ch
 
 - 无交互与渲染能力：CLI 面向文档操作，不表达视口、选择与 overlay 状态
 - 写路径由 owner 独占（布局 v2）：owner 写日志流与对象文件（AOM 活动性仲裁）；GUI owner 写全部来源流，CLI daemon owner 写其负责的流。非 owner 不直接写目录，读命令直读已落盘状态，与 owner 无竞态
-- daemon 是 CLI 的 owner/代理：写命令经 owner RPC（快路径）；无 owner 时 CLI 自治直写自己分片（慢路径，零依赖）；GUI owner 经本地 owner RPC 直连
+- daemon 是 CLI 的 owner/代理：写命令经 owner RPC（快路径）；无 owner 时需显式 `--autonomous`，CLI 以短生命周期 owner 身份持 `.owner.lock` 直写自己分片（慢路径，零依赖）；GUI owner 经本地 owner RPC 直连
 - `--chunk-width` / `--chunk-height` 只在建板时生效；改区块边长会让盘上区块归属全部错位，因此创建后不可更改
 
 ## 相关文档

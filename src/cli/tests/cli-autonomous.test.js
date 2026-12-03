@@ -1,6 +1,6 @@
 /**
  * @file CLI 自治写端到端测试
- * @description 验证布局 v2 离线语义：无 daemon 时写命令 --path 自治直写自己分片；有 daemon 时 --path 自动走 daemon。
+ * @description 验证布局 v2 离线语义：无 owner 时写命令需显式 --autonomous 才自治直写分片；有 daemon 时 --path（含 --autonomous）仍走 daemon。
  * @module cli/tests/cli-autonomous.test
  * @author Zhou Chenyu
  */
@@ -42,7 +42,7 @@ afterAll(async () => {
 describe("CLI 自治写（布局 v2 离线语义）", () => {
   jest.setTimeout(60000);
 
-  test("无 daemon 时写命令 --path 自治直写分片，daemon 起来后归并可见", async () => {
+  test("无 owner 时 --autonomous 写命令直写分片，daemon 起来后归并可见", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;
     try {
@@ -53,6 +53,7 @@ describe("CLI 自治写（布局 v2 离线语义）", () => {
         "add",
         "--path",
         dir,
+        "--autonomous",
         "--type",
         "StrokeObject",
         "--data",
@@ -64,6 +65,7 @@ describe("CLI 自治写（布局 v2 离线语义）", () => {
         "add",
         "--path",
         dir,
+        "--autonomous",
         "--type",
         "StrokeObject",
         "--data",
@@ -87,7 +89,7 @@ describe("CLI 自治写（布局 v2 离线语义）", () => {
       daemon = null;
 
       // daemon 关掉后自治撤销：各撤各的命中 cli-* 最近操作
-      await runCli(["undo", "--path", dir]);
+      await runCli(["undo", "--path", dir, "--autonomous"]);
       const listAfter = await runCliJson(["list", "--path", dir]);
       expect(listAfter.objects.map((o) => o.id)).toEqual([id1.trim()]);
     } finally {
@@ -96,7 +98,106 @@ describe("CLI 自治写（布局 v2 离线语义）", () => {
     }
   });
 
-  test("有 daemon 时 --path 写命令自动走持有 daemon", async () => {
+  test("无 owner 且未传 --autonomous 时写命令拒绝", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      await expect(
+        runCli([
+          "add",
+          "--path",
+          dir,
+          "--type",
+          "CircleObject",
+          "--data",
+          "{radius: 10}",
+        ]),
+      ).rejects.toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining("--autonomous"),
+      });
+      const listed = await runCliJson(["list", "--path", dir]);
+      expect(listed.objects).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("自治写前先校验板存在", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    try {
+      await expect(
+        runCli([
+          "add",
+          "--path",
+          dir,
+          "--autonomous",
+          "--type",
+          "CircleObject",
+          "--data",
+          "{radius: 10}",
+        ]),
+      ).rejects.toMatchObject({
+        code: 3,
+        stderr: expect.stringContaining("板目录不存在或不是板"),
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("--autonomous 与 --daemon 互斥", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      await expect(
+        runCli([
+          "add",
+          "--daemon",
+          "no-such-daemon",
+          "--autonomous",
+          "--type",
+          "CircleObject",
+          "--data",
+          "{radius: 10}",
+        ]),
+      ).rejects.toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining("--autonomous"),
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("owner 锁被活进程占用时自治写拒绝并提示重试", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    const lockFile = path.join(dir, ".owner.lock");
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      await fs.writeFile(lockFile, String(process.pid), "utf-8");
+      await expect(
+        runCli([
+          "add",
+          "--path",
+          dir,
+          "--autonomous",
+          "--type",
+          "CircleObject",
+          "--data",
+          "{radius: 10}",
+        ]),
+      ).rejects.toMatchObject({
+        code: 4,
+        stderr: expect.stringContaining("正在认领该板目录"),
+      });
+    } finally {
+      await fs.rm(lockFile, { force: true });
+      cleanup();
+    }
+  });
+
+  test("有 daemon 时 --path 写命令（含 --autonomous）仍走持有 daemon", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;
     try {
@@ -108,6 +209,7 @@ describe("CLI 自治写（布局 v2 离线语义）", () => {
         "add",
         "--path",
         dir,
+        "--autonomous",
         "--type",
         "StrokeObject",
         "--data",

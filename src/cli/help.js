@@ -21,8 +21,11 @@ function f(flag, value = null) {
 /** 读命令目标寻址标志组 */
 const TARGETING = [f("daemon", "ph.name"), f("path", "ph.boardDir")];
 
-/** 写命令目标寻址 + 身份标志组 */
-const WRITE_TARGETING = [...TARGETING, f("source", "ph.source")];
+/**
+ * 写命令目标寻址 + 身份标志组
+ * @description 写命令都允许显式 --autonomous：无 owner 时以单写端离线方式直写分片。
+ */
+const WRITE_TARGETING = [...TARGETING, f("source", "ph.source"), f("autonomous")];
 
 /**
  * 位置参数名称与说明的字典 key

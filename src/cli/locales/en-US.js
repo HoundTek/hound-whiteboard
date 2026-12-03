@@ -52,8 +52,8 @@ export default {
       daemon: "Daemon management:",
       offline: "Board creation, packaging & rendering (offline, no daemon):",
       read: "Read commands (--daemon <name> queries via daemon, or --path <board-dir> reads board files directly):",
-      history: "History navigation (preview/current need a live owner; branch/merge/restore are writes):",
-      write: "Write commands (--daemon <name> executes via daemon; with --path <board-dir>, prefer the holding daemon, otherwise write shards autonomously):",
+      history: "History navigation (preview/current/follow/refollow/unfollow need a live owner; branch/merge/restore are writes):",
+      write: "Write commands (--daemon <name> executes via daemon; with --path <board-dir>, prefer the holding owner, otherwise require explicit --autonomous):",
       misc: "Utility commands:",
     },
     objectsHint:
@@ -67,8 +67,9 @@ export default {
   --data '<json>'|"@file"     Absolute data (single-member choice only)`,
     commonFlags: `Common flags:
   --daemon <name>     Target daemon (preferred for write commands; either/or with --path for reads)
-  --path <board-dir>  Read commands read board files directly (zero disk writes); write commands without a daemon write shards autonomously; daemon start locates the board
+  --path <board-dir>  Read commands read board files directly (zero disk writes); write commands without an owner require explicit --autonomous; daemon start locates the board
   --source <source>   Operation author namespace; when omitted the mode decides (daemon identity via daemon, CLI identity for autonomous writes), determines new object id prefix
+  --autonomous        Allow single-writer offline shard writes when no owner exists (--path writes only)
   --json              Output pure JSON (default is human-readable text)
   --json-errors       Output errors as JSON ({ok:false,error:{code,message}})
   -h, --help          Print help (use "hwb help <command>" for per-command details)
@@ -171,8 +172,9 @@ export default {
     },
     commonFlag: {
       daemon: "Target daemon name; write commands prefer the daemon, read commands choose either this or --path",
-      path: "Board directory (~ expansion supported); reads read board files directly (zero disk writes), writes without a daemon write shards autonomously",
+      path: "Board directory (~ expansion supported); reads read board files directly (zero disk writes), writes without an owner require explicit --autonomous",
       source: "Operation author namespace; when omitted the mode decides (daemon identity via daemon, CLI identity for autonomous writes); determines new object id prefix and operation record source",
+      autonomous: "Allow single-writer offline shard writes when no owner exists; omit to require a running daemon or a GUI-held board",
       json: "Output pure JSON (default is human-readable text)",
     },
     modifyFlag: {
@@ -748,7 +750,11 @@ hwb unchoose batch --apply --daemon board1`,
     historyMergeNeedVersions: "history merge requires at least one version id.",
     historyVersionNotFound: "History version not found: {ids}",
     historyViewNeedsOwner:
-      "history preview/current requires a live owner session (--daemon or --path with a holding owner); an autonomous file session loses the preview state on exit.",
+      "history preview/current/follow/refollow/unfollow requires a live owner session (--daemon or --path with a holding owner); an autonomous file session loses view state on exit. Start one with hwb daemon start --name <name> --path <board-dir>, or hold the board in the GUI.",
+    autonomousRequired:
+      "The board has no live owner. Start one with hwb daemon start --name {name} --path {boardDir}, or pass --autonomous for single-writer offline shard writes.",
+    autonomousWithDaemon:
+      "--autonomous only applies to --path write commands and cannot be combined with --daemon.",
     historyMergeWhilePreviewing:
       "history merge cannot run while previewing; run history current first.",
     completionNeedShell: "completion requires a shell (bash/zsh/fish).",

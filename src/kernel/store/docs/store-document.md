@@ -4,7 +4,7 @@
 
 > [!NOTE]
 >
-> **当前状态**：per-source 日志流存储（journaler 按 record.source 写 `hit/{encodeURIComponent(source)}/`，加载时多流归并重建 HistoryGraph）、对象文件写权仲裁（远程活动对象跳过；GUI owner 关闭缺失移除）、元数据分片与离线语义（`meta/{encodeURIComponent(source)}.json` 按写端分片、GUI 断线续编与单机降级开板、CLI 无 daemon 自治写）、会话恢复（HistoryGraph 与版本投影 + 层叠图回填 + id/时间续号）与跨会话撤销均已落地并固化为回归测试。GUI 与 daemon owner 都按区块懒加载（`loadAll({ includeObjects:false })` + 区块元数据 `objectTypes`；旧板回退扫描类型索引），对象实例由视口与路由按需 FullLoad。chunks/ 经实测定夺**保留落盘**（万级对象：chunks/ 直读 409ms vs 回放派生 3625ms，详见文件结构文档的决策注记）。
+> **当前状态**：per-source 日志流存储（journaler 按 record.source 写 `hit/{encodeURIComponent(source)}/`，加载时多流归并重建 HistoryGraph）、对象文件写权仲裁（远程活动对象跳过；GUI owner 关闭缺失移除）、元数据分片与离线语义（`meta/{encodeURIComponent(source)}.json` 按写端分片、GUI 断线续编与单机降级开板、CLI 无 owner 时显式 `--autonomous` 自治写）、会话恢复（HistoryGraph 与版本投影 + 层叠图回填 + id/时间续号）与跨会话撤销均已落地并固化为回归测试。GUI 与 daemon owner 都按区块懒加载（`loadAll({ includeObjects:false })` + 区块元数据 `objectTypes`；旧板回退扫描类型索引），对象实例由视口与路由按需 FullLoad。chunks/ 经实测定夺**保留落盘**（万级对象：chunks/ 直读 409ms vs 回放派生 3625ms，详见文件结构文档的决策注记）。
 
 ## 模块定位
 

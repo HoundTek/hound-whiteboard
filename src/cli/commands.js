@@ -2137,8 +2137,8 @@ const READ_COMMANDS = new Set([
 ]);
 
 /**
- * 写命令与 owner 会话命令集合（--path 时优先走持有 owner，无 owner 自治直写）
- * @description history 的 preview/current 需要 owner 进程承载视图状态，其余子命令是写操作。
+ * 写命令与 owner 会话命令集合（--path 时优先走持有 owner；无 owner 时写命令需显式 --autonomous）
+ * @description history 子命令按 HISTORY_*_SUBS 细分为只读、owner-only 与可自治写三类。
  * @type {Set<string>}
  */
 const WRITE_COMMANDS = new Set([
@@ -2153,10 +2153,73 @@ const WRITE_COMMANDS = new Set([
   "history",
 ]);
 
+/**
+ * history 只读子命令（零写盘，不需要 owner）
+ * @type {Set<string>}
+ */
+const HISTORY_READ_SUBS = new Set(["groups", "diff"]);
+
+/**
+ * history 需要活 owner 的视图子命令
+ * @type {Set<string>}
+ */
+const HISTORY_OWNER_SUBS = new Set([
+  "preview",
+  "current",
+  "follow",
+  "refollow",
+  "unfollow",
+]);
+
+/**
+ * history 可自治写的子命令
+ * @type {Set<string>}
+ */
+const HISTORY_WRITE_SUBS = new Set([
+  "branch",
+  "create-group",
+  "merge",
+  "restore",
+]);
+
+/**
+ * 校验 history 子命令存在且已知
+ * @param {string[]} args - 位置参数（args[0] 为子命令）
+ * @returns {string} 子命令名
+ * @throws {CliError} 缺失或未知时抛出用法错误
+ */
+function requireHistorySubcommand(args) {
+  const sub = args[0];
+  if (typeof sub !== "string" || sub === "") {
+    throw usageError(t("err.historyNeedSub"));
+  }
+  if (
+    !HISTORY_READ_SUBS.has(sub) &&
+    !HISTORY_OWNER_SUBS.has(sub) &&
+    !HISTORY_WRITE_SUBS.has(sub)
+  ) {
+    throw usageError(t("err.unknownHistorySub", { sub }));
+  }
+  return sub;
+}
+
+/**
+ * 分类 history 子命令的路由模式
+ * @param {string} sub - 已校验的子命令名
+ * @returns {"read"|"owner"|"write"} 只读、owner-only 或可自治写
+ */
+function classifyHistorySubcommand(sub) {
+  if (HISTORY_READ_SUBS.has(sub)) return "read";
+  if (HISTORY_OWNER_SUBS.has(sub)) return "owner";
+  return "write";
+}
+
 export {
   COMMANDS,
   READ_COMMANDS,
   WRITE_COMMANDS,
+  requireHistorySubcommand,
+  classifyHistorySubcommand,
   cmdExport,
   cmdImport,
   cmdStatus,

@@ -134,6 +134,7 @@ describe("CLI 历史导航", () => {
         firstVersion,
         "--path",
         dir,
+        "--autonomous",
       ]);
       expect(branch.targetVersionId).toBe(firstVersion);
       expect(branch.groupId).toBe(`group:${branch.branchId}`);
@@ -150,6 +151,7 @@ describe("CLI 历史导航", () => {
         secondVersion,
         "--path",
         dir,
+        "--autonomous",
       ]);
       expect(merge.parentIds).toContain(secondVersion);
       expect(merge.groupId).toBe(branch.groupId);
@@ -169,6 +171,7 @@ describe("CLI 历史导航", () => {
         firstVersion,
         "--path",
         dir,
+        "--autonomous",
       ]);
       expect(restore.targetVersionId).toBe(firstVersion);
 
@@ -286,6 +289,38 @@ describe("CLI 历史导航", () => {
     }
   });
 
+  test("history groups/diff --path 无 owner 时按只读处理，不需要 --autonomous", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      await runCli([
+        "add", "--path", dir, "--autonomous", "--source", "cli",
+        "--type", "CircleObject", "--data", "{radius: 10}",
+      ]);
+      await runCli([
+        "add", "--path", dir, "--autonomous", "--source", "cli",
+        "--type", "CircleObject", "--data", "{radius: 20}",
+      ]);
+      const tree = await runCliJson(["tree", "--path", dir]);
+      const [firstVersion, secondVersion] = tree.versions.map(
+        (version) => version.id,
+      );
+      const groups = await runCliJson(["history", "groups", "--path", dir]);
+      expect(groups[0]).toMatchObject({ groupId: "main", current: true });
+      const diff = await runCliJson([
+        "history", "diff", firstVersion, secondVersion, "--path", dir,
+      ]);
+      expect(diff).toMatchObject({
+        from: firstVersion,
+        to: secondVersion,
+        added: ["cli/2"],
+        removed: [],
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
   test("history 错误路径：缺子命令、未知子命令、缺版本、预览需 owner", async () => {
     const { dir, cleanup } = tempBoardDir();
     try {
@@ -302,13 +337,13 @@ describe("CLI 历史导航", () => {
         stderr: expect.stringContaining("未知 history 子命令：bogus"),
       });
       await expect(
-        runCli(["history", "branch", "--path", dir]),
+        runCli(["history", "branch", "--path", dir, "--autonomous"]),
       ).rejects.toMatchObject({
         code: 2,
         stderr: expect.stringContaining("history branch 需要版本 id"),
       });
       await expect(
-        runCli(["history", "branch", "cli/op-999", "--path", dir]),
+        runCli(["history", "branch", "cli/op-999", "--path", dir, "--autonomous"]),
       ).rejects.toMatchObject({
         code: 3,
         stderr: expect.stringContaining("历史版本不存在：cli/op-999"),

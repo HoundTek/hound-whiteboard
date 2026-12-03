@@ -54,7 +54,7 @@ async function resolveFileIdentity(file, prefix, extra) {
  * @returns {Promise<string>} 形如 "cli-xxxx" 的身份
  *
  * @description
- * 布局 v2 的身份唯一化前提：CLI 自治写（无 daemon 时直写自己分片）需要稳定 source。
+ * 布局 v2 的身份唯一化前提：CLI 自治写（显式 --autonomous 且无 owner 时直写自己分片）需要稳定 source。
  * 与 daemon 身份（daemon-*，注册表按名持久化）和 GUI 身份（dev-*，localStorage）互不相同。
  */
 async function resolveCliIdentity() {

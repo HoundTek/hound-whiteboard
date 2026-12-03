@@ -52,8 +52,8 @@ export default {
       daemon: "daemon 管理：",
       offline: "建板、打包与渲染（离线，不接 daemon）：",
       read: "读命令（--daemon <名> 经 daemon 查询，或 --path <板目录> 直读板文件）：",
-      history: "历史导航（preview/current 需活 owner；branch/merge/restore 为写操作）：",
-      write: "写命令（--daemon <名> 经 daemon 执行；--path <板目录> 时优先走持有 daemon，无 daemon 则自治直写分片）：",
+      history: "历史导航（preview/current/follow/refollow/unfollow 需活 owner；branch/merge/restore 为写操作）：",
+      write: "写命令（--daemon <名> 经 daemon 执行；--path <板目录> 时优先走持有 owner，无 owner 需显式 --autonomous）：",
       misc: "辅助命令：",
     },
     objectsHint:
@@ -67,8 +67,9 @@ export default {
   --data '<json>'|"@文件"     全量数据（choice 仅单成员允许）`,
     commonFlags: `通用标志：
   --daemon <名>    目标 daemon（写命令优先；读命令与 --path 二选一）
-  --path <板目录>  读命令直读板文件（零写盘）；写命令无 daemon 时自治直写分片；daemon start 指定板位置
+  --path <板目录>  读命令直读板文件（零写盘）；写命令无 owner 时需显式 --autonomous；daemon start 指定板位置
   --source <来源>  操作作者命名空间；省略时按运行模式取身份（经 daemon 用 daemon 身份，自治写用 CLI 身份），决定新对象 id 前缀
+  --autonomous     无 owner 时允许单写端离线直写分片（仅 --path 写命令）
   --json           输出为纯 JSON（默认输出为人类可读文本）
   --json-errors    错误也输出为 JSON（{ok:false,error:{code,message}}）
   -h, --help       打印帮助（hwb help <命令> 查看单命令详情）
@@ -167,8 +168,9 @@ export default {
     },
     commonFlag: {
       daemon: "目标 daemon 名；写命令优先经 daemon 执行，读命令与 --path 二选一",
-      path: "板目录（支持 ~ 展开）；读命令直读板文件（零写盘），写命令无 daemon 时自治直写分片",
+      path: "板目录（支持 ~ 展开）；读命令直读板文件（零写盘），写命令无 owner 时需显式 --autonomous",
       source: "操作作者命名空间；省略时按运行模式取身份（经 daemon 用 daemon 身份，自治写用 CLI 身份），决定新对象 id 前缀与操作记录来源",
+      autonomous: "无 owner 时允许单写端离线直写分片；省略时要求先启动 daemon 或用 GUI 持板",
       json: "输出为纯 JSON（默认为人类可读文本）",
     },
     modifyFlag: {
@@ -736,7 +738,11 @@ hwb unchoose batch --apply --daemon board1`,
     historyMergeNeedVersions: "history merge 需要至少一个版本 id。",
     historyVersionNotFound: "历史版本不存在：{ids}",
     historyViewNeedsOwner:
-      "history preview/current 需要活 owner 会话（--daemon 或持有板的 --path）；自治文件会话退出后预览状态即丢失。",
+      "history preview/current/follow/refollow/unfollow 需要活 owner 会话（--daemon 或持有板的 --path）；自治文件会话退出后视图状态即丢失。请先 hwb daemon start --name <名> --path <板目录>，或用 GUI 持有该板。",
+    autonomousRequired:
+      "板当前没有活 owner。请先 hwb daemon start --name {name} --path {boardDir}，或显式传 --autonomous 以单写端离线方式直写分片。",
+    autonomousWithDaemon:
+      "--autonomous 只用于 --path 写命令，不能与 --daemon 同时使用。",
     historyMergeWhilePreviewing:
       "history merge 不能在预览中执行，请先 history current。",
     completionNeedShell: "completion 需要 shell（bash/zsh/fish）。",

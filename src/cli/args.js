@@ -16,6 +16,7 @@ const BOOLEAN_FLAGS = new Set([
   "json-errors",
   "apply",
   "discard",
+  "autonomous",
   "version",
   "foreground",
   "follow",
