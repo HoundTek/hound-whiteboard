@@ -39,12 +39,13 @@ const OPERATION_TYPES = Object.freeze({
 const INITIAL_VERSION_SOURCE = "@init";
 
 /**
- * 内置初始版本 id（`"@init/op-1"`）
+ * 内置初始版本 id（`"@init"`，与保留来源标识同形）
  * @description 初始版本不是日志记录，而是 kernel 内置的 DAG 根：空板的写入 frontier 指向它，
  * 首个真实操作以它为父版本，fork/preview/restore 可直接引用它从初始状态分支。
+ * id 不使用 `{source}/op-{n}` 形，与任何真实记录 id 都不会冲突。
  * @type {string}
  */
-const INITIAL_VERSION_ID = `${INITIAL_VERSION_SOURCE}/op-1`;
+const INITIAL_VERSION_ID = INITIAL_VERSION_SOURCE;
 
 /**
  * 对象级操作类型：效果落在白板文档状态上，可被撤销操作抵消
@@ -470,11 +471,14 @@ function validateOperation(record) {
   if (typeof record.time !== "number" || !Number.isFinite(record.time)) {
     errors.push("time 必须是有限数值");
   }
-  if (record.parentId !== null && parseOperationId(record.parentId) === null) {
+  if (record.parentId !== null && parseOperationId(record.parentId) === null && record.parentId !== INITIAL_VERSION_ID) {
     errors.push(`parentId 非法：${String(record.parentId)}`);
   }
   if (record.parentIds !== undefined) {
-    if (!Array.isArray(record.parentIds) || record.parentIds.some((id) => parseOperationId(id) === null)) {
+    if (
+      !Array.isArray(record.parentIds) ||
+      record.parentIds.some((id) => parseOperationId(id) === null && id !== INITIAL_VERSION_ID)
+    ) {
       errors.push("parentIds 必须是合法版本 id 数组");
     }
   }
@@ -578,6 +582,16 @@ function _validatePayload(record, errors) {
       errors.push(`${type} 载荷的 ${key} 非法：${String(payload[key])}`);
     }
   };
+  /**
+   * 校验历史版本 id 字段（额外接受内置初始版本 @init，fork/restore 可以初始状态为目标）
+   * @param {string} key - 字段名
+   * @returns {void}
+   */
+  const requireVersionId = (key) => {
+    if (parseOperationId(payload[key]) === null && payload[key] !== INITIAL_VERSION_ID) {
+      errors.push(`${type} 载荷的 ${key} 非法：${String(payload[key])}`);
+    }
+  };
   switch (type) {
     case OPERATION_TYPES.ADD_OBJECT:
       requireString("chunkId");
@@ -664,10 +678,10 @@ function _validatePayload(record, errors) {
       break;
     case OPERATION_TYPES.BRANCH_GROUP:
       if (payload.originGroupId !== null) requireString("originGroupId");
-      requireNodeId("targetVersionId");
+      requireVersionId("targetVersionId");
       break;
     case OPERATION_TYPES.RESTORE_VERSION:
-      requireNodeId("targetVersionId");
+      requireVersionId("targetVersionId");
       if (payload.snapshot === null || typeof payload.snapshot !== "object" || Array.isArray(payload.snapshot)) {
         errors.push("restore-version 载荷的 snapshot 必须是完整对象快照");
       } else {

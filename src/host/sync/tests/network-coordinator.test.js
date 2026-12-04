@@ -763,7 +763,7 @@ describe("网络协调器", () => {
     expect(beginMsg.data).toMatchObject({
       source: "a",
       groupId: "main",
-      baseParentIds: ["@init/op-1"],
+      baseParentIds: ["@init"],
     });
     const entry = beginMsg.data.entries.find((e) => e.objectId === "a/9");
     // 创建型分子：before 为 null，create 快照供对端画创建中形态
@@ -795,7 +795,7 @@ describe("网络协调器", () => {
       molId,
       source: "a",
       groupId: "main",
-      baseParentIds: ["@init/op-1"],
+      baseParentIds: ["@init"],
     });
 
     forwarder.close();
@@ -1864,7 +1864,7 @@ describe("网络协调器", () => {
     expect(rejectedReceiver.boardCore.operationLog.size).toBe(0);
     expect(
       rejectedReceiver.boardCore.historyGraph.listVersions().map((version) => version.id),
-    ).toEqual(["@init/op-1"]);
+    ).toEqual(["@init"]);
   });
 
   test("未跟随组的远端 MODIFY 不因目标未物化被隔离，refollow 后收敛", async () => {

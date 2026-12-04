@@ -123,7 +123,7 @@ function restoreHistoryGraph(operationLog, historyGraph) {
         : record.parentId && historyGraph.getVersion(record.parentId)
           ? [record.parentId]
           : previousVersionId === null
-            ? []
+            ? [INITIAL_VERSION_ID]
             : [previousVersionId];
     historyGraph.addVersion({
       id,

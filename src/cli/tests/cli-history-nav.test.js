@@ -46,7 +46,7 @@ describe("CLI 历史导航", () => {
       ]);
 
       const tree = await runCliJson(["history", "tree", "--daemon", "hnav-preview"]);
-      expect(tree.versions[0].id).toBe("@init/op-1");
+      expect(tree.versions[0].id).toBe("@init");
       const firstVersion = tree.versions[1].id;
       expect(firstVersion).toBe("cli/op-1");
 

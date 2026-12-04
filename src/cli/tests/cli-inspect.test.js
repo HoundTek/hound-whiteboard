@@ -87,7 +87,7 @@ describe("CLI 查询命令", () => {
       await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
       daemon = await startTestDaemon("inspect-test", dir, { source: "cli" });
       const { stdout: emptyOut } = await runCli(["history", "tree", "--path", dir]);
-      expect(emptyOut).toContain("@init/op-1  init  [视图, 写入]");
+      expect(emptyOut).toContain("@init  init  [视图, 写入]");
 
       await runCli([
         "add",
@@ -132,7 +132,7 @@ describe("CLI 查询命令", () => {
       await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
       daemon = await startTestDaemon("inspect-test", dir, { source: "cli" });
       const { stdout: emptyOut } = await runCli(["history", "graph", "--path", dir]);
-      expect(emptyOut).toContain("● @init/op-1  init  -  [组：main（头）, 视图, 写入]");
+      expect(emptyOut).toContain("● @init  init  -  [组：main（头）, 视图, 写入]");
 
       await runCli([
         "add",
@@ -163,7 +163,7 @@ describe("CLI 查询命令", () => {
 
       const graph = await runCliJson(["history", "graph", "--path", dir]);
       expect(Array.isArray(graph.nodes)).toBe(true);
-      expect(graph.nodes.map((n) => n.id)).toEqual(["@init/op-1", "cli/op-1", "cli/op-2", "cli/op-3"]);
+      expect(graph.nodes.map((n) => n.id)).toEqual(["@init", "cli/op-1", "cli/op-2", "cli/op-3"]);
 
       const detached = await runCliJson([
         "history", "fork", "--detach", "--verbose", "--daemon", "inspect-test",
