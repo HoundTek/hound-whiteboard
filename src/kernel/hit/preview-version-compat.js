@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { INITIAL_VERSION_ID } from "./operation.js";
+
 /**
  * 判断预览是否可叠加到当前视图
  * @param {{has: (operationId: string) => boolean}|undefined} viewOperationSet - 当前视图操作集或成员判断适配器
@@ -13,6 +15,9 @@
  * @param {string} baseGroupId - 预览 begin 时冻结的组 id
  * @param {string[]} baseParentIds - 预览 begin 时冻结的真实父版本 id；空数组表示根预览
  * @returns {boolean} 是否兼容
+ *
+ * @description
+ * 内置初始版本不进任何操作集，但各端视图天然包含其空操作集，视为恒兼容。
  */
 function canApplyPreview(viewOperationSet, groupId, baseGroupId, baseParentIds) {
   if (
@@ -24,7 +29,10 @@ function canApplyPreview(viewOperationSet, groupId, baseGroupId, baseParentIds) 
     return false;
   }
   if (baseParentIds.length === 0) return true;
-  return baseParentIds.every((parentId) => viewOperationSet?.has(parentId) === true);
+  return baseParentIds.every(
+    (parentId) =>
+      parentId === INITIAL_VERSION_ID || viewOperationSet?.has(parentId) === true,
+  );
 }
 
 /**

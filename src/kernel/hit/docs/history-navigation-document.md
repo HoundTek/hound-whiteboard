@@ -4,7 +4,7 @@
 
 ## 权威边界
 
-- OperationLog 与 HistoryGraph 保存全部已接收操作和分支。
+- OperationLog 与 HistoryGraph 保存全部已接收操作和分支；内置初始版本 `@init/op-1` 不属于日志，空板 frontier 从它开始（见[历史 DAG 文档](history-document.md#核心原则)）。
 - 当前画布由当前 viewCursor.operationSet 决定，不选择某个全局 HEAD。
 - `groupId` 标识协作视图；view/write cursor 是本地状态，不要求不同组的视图一致。
 - preview、branch、createGroup、merge、follow/refollow 与 current 是不同动作。
@@ -57,12 +57,12 @@ group 可以有多个并发 head。`JoinCursor` 把真实 frontier 表示为一�
 `queryHistory()` 返回可序列化数据：
 
 - `versions`：真实版本的 id、parentIds、operationSetRoot、operationIds、sourceWatermark。
-- `nodes`：用于缩进 DAG 展示的父子关系、深度、类型、groupId、inView、active、isView、isWrite；`active` 只对白板操作有意义，控制记录为 null。
+- `nodes`：用于缩进 DAG 展示的父子关系、深度、类型、groupId、inView、active、isView、isWrite；首节点固定为初始版本（type 为 `"init"`，无来源，恒在视图内）；`active` 只对白板操作有意义，控制记录与初始版本为 null。
 - `activeOperationIds`：当前视图仍参与投影的白板操作。
 - `redoStack`：本端可重做的 Undo 及其目标。
 - `groupId`、`viewCursor`、`writeParentIds`、`previewing`；`groupId` 始终是非空字符串。
 
-CLI `tree`/`graph` 与 demo `hwb.history()`/`hwb.graph()` 共用这份数据。`inView` 表示版本是否属于当前视图；白板操作的 `active` 只表示是否参与当前视图投影，不表示 DAG 节点是否存在；控制记录为 null。被 Undo 或被其他组遮盖的操作仍留在完整历史中。`graph` 与 `hwb.graph()` 经 kernel 的 `formatHistoryDag` 渲染为类 lazygit 字符图，始终展示全部版本（不限于当前 follow group），节点标注所属组（`[组：名]`，组 frontier 头节点标 `（头）` 并列出组成员，按各来源最后一条写入记录确定当前归属；不写记录的跟随者不可见，非实时在线名单）。
+CLI `tree`/`graph` 与 demo `hwb.history()`/`hwb.graph()` 共用这份数据。`inView` 表示版本是否属于当前视图；白板操作的 `active` 只表示是否参与当前视图投影，不表示 DAG 节点是否存在；控制记录为 null。被 Undo 或被其他组遮盖的操作仍留在完整历史中。`graph` 与 `hwb.graph()` 经 kernel 的 `formatHistoryDag` 渲染为类 lazygit 字符图，始终展示全部版本（不限于当前 follow group），最新版本在顶部，分叉支线在 base 节点上方汇入主线；节点标注所属组（`[组：名]`，组 frontier 头节点标 `（头）` 并列出组成员，按各来源最后一条写入记录确定当前归属；不写记录的跟随者不可见，非实时在线名单）。
 
 ## demo 命令
 

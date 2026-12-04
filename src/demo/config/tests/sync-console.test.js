@@ -354,10 +354,10 @@ describe("hwb 调试与操作命令", () => {
       .map((args) => args.map(String).join(" "))
       .join("\n");
     expect(text).toContain("◆ m  merge-version  s  [组：main（头）, 成员：s, 视图, 写入]");
-    expect(text).toContain("b  add-object");
+    expect(text).toContain("●│ b  add-object  s  [组：main]");
     expect(text).toContain("○ c  add-object  s  [组：group:y, 已撤销]");
-    expect(text).toContain("●│ a  add-object  s  [组：main]");
-    expect(text).toContain("╰╯");
+    expect(text).toContain("● a  add-object  s  [组：main]");
+    expect(text).toContain("├╯");
   });
 
   test("viewport 与 devices 直接打印 UI 侧状态", () => {

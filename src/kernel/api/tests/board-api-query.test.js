@@ -8,6 +8,7 @@
  */
 
 import { BoardApi } from "../board-api.js";
+import { INITIAL_VERSION_ID } from "../../hit/operation.js";
 import { BoardCore } from "../../board/board-core.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";
@@ -202,7 +203,7 @@ describe("BoardApi 查询面", () => {
     expect(all.map((r) => r.id)).toEqual(["test/op-1", "test/op-2"]);
     expect(all[0].type).toBe("add-object");
     expect(all[1].type).toBe("delete-object");
-    expect(all[0].parentId).toBeNull();
+    expect(all[0].parentId).toBe(INITIAL_VERSION_ID);
     expect(all[1].parentId).toBe("test/op-1");
 
     expect(api.queryOperations({ source: "nobody" })).toEqual([]);
@@ -217,9 +218,10 @@ describe("BoardApi 查询面", () => {
   test("queryHistory 暴露活动操作、本地 cursor、可重做 Undo 与完整 DAG", async () => {
     const { api } = createEnd("test");
     const empty = api.queryHistory();
-    expect(empty.viewCursor.parentIds).toEqual([]);
-    expect(empty.writeParentIds).toEqual([]);
-    expect(empty.nodes).toEqual([]);
+    // 空板的视图与写入 frontier 落在内置初始版本上
+    expect(empty.viewCursor.parentIds).toEqual([INITIAL_VERSION_ID]);
+    expect(empty.writeParentIds).toEqual([INITIAL_VERSION_ID]);
+    expect(empty.nodes.map((node) => node.id)).toEqual([INITIAL_VERSION_ID]);
 
     await api.addObject("StrokeObject", { data: { ...STROKE_DATA } });
     await api.addObject("StrokeObject", { data: { ...STROKE_DATA } });
@@ -229,12 +231,14 @@ describe("BoardApi 查询面", () => {
     expect(history.activeOperationIds).toEqual(["test/op-1"]);
     expect(history.redoStack).toHaveLength(1);
     expect(history.redoStack[0].targetId).toBe("test/op-2");
-    expect(history.nodes).toHaveLength(3);
+    expect(history.nodes).toHaveLength(4);
+    const init = history.nodes.find((node) => node.id === INITIAL_VERSION_ID);
     const node1 = history.nodes.find((node) => node.id === "test/op-1");
     const node2 = history.nodes.find((node) => node.id === "test/op-2");
     const undo = history.nodes.find((node) => node.id === "test/op-3");
-    expect(node1).toMatchObject({ parentId: null, depth: 1, active: true });
-    expect(node2).toMatchObject({ parentId: "test/op-1", depth: 2, active: false });
-    expect(undo).toMatchObject({ depth: 3, isView: true, isWrite: true });
+    expect(init).toMatchObject({ parentId: null, depth: 1, type: "init", active: null, inView: true });
+    expect(node1).toMatchObject({ parentId: INITIAL_VERSION_ID, depth: 2, active: true });
+    expect(node2).toMatchObject({ parentId: "test/op-1", depth: 3, active: false });
+    expect(undo).toMatchObject({ depth: 4, isView: true, isWrite: true });
   });
 });

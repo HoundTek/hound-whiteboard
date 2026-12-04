@@ -71,8 +71,8 @@ describe("formatHistoryDag", () => {
         "├╮",
         "│● c  add-object  s",
         "●│ b  add-object  s",
-        "●│ a  add-object  s",
-        "╰╯",
+        "├╯",
+        "● a  add-object  s",
       ].join("\n"),
     );
   });
@@ -91,9 +91,10 @@ describe("formatHistoryDag", () => {
         "├╮",
         "│● d  add-object  s",
         "││● c  add-object  s",
-        "●││ b  add-object  s",
-        "●││ a  add-object  s",
-        "╰┴╯",
+        "│├╯",
+        "●│ b  add-object  s",
+        "├╯",
+        "● a  add-object  s",
       ].join("\n"),
     );
   });
@@ -133,8 +134,8 @@ describe("formatHistoryDag", () => {
       [
         "● c  add-object  u2  [组：group:x（头）, 成员：u2, 视图, 写入]",
         "│● b  add-object  u1  [组：main（头）, 成员：u1]",
-        "●│ a  add-object  u1  [组：main]",
-        "╰╯",
+        "├╯",
+        "● a  add-object  u1  [组：main]",
       ].join("\n"),
     );
   });
@@ -170,6 +171,25 @@ describe("formatHistoryDag", () => {
   test("未携带 groupId 的节点不标组（旧调用方输出不变）", () => {
     const graph = formatHistoryDag([node("a", [])], { groups: [{ groupId: "main", headIds: ["a"] }] });
     expect(graph).toBe("● a  add-object  s");
+  });
+
+  test("分叉支线在 base 节点上方汇入主线", () => {
+    // op-2 与 op-3 同从 base op-1 分叉：op-2 的支线在 op-1 上方汇入主线，不在 op-1 下方收口
+    const graph = formatHistoryDag([
+      node("op-1", []),
+      node("op-2", ["op-1"], { active: false }),
+      node("op-3", ["op-1"], { type: "branch-group" }),
+      node("op-4", ["op-3"], { isView: true, isWrite: true }),
+    ]);
+    expect(graph).toBe(
+      [
+        "● op-4  add-object  s  [视图, 写入]",
+        "● op-3  branch-group  s",
+        "│○ op-2  add-object  s  [已撤销]",
+        "├╯",
+        "● op-1  add-object  s",
+      ].join("\n"),
+    );
   });
 
   test("空历史返回空串", () => {

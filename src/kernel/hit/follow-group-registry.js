@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { compareRecords } from "./operation.js";
+import { compareRecords, INITIAL_VERSION_ID } from "./operation.js";
 import { createJoinCursor } from "./join-cursor.js";
 
 /**
@@ -23,11 +23,12 @@ import { createJoinCursor } from "./join-cursor.js";
  * @param {string} groupId - 组 id
  * @param {?string} [originGroupId=null] - 来源组 id
  * @param {?Object} [branchRecord=null] - 建立组的记录
+ * @param {string[]} [headIds=[]] - 初始 frontier
  * @returns {FollowGroupState} 组状态
  * @private
  */
-function createGroupState(groupId, originGroupId = null, branchRecord = null) {
-  return { groupId, originGroupId, branchRecord, headIds: [] };
+function createGroupState(groupId, originGroupId = null, branchRecord = null, headIds = []) {
+  return { groupId, originGroupId, branchRecord, headIds };
 }
 
 /**
@@ -58,10 +59,12 @@ class FollowGroupRegistry {
 
   /**
    * 组 id 到内部状态的索引
+   * @description main 的初始 frontier 是内置初始版本：空板的第一次写入以初始版本为父，
+   * 初始版本在任何真实记录进组后立即退出 frontier。
    * @type {Map<string, FollowGroupState>}
    * @private
    */
-  #groups = new Map([["main", createGroupState("main")]]);
+  #groups = new Map([["main", createGroupState("main", null, null, [INITIAL_VERSION_ID])]]);
 
   /**
    * 已应用的记录 id
@@ -118,8 +121,9 @@ class FollowGroupRegistry {
     }
 
     const parentIds = new Set(record.parentIds ?? (record.parentId ? [record.parentId] : []));
+    // 初始版本只占位空组 frontier：真实记录进组即退出，无父记录（历史数据）同样把它顶掉
     state.headIds = [...new Set([
-      ...state.headIds.filter((headId) => !parentIds.has(headId)),
+      ...state.headIds.filter((headId) => !parentIds.has(headId) && headId !== INITIAL_VERSION_ID),
       record.id,
     ])].sort();
   }

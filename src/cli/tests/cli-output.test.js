@@ -133,7 +133,8 @@ describe("CLI --json 输出契约", () => {
       const { stdout } = await runCli(["history", "tree", "--daemon", "output-test", "--json"]);
       const tree = JSON.parse(stdout);
       expect(Array.isArray(tree.nodes)).toBe(true);
-      expect(tree.nodes[0].id).toBe("cli/op-1");
+      expect(tree.nodes[0].id).toBe("@init/op-1");
+      expect(tree.nodes[1].id).toBe("cli/op-1");
       expect(Array.isArray(tree.redoStack)).toBe(true);
     } finally {
       await daemon.close();

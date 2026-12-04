@@ -444,13 +444,13 @@ hwb history back --daemon board1`,
       examples: "hwb history back --daemon board1",
     },
     historyFork: {
-      summary: "从历史版本新建协作组并加入（--detach 建独立组）",
+      summary: "从历史版本自动创建并切换到新协作组（--detach 建独立组）",
       usage:
         "history fork [版本id] [--detach] [--verbose] [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
-        "写入一条 branch-group 控制记录并切换到新组，后续写入从目标版本继续。默认 originGroupId 为当前组，原组 follower 会一起迁到新组；--detach 时 originGroupId 为 null，不迁移 follower。省略版本仅在 --detach 时允许，使用当前唯一写入版本；多父 frontier 需要先显式 merge。",
+        "写入一条 branch-group 控制记录，自动创建新协作组（组 id 为 group:<分支记录id>）并把当前端切换过去，后续写入从目标版本继续；这是离开当前组的唯一方式，不存在未分组状态。默认 originGroupId 为当前组，原组 follower 会沿 successor 链一起迁入新组；--detach 时 originGroupId 为 null，不迁移 follower。省略版本仅在 --detach 时允许，使用当前唯一写入版本（空板为内置初始版本 @init/op-1）；多父 frontier 需要先显式 merge。",
       flag: {
-        detach: "创建 originGroupId 为 null 的独立组，不迁移原组 follower",
+        detach: "同样自动创建新组并切换，但 originGroupId 为 null，不迁移原组 follower",
       },
       examples: `hwb history fork cli/op-1 --daemon board1
 hwb history fork --detach --daemon board1`,
@@ -838,7 +838,6 @@ hwb unchoose batch --apply --daemon board1`,
     redoOk: "redo ok（重做 {id}）",
     redoNone: "redo：无最近撤销可重做",
     opsParent: "（父版本 {id}）",
-    treeEmpty: "（空树）",
     graphGroup: "组：{name}",
     graphGroupHead: "组：{name}（头）",
     graphMembers: "成员：{names}",

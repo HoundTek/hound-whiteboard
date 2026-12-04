@@ -7,6 +7,7 @@
  */
 
 import { BoardApi } from "../board-api.js";
+import { INITIAL_VERSION_ID } from "../../hit/operation.js";
 import { BoardCore } from "../../board/board-core.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";
@@ -198,7 +199,8 @@ describe("同步收敛性质", () => {
             if (cursor >= stream.length) continue;
             const next = stream[cursor];
             const parentIds = next.parentIds ?? (next.parentId === null ? [] : [next.parentId]);
-            if (parentIds.every((id) => log.has(id))) {
+            // 内置初始版本不进日志，视为恒已满足
+            if (parentIds.every((id) => id === INITIAL_VERSION_ID || log.has(id))) {
               eligible.push([receiver, source]);
             }
           }

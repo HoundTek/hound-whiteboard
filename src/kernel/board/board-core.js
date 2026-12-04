@@ -19,7 +19,7 @@ import { createDefaultAomRenderHooks } from "./aom-render-hooks.js";
 import { OperationLog } from "../hit/operation-log.js";
 import { HitCommitter } from "../hit/hit-committer.js";
 import { HistoryGraph } from "../hit/history-graph.js";
-import { compareRecords, OPERATION_TYPES } from "../hit/operation.js";
+import { compareRecords, INITIAL_VERSION_ID, OPERATION_TYPES } from "../hit/operation.js";
 import {
   CHUNK_LOAD_EVENTS,
   CHUNK_LOAD_STRATEGIES,
@@ -94,9 +94,13 @@ function restoreHistoryGraph(operationLog, historyGraph) {
         record.parentIds ?? (record.parentId ? [record.parentId] : []),
       ),
     ];
-    indegrees.set(record.id, parentIds.length);
-    if (parentIds.length === 0) ready.push(record.id);
-    for (const parentId of parentIds) {
+    // 内置初始版本不进日志，由 HistoryGraph 构造时自带，视为恒已满足
+    const logParentIds = parentIds.filter(
+      (parentId) => parentId !== INITIAL_VERSION_ID,
+    );
+    indegrees.set(record.id, logParentIds.length);
+    if (logParentIds.length === 0) ready.push(record.id);
+    for (const parentId of logParentIds) {
       if (!recordById.has(parentId)) {
         throw new Error(`版本 ${record.id} 的父记录不存在：${parentId}`);
       }

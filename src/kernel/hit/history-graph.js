@@ -8,11 +8,14 @@
 
 import { PersistentOperationSet } from "./operation-set.js";
 import { createVersionNode } from "./version-node.js";
+import { INITIAL_VERSION_ID } from "./operation.js";
 import { hashString } from "../utils/hash.js";
 import { canonicalJson } from "../utils/canonical-json.js";
 
 /**
  * 共享历史 DAG
+ * @description 内置初始版本（{@link INITIAL_VERSION_ID}）作为 DAG 根：它不是日志记录，
+ * 操作集合为空，空板的写入 frontier 落在它上面，可从初始状态直接分支。
  * @class
  * @author Zhou Chenyu
  */
@@ -44,6 +47,20 @@ class HistoryGraph {
    * @private
    */
   #mergedOperationSet = new PersistentOperationSet();
+
+  /**
+   * 构造共享历史图并登记内置初始版本
+   * @description 初始版本的操作集合为空（不含自身 id），不进日志、不参与投影，
+   * 只作为 DAG 根、空板写入 frontier 与分支目标存在。
+   */
+  constructor() {
+    this.#versions.set(INITIAL_VERSION_ID, createVersionNode({
+      id: INITIAL_VERSION_ID,
+      parentIds: [],
+      operationSet: new PersistentOperationSet(),
+      sourceWatermark: {},
+    }));
+  }
 
   /**
    * 添加普通版本

@@ -2,6 +2,7 @@
 
 import { FollowGroupRegistry } from "../follow-group-registry.js";
 import { HistoryGraph } from "../history-graph.js";
+import { INITIAL_VERSION_ID } from "../operation.js";
 
 /**
  * 创建测试记录
@@ -57,15 +58,23 @@ function append(context, record) {
 }
 
 describe("FollowGroupRegistry", () => {
-  test("main 总是存在，空 frontier 与未知 group 有明确读取语义", () => {
+  test("main 总是存在，初始 frontier 落在内置初始版本，未知 group 有明确读取语义", () => {
     const { registry } = createContext();
 
-    expect(registry.getGroup("main")).toMatchObject({ groupId: "main", headIds: [] });
-    expect(registry.getHeadIds("main")).toEqual([]);
-    expect(registry.getCursor("main").parentIds).toEqual([]);
+    // 空板的 main frontier 是内置初始版本，第一次写入以它为父
+    expect(registry.getGroup("main")).toMatchObject({ groupId: "main", headIds: [INITIAL_VERSION_ID] });
+    expect(registry.getHeadIds("main")).toEqual([INITIAL_VERSION_ID]);
+    expect(registry.getCursor("main").parentIds).toEqual([INITIAL_VERSION_ID]);
     expect(registry.getGroup("missing")).toBeUndefined();
     expect(registry.getHeadIds("missing")).toEqual([]);
     expect(() => registry.getCursor("missing")).toThrow("未知");
+  });
+
+  test("真实记录进组后初始版本退出 frontier", () => {
+    const context = createContext();
+    // 无父记录（历史数据形态）同样把初始版本顶出 frontier
+    append(context, createRecord("main/op-1", { time: 1 }));
+    expect(context.registry.getHeadIds("main")).toEqual(["main/op-1"]);
   });
 
   test("普通并发写入形成真实多父 frontier，下一次提交直接汇合", () => {

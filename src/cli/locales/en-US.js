@@ -448,13 +448,13 @@ hwb history back --daemon board1`,
       examples: "hwb history back --daemon board1",
     },
     historyFork: {
-      summary: "Create and join a new collaboration group from a history version (--detach for an independent group)",
+      summary: "Automatically create and switch to a new collaboration group from a history version (--detach for an independent group)",
       usage:
         "history fork [version-id] [--detach] [--verbose] [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
-        "Writes a branch-group control record and switches to the new group; subsequent writes continue from the target version. By default originGroupId is the current group, so origin followers migrate to the new group; with --detach originGroupId is null and followers do not migrate. Omitting the version is only allowed with --detach and uses the unique current write version (merge a multi-parent frontier first).",
+        "Writes a branch-group control record, automatically creates a new collaboration group (id derived as group:<branch-record-id>) and switches this end to it; subsequent writes continue from the target version. This is the only way to leave the current group — there is no ungrouped state. By default originGroupId is the current group, so origin followers migrate to the new group along the successor chain; with --detach originGroupId is null and followers do not migrate. Omitting the version is only allowed with --detach and uses the unique current write version (the built-in initial version @init/op-1 on an empty board); merge a multi-parent frontier first.",
       flag: {
-        detach: "Create a group with originGroupId null; origin followers do not migrate",
+        detach: "Also auto-creates and switches to a new group, but with originGroupId null; origin followers do not migrate",
       },
       examples: `hwb history fork cli/op-1 --daemon board1
 hwb history fork --detach --daemon board1`,
@@ -851,7 +851,6 @@ hwb unchoose batch --apply --daemon board1`,
     redoOk: "redo ok (redid {id})",
     redoNone: "redo: no recent undo to redo",
     opsParent: "(parents {id})",
-    treeEmpty: "(empty tree)",
     graphGroup: "group: {name}",
     graphGroupHead: "group: {name} (head)",
     graphMembers: "members: {names}",

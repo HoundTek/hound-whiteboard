@@ -4,6 +4,7 @@ import { BoardApi } from "../board-api.js";
 import { BoardCore } from "../../board/board-core.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";
+import { INITIAL_VERSION_ID } from "../../hit/operation.js";
 import { Vector } from "../../utils/math.js";
 
 function createBoardCore() {
@@ -313,7 +314,7 @@ describe("hit commit 边界", () => {
     const log = boardCore.operationLog;
     const history = api.queryHistory();
     expect(history.nodes.map((node) => node.id)).toEqual(
-      log.toArray().map((record) => record.id),
+      [INITIAL_VERSION_ID, ...log.toArray().map((record) => record.id)],
     );
     expect(history.writeParentIds).toEqual([log.toArray().at(-1).id]);
   });

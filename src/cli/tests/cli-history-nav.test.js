@@ -46,7 +46,8 @@ describe("CLI 历史导航", () => {
       ]);
 
       const tree = await runCliJson(["history", "tree", "--daemon", "hnav-preview"]);
-      const firstVersion = tree.versions[0].id;
+      expect(tree.versions[0].id).toBe("@init/op-1");
+      const firstVersion = tree.versions[1].id;
       expect(firstVersion).toBe("cli/op-1");
 
       const preview = await runCliJson([
@@ -123,8 +124,8 @@ describe("CLI 历史导航", () => {
         STROKE_DATA,
       ]);
       const tree = await runCliJson(["history", "tree", "--daemon", "hnav-file"]);
-      const firstVersion = tree.versions[0].id;
-      const secondVersion = tree.versions[1].id;
+      const firstVersion = tree.versions[1].id;
+      const secondVersion = tree.versions[2].id;
       await daemon.close();
       daemon = null;
 
@@ -304,7 +305,7 @@ describe("CLI 历史导航", () => {
         "--type", "CircleObject", "--data", "{radius: 20}",
       ]);
       const tree = await runCliJson(["history", "tree", "--path", dir]);
-      const [firstVersion, secondVersion] = tree.versions.map(
+      const [, firstVersion, secondVersion] = tree.versions.map(
         (version) => version.id,
       );
       const groups = await runCliJson(["history", "groups", "--path", dir]);
@@ -346,18 +347,19 @@ describe("CLI 历史导航", () => {
       });
 
       const tree = await runCliJson(["history", "tree", "--daemon", "hnav-status"]);
+      const statusVersion = tree.versions[1].id;
       await runCliJson([
-        "history", "preview", tree.versions[0].id, "--daemon", "hnav-status",
+        "history", "preview", statusVersion, "--daemon", "hnav-status",
       ]);
       const previewing = await runCliJson([
         "history", "status", "--daemon", "hnav-status",
       ]);
       expect(previewing.previewing).toBe(true);
-      expect(previewing.previewVersionId).toBe(tree.versions[0].id);
+      expect(previewing.previewVersionId).toBe(statusVersion);
       const { stdout: previewText } = await runCli([
         "history", "status", "--daemon", "hnav-status",
       ]);
-      expect(previewText).toContain(`预览：是（版本 ${tree.versions[0].id}）`);
+      expect(previewText).toContain(`预览：是（版本 ${statusVersion}）`);
       await runCliJson(["history", "back", "--daemon", "hnav-status"]);
 
       const detached = await runCliJson([

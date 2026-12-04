@@ -2,6 +2,7 @@
 
 import { createJoinCursor } from "../join-cursor.js";
 import { HistoryGraph } from "../history-graph.js";
+import { INITIAL_VERSION_ID } from "../operation.js";
 
 /**
  * 添加测试版本
@@ -57,6 +58,7 @@ describe("JoinCursor", () => {
     expect(left.operationSet.has(left.key)).toBe(false);
     expect(graph.getVersion(left.key)).toBeUndefined();
     expect(graph.listVersions().map((version) => version.id)).toEqual([
+      INITIAL_VERSION_ID,
       "main/op-1",
       "a/op-2",
       "b/op-2",
@@ -74,7 +76,8 @@ describe("JoinCursor", () => {
     expect(left.operationSetRoot).toBe(right.operationSetRoot);
     expect(left.key).toBe(right.key);
     expect(other.key).not.toBe(left.key);
-    expect(graph.listVersions()).toEqual([]);
+    // 除内置初始版本外不产生其他版本
+    expect(graph.listVersions().map((version) => version.id)).toEqual([INITIAL_VERSION_ID]);
   });
 
   test("多父 key 区分 group 但操作集保持相同", () => {

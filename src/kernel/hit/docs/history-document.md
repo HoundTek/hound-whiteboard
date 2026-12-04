@@ -6,6 +6,8 @@
 
 OperationLog 是权威记录，HistoryGraph 保存真实版本。每个版本由 `parentIds` 和 `PersistentOperationSet` 唯一确定；`sourceWatermark` 只用于日志同步，不能单独表示任意历史版本。
 
+HistoryGraph 内置一个虚拟初始版本 `@init/op-1`：它不进 OperationLog、操作集为空（不含自身），构造时自带，作为所有首条记录的共同父版本。源名 `@init` 为保留源，记录校验拒绝任何真实记录占用，因此初始版本 id 恒不与真实版本冲突。空板各组 frontier 从初始版本开始，从初始状态分支有确定锚点；初始版本 id 在日志同步的依赖预检中视为恒已满足。
+
 当前画布不是无条件合并所有版本，而是当前 view cursor 的操作集投影。`groupId` 标识协作视图，`source` 标识写端，`boardId` 标识板，WebSocket 通道标识传输连接，四者互不替代。
 
 ## Follow Group

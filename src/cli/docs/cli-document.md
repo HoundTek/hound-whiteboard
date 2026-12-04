@@ -4,7 +4,7 @@
 
 > [!NOTE]
 >
-> **当前状态**：daemon 管理（start/restart/release/stop/status/logs/stats/prune，按 name 注册表寻址，引用计数模型）、`create` 离线建板、`.hwb` 打包（export/import）、离线渲染出图（`render`，PNG/JPEG/WebP）、板命令（含 list 过滤分页、show 多对象、inspect --all、find、stats、status）、历史导航（`history preview/back/fork/merge/restore/groups/join/leave/status/diff`）、批量输入（`add --file`、`batch`、stdin）与 dry-run、结构化错误（`--json-errors` 与分层退出码）、shell 补全与 `help --json`、daemon 连接与直读双寻址、GUI owner claim 与本地 owner RPC 端点（GUI 自己落盘，relay 只管跨机）、daemon owner/proxy 两态与 GUI 退出后自动接管、daemon owner 按区块部分驻留（`--resident-chunks`）、`--json` 输出契约、并发安全（RPC 串行队列 + 持板侧原子 id 分配）与端到端测试均已落地。
+> **当前状态**：daemon 管理（start/restart/release/stop/status/logs/stats/prune，按 name 注册表寻址，引用计数模型）、`create` 离线建板、`.hwb` 打包（export/import）、离线渲染出图（`render`，PNG/JPEG/WebP）、板命令（含 list 过滤分页、show 多对象、inspect --all、find、stats、status）、历史导航（`history preview/back/fork/merge/restore/groups/join/status/diff`）、批量输入（`add --file`、`batch`、stdin）与 dry-run、结构化错误（`--json-errors` 与分层退出码）、shell 补全与 `help --json`、daemon 连接与直读双寻址、GUI owner claim 与本地 owner RPC 端点（GUI 自己落盘，relay 只管跨机）、daemon owner/proxy 两态与 GUI 退出后自动接管、daemon owner 按区块部分驻留（`--resident-chunks`）、`--json` 输出契约、并发安全（RPC 串行队列 + 持板侧原子 id 分配）与端到端测试均已落地。
 
 ## 定位
 
@@ -117,12 +117,12 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `delete <对象id...> [--dry-run]`                                                                      | 删除对象（移入 trash，可撤销；写命令）                                                                                                                                   |
 | `undo [<操作id>]` / `redo`                                                                            | 撤销 / 重做一步（写命令）                                                                                                                                                |
 | `ops [--source 来源] [--type 类型] [--limit N]`                                                       | 打印操作记录明细；人类可读输出为 id/type/source/time/parentIds，`--json` 返回完整记录                                                                                 |
-| `history tree`                                                                                        | 以缩进形式打印共享历史 DAG，标记当前 group 的真实 view/write frontier、异组归属、视图外节点与已撤销操作，并输出可重做栈                                                |
-| `history graph`                                                                                       | 以类 lazygit 字符图打印共享历史 DAG（最新版本在顶部；● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本；节点标注所属组，组 frontier 头标 `（头）` 并列出组成员），并输出可重做栈 |
+| `history tree`                                                                                        | 以缩进形式打印共享历史 DAG（首行为内置初始版本 `@init/op-1`），标记当前 group 的真实 view/write frontier、异组归属、视图外节点与已撤销操作，并输出可重做栈                                    |
+| `history graph`                                                                                       | 以类 lazygit 字符图打印共享历史 DAG（最新版本在顶部，首行内置初始版本 `@init/op-1`，分叉支线在 base 节点上方汇入；● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本；节点标注所属组，组 frontier 头标 `（头）` 并列出组成员），并输出可重做栈 |
 | `history preview <版本id>`                                                                            | 进入指定历史版本的只读预览（owner 会话状态；预览期间写命令被拒绝）                                                                                                       |
 | `history back`                                                                                        | 退出历史预览，返回当前写入视图                                                                                                                                           |
-| `history fork <版本id>`                                                                               | 从指定版本新建协作组并加入；原组 follower 一起迁移（写命令）                                                                                                             |
-| `history fork [<版本id>] --detach`                                                                    | 新建独立协作组，不迁移原组 follower；缺省使用当前唯一写入版本，多父时先 merge（写命令）                                                                                  |
+| `history fork <版本id>`                                                                               | 写入 branch-group 记录，自动创建新协作组（`group:<分支记录id>`）并切换过去；原组 follower 沿 successor 链一起迁移（写命令）                                                               |
+| `history fork [<版本id>] --detach`                                                                    | 同样自动创建新组并切换，但 `originGroupId` 为 null，不迁移原组 follower；缺省使用当前唯一写入版本（空板为内置初始版本），多父时先 merge（写命令）                                            |
 | `history merge <版本id...>`                                                                           | 显式合并当前写入 frontier 与指定版本（写命令；预览期间需先 back）                                                                                                        |
 | `history restore <版本id>`                                                                            | 在当前写入位置追加恢复基线，保留原始操作（写命令）                                                                                                                       |
 | `history groups`                                                                                      | 列出全部协作组、真实 head 与当前组                                                                                                                                       |
@@ -165,7 +165,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 `history` 在共享历史 DAG 上导航版本，版本 id 取自 `history tree` 输出或 `history tree --json` 的 `versions`：
 
 - **preview / back**：preview 用独立只读核心展示目标版本，不写日志、不改变当前组与写入 frontier；预览期间的写命令被拒绝。预览状态保存在 owner 进程内（`--daemon`，或 `--path` 指向持有板的 daemon/GUI owner），随后续读命令可查询预览视图；自治文件会话是短进程，预览状态退出即丢失，因此会直接报错。back 退出预览并恢复当前写入视图。
-- **fork**：写入一条 `branch-group` 控制记录并切换到新组，后续写入从目标版本继续，不会带上目标版本之后的无关操作。默认 `originGroupId` 为当前组，新组成为当前组的直接 successor，原组 follower 会一起迁到新组；`--detach` 时 `originGroupId` 为 null，新组不进入 successor 链，建立不迁移 follower 的独立组。successor 由 `originGroupId` 建立，与 branch 记录的版本 `parentIds` 无关。fork 前会闭合本端在途 mol。
+- **fork**：写入一条 `branch-group` 控制记录，自动创建新协作组（组 id 为 `group:<分支记录id>`）并把当前端切换过去，后续写入从目标版本继续，不会带上目标版本之后的无关操作；这是离开当前组的唯一方式，不存在未分组状态。目标版本可以是内置初始版本 `@init/op-1`（从初始状态分支）。默认 `originGroupId` 为当前组，新组成为当前组的直接 successor，原组 follower 会一起迁到新组；`--detach` 时 `originGroupId` 为 null，新组不进入 successor 链，建立不迁移 follower 的独立组。successor 由 `originGroupId` 建立，与 branch 记录的版本 `parentIds` 无关。fork 前会闭合本端在途 mol。
 - **merge**：把当前 `writeParentIds` 与指定版本显式合并为一条真实 `merge-version`，不改变当前组；普通并发写入与 Join 不会自动产生 merge 记录。预览中执行 merge 会报错，需先 `history back`。
 - **restore**：把目标版本状态作为基线追加到当前写入位置；原始操作保留可查，早于基线的迟到操作可能被遮盖，晚于基线的操作继续生效。
 - **groups / join / status**：groups 列出协作组；join 默认沿确定性 successor 跟随到该线最新组，`--exact` 精确落在指定组、不重放既有 successor；status 只读查看当前组、head、写入位置与预览状态。`groups/status` 是只读查询，`join` 与 preview/back 一样需要活 owner 会话。离开当前组并继续写入使用 `history fork --detach`；只读浏览使用 `history preview`。

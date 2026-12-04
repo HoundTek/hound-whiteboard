@@ -18,6 +18,7 @@ import {
   OPERATION_TYPES,
   compareRecords,
   WHITEBOARD_OPERATION_TYPES,
+  INITIAL_VERSION_ID,
   validateOperation,
   normalizeOperationRecord,
   parseOperationId,
@@ -2148,14 +2149,16 @@ class BoardApi {
     const writeParentIds = this.#historyCursor.getWriteParentIds();
     const nodes = versions.map((version) => {
       const record = log.get(version.id);
+      const isInitial = version.id === INITIAL_VERSION_ID;
       const whiteboard = record && WHITEBOARD_OPERATION_TYPES.includes(record.type);
-      const inView = operationSet.has(version.id);
+      // 初始版本不是日志记录，空操作集在语义上属于每个视图
+      const inView = isInitial ? true : operationSet.has(version.id);
       return {
         id: version.id,
         parentId: version.parentIds[0] ?? null,
         parentIds: [...version.parentIds],
         depth: depthById.get(version.id) ?? 1,
-        type: record?.discard === true ? `${record.type}(discard)` : record?.type ?? null,
+        type: isInitial ? "init" : record?.discard === true ? `${record.type}(discard)` : record?.type ?? null,
         molId: record?.molId ?? null,
         supraId: record?.supraId ?? null,
         source: record?.source ?? null,

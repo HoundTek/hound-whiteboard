@@ -10,6 +10,7 @@ import {
   compareRecords,
   parseOperationId,
   validateOperation,
+  INITIAL_VERSION_ID,
 } from "../../kernel/hit/operation.js";
 
 /**
@@ -195,7 +196,8 @@ function createRemoteRecordIngestor(options) {
         ...semantic,
       ];
       for (const id of dependencies) {
-        if (!log.has(id) && !sorted.some((member) => member.id === id)) {
+        // 内置初始版本不进日志，视为恒已满足
+        if (id !== INITIAL_VERSION_ID && !log.has(id) && !sorted.some((member) => member.id === id)) {
           return false;
         }
       }

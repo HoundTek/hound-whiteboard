@@ -145,7 +145,7 @@ function labelOf(node, labels, headIdsByGroup, membersByGroup) {
   if (node.isWrite) marks.push(labels.write);
   if (node.active === false) marks.push(labels.undone);
   const suffix = marks.length > 0 ? `  [${marks.join(", ")}]` : "";
-  return `${node.id}  ${node.type ?? "?"}  ${node.source ?? "?"}${suffix}`;
+  return `${node.id}  ${node.type ?? "?"}  ${node.source ?? "-"}${suffix}`;
 }
 
 /**
@@ -173,11 +173,10 @@ function edgeCharOf(dirs) {
  * @param {Array<?string>} columns - 节点行使用的列状态（各列等待的版本 id）
  * @param {Array<?string>} next - 推进后的列状态
  * @param {number} nodeCol - 本节点所在列
- * @param {number} parentCount - 本节点的已知父版本数
  * @param {number[]} endpoints - 水平臂的端点列（汇入列与分叉目标列）
  * @returns {string} 连接行文本
  */
-function renderEdgeRow(columns, next, nodeCol, parentCount, endpoints) {
+function renderEdgeRow(columns, next, nodeCol, endpoints) {
   const width = Math.max(columns.length, next.length);
   const collapsing = new Set(endpoints.filter((col) => next[col] === null || next[col] === undefined));
   const arms = new Map();
@@ -207,7 +206,8 @@ function renderEdgeRow(columns, next, nodeCol, parentCount, endpoints) {
     const below = next[col] !== undefined && next[col] !== null;
     if (col === nodeCol) {
       dirs.add("u");
-      if (parentCount > 0) dirs.add("d");
+      // 本列继续向下仅当推进后仍在等待父版本；并入他列时本列在连接行终止
+      if (below) dirs.add("d");
     } else if (collapsing.has(col)) {
       dirs.add("u");
     } else {
@@ -310,9 +310,24 @@ function formatHistoryDag(nodes, options = {}) {
       forkTargets.push(col);
     }
 
-    const endpoints = [...collapsing, ...forkTargets];
+    // 父版本已被更左的列等待时立即并入该列：分叉汇合点画在 base 节点上方，而不是等 base 出现时在下方收口
+    const mergebackEndpoints = [];
+    const keeperColById = new Map();
+    for (let col = 0; col < next.length; col++) {
+      const id = next[col];
+      if (id === null || id === undefined) continue;
+      const keeper = keeperColById.get(id);
+      if (keeper === undefined) {
+        keeperColById.set(id, col);
+        continue;
+      }
+      next[col] = null;
+      mergebackEndpoints.push(col === nodeCol ? keeper : col);
+    }
+
+    const endpoints = [...collapsing, ...forkTargets, ...mergebackEndpoints];
     if (endpoints.length > 0) {
-      lines.push(renderEdgeRow(columns, next, nodeCol, parents.length, endpoints));
+      lines.push(renderEdgeRow(columns, next, nodeCol, endpoints));
     }
     while (next.length > 0 && next[next.length - 1] === null) next.pop();
     columns = next;

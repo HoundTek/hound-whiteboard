@@ -31,6 +31,22 @@ const OPERATION_TYPES = Object.freeze({
 });
 
 /**
+ * 初始版本的保留来源标识
+ * @description 共享历史 DAG 的内置初始版本使用该来源命名，任何真实操作记录都禁止占用，
+ * 以此保证初始版本 id 不与任何记录 id 冲突。
+ * @type {string}
+ */
+const INITIAL_VERSION_SOURCE = "@init";
+
+/**
+ * 内置初始版本 id（`"@init/op-1"`）
+ * @description 初始版本不是日志记录，而是 kernel 内置的 DAG 根：空板的写入 frontier 指向它，
+ * 首个真实操作以它为父版本，fork/preview/restore 可直接引用它从初始状态分支。
+ * @type {string}
+ */
+const INITIAL_VERSION_ID = `${INITIAL_VERSION_SOURCE}/op-1`;
+
+/**
  * 对象级操作类型：效果落在白板文档状态上，可被撤销操作抵消
  * @type {Readonly<OperationType[]>}
  */
@@ -443,6 +459,8 @@ function validateOperation(record) {
   }
   if (typeof record.source !== "string" || record.source.length === 0) {
     errors.push("source 必须是非空字符串");
+  } else if (record.source === INITIAL_VERSION_SOURCE) {
+    errors.push(`source 不能是保留标识：${INITIAL_VERSION_SOURCE}`);
   } else if (idParts !== null && idParts.source !== record.source) {
     errors.push(`id 的 source 段（${idParts.source}）与 source（${record.source}）不一致`);
   }
@@ -739,6 +757,8 @@ function normalizeOperationRecord(record) {
 export {
   OPERATION_TYPES,
   WHITEBOARD_OPERATION_TYPES,
+  INITIAL_VERSION_SOURCE,
+  INITIAL_VERSION_ID,
   makeOperationId,
   parseOperationId,
   makeMoleculeId,

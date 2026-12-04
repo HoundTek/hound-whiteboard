@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { BoardCore } from "../../board/board-core.js";
+import { INITIAL_VERSION_ID } from "../../hit/operation.js";
 import { BoardApi } from "../board-api.js";
 
 /**
@@ -123,9 +124,11 @@ describe("历史版本预览、分支与恢复", () => {
     expect(b.boardCore.getObjectById("a/free")).toBeDefined();
   });
 
-  test("createGroup 支持显式版本，缺省锚点无效时不写记录", async () => {
+  test("createGroup 空板锚定初始版本，多父时拒绝缺省锚点", async () => {
     const empty = createEnd("empty");
-    await expect(empty.api.createGroup()).rejects.toThrow("没有可创建");
+    const emptyResult = await empty.api.createGroup();
+    expect(emptyResult.targetVersionId).toBe(INITIAL_VERSION_ID);
+    expect(empty.api.queryHistory().groupId).toBe(emptyResult.groupId);
 
     const a = createEnd("a");
     const b = createEnd("b");
@@ -186,10 +189,10 @@ describe("历史版本预览、分支与恢复", () => {
     const empty = api.queryHistory();
     expect(empty).toMatchObject({
       groupId: "main",
-      writeParentIds: [],
+      writeParentIds: [INITIAL_VERSION_ID],
       previewing: false,
     });
-    expect(empty.viewCursor).toMatchObject({ groupId: "main", parentIds: [] });
+    expect(empty.viewCursor).toMatchObject({ groupId: "main", parentIds: [INITIAL_VERSION_ID] });
     expect(empty.viewVersionId).toBeUndefined();
     expect(empty.writeVersionId).toBeUndefined();
 
