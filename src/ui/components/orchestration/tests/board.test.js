@@ -10,7 +10,7 @@
 import { jest } from "@jest/globals";
 
 import { Board } from "../board.js";
-import { logBus } from "../../../../utils/log/log-bus.js";
+import { logBus } from "../../../../kernel/utils/log/log-bus.js";
 
 describe("Board 输入信道兜底", () => {
   test("input 事件 dispatch 抛错时不中断输入循环并记录错误日志", () => {

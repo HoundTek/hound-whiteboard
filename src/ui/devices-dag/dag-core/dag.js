@@ -30,8 +30,8 @@ import { wouldCreateCycle, applyNodeDefinitionToNode } from "./dag-utils.js";
 import { DevicesDAGNode } from "./dag-node-edge.js";
 import { DevicesDAGEdge } from "./dag-node-edge.js";
 import { dagToString } from "./dag-debug.js";
-import { Logger } from "../../../utils/log/logger.js";
-import { logBus } from "../../../utils/log/log-bus.js";
+import { Logger } from "../../../kernel/utils/log/logger.js";
+import { logBus } from "../../../kernel/utils/log/log-bus.js";
 
 /**
  * 设备图日志

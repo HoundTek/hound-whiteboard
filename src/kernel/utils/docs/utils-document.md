@@ -9,6 +9,7 @@
 - 容器结构：`queue.js`、`persistent-map.js`
 - 图与事件：`directed-graph.js`、`persistent-directed-graph.js`、`event-bus.js`
 - 共享状态：`shared-state-store.js`
+- 日志：`log/`（`levels.js`、`logger.js`、`log-bus.js`、`console-printer.js` 等）
 - 计数与随机：`counter-pool.js`、`random.js`、`incremental-id-pool.js`
 - 哈希与规范化：`hash.js`（FNV-1a）、`hash-trie.js`（增量摘要与分歧定位）、`canonical-json.js`（键序无关 JSON）
 - 数学与几何：`math.js`、`math-algorithm.js`
@@ -25,11 +26,13 @@
 - [queue-document.md](./queue-document.md)
 - [random-document.md](./random-document.md)
 - [shared-state-store-document.md](./shared-state-store-document.md)
+- [日志系统用法](../log/docs/log-usage-document.md)
+- [日志系统内部原理](../log/docs/log-internals-document.md)
 
 ## 目录关系
 
 - 这一层服务于 `src/kernel/`、`src/ui/`、`src/host/` 和 `src/renderers/` 中的各模块。
-- `path.js` 只处理 Core 内部逻辑路径，不处理操作系统文件路径；与文件系统或安全 IO 相关的能力在 `src/utils/` 下维护。
+- `path.js` 只处理 Core 内部逻辑路径，不处理操作系统文件路径；与文件系统或安全 IO 相关的能力在 `src/io/` 下维护。
 
 ## 使用建议
 

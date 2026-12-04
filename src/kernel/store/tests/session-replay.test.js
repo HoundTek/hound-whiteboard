@@ -6,15 +6,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createMemoryDriver } from "../../../io/driver/memory.js";
-import { bindRoot } from "../../../io/driver/io-driver.js";
 import { BoardCore } from "../../board/board-core.js";
 import { BoardApi } from "../../api/board-api.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";
 import { Vector } from "../../utils/math.js";
-import { createSessionStore } from "../session-store.js";
 import { createJournaler } from "../journaler.js";
+import { createMemorySessionFixture } from "../../board/tests/support/memory-session-fixture.js";
 import { compareRecords } from "../../hit/operation.js";
 
 /**
@@ -115,8 +113,7 @@ function digestOf(boardCore) {
 
 describe("会话录制回放一致性", () => {
   test("混合脚本落盘重开后状态摘要逐项一致", async () => {
-    const driver = createMemoryDriver({ rootId: "mem" });
-    const store = createSessionStore(bindRoot(driver, "mem"));
+    const { store } = createMemorySessionFixture();
     await store.create();
 
     // 源端：执行脚本并落盘
@@ -146,8 +143,7 @@ describe("会话录制回放一致性", () => {
   });
 
   test("重开后历史保持，重做仍可用；继续操作 id 连续", async () => {
-    const driver = createMemoryDriver({ rootId: "mem" });
-    const store = createSessionStore(bindRoot(driver, "mem"));
+    const { store } = createMemorySessionFixture();
     await store.create();
 
     const a = createBoard();
@@ -184,8 +180,7 @@ describe("会话录制回放一致性", () => {
   });
 
   test("跨来源子记录全序领先时仍按拓扑恢复全部 group、successor 与 frontier", async () => {
-    const driver = createMemoryDriver({ rootId: "mem" });
-    const store = createSessionStore(bindRoot(driver, "mem"));
+    const { store } = createMemorySessionFixture();
     await store.create();
     const a = createBoard({ source: "a", now: () => 100 });
     const b = createBoard({ source: "b", now: () => 200 });

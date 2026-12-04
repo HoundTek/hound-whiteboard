@@ -1,11 +1,12 @@
 /**
  * @file 日志总线
  * @description 提供全局日志 EventBus，Logger 发射日志事件，订阅者通过 LogBus 消费。
- * @module utils/log/log-bus
+ * @module kernel/utils/log/log-bus
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
-import { EventBus } from "../../kernel/utils/event-bus.js";
+import { EventBus } from "../event-bus.js";
 
 /**
  * 日志级别名称数组

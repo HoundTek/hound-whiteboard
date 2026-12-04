@@ -1,8 +1,9 @@
 /**
  * @file 预览版本兼容判断
  * @description 根据当前视图操作集判断 amend 预览是否可叠加、远端光标是否同组，以及视图是否应跟随新版本。
- * @module host/sync/preview-version-compat
+ * @module kernel/hit/preview-version-compat
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
 /**

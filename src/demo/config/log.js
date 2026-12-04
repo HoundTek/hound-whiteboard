@@ -5,8 +5,8 @@
  * @author Zhou Chenyu
  */
 
-import { Logger } from "../../utils/log/logger.js";
-import { logBus } from "../../utils/log/log-bus.js";
+import { Logger } from "../../kernel/utils/log/logger.js";
+import { logBus } from "../../kernel/utils/log/log-bus.js";
 import {
   CANCEL_KEY,
   DEBUG_KEYS,

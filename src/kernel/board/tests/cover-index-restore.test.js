@@ -6,10 +6,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createMemoryDriver } from "../../../io/driver/memory.js";
-import { bindRoot } from "../../../io/driver/io-driver.js";
-import { createPersistenceAdapter } from "../../../io/adapter/persistence.js";
-import { createSessionStore } from "../../store/session-store.js";
+import { createMemorySessionFixture } from "./support/memory-session-fixture.js";
 import { createJournaler } from "../../store/journaler.js";
 import { BoardCore } from "../board-core.js";
 import { BoardApi } from "../../api/board-api.js";
@@ -36,14 +33,13 @@ async function createStroke(api, id) {
  * @returns {Promise<{session: Object, options: Object}>} 会话数据与重建选项
  */
 async function setupPersistedBoard() {
-  const driver = createMemoryDriver({ rootId: "mem" });
-  const store = createSessionStore(bindRoot(driver, "mem"));
+  const { store, adapter } = createMemorySessionFixture();
   await store.create();
   const options = {
     width: 1024,
     height: 1024,
     rootPath: "mem",
-    persistenceAdapter: createPersistenceAdapter({ driver, rootId: "mem" }),
+    persistenceAdapter: adapter,
     aomRenderHooks: createDefaultAomRenderHooks(),
     source: "test",
   };

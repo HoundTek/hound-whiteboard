@@ -10,12 +10,10 @@
  * SPDX-License-Identifier: MIT
  */
 
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-
-import { openBoardSession } from "../../../cli/board-session.js";
-import { CircleObject } from "../../objects/graph/circle.js";
+import { BoardApi } from "../../api/board-api.js";
+import { BoardCore } from "../board-core.js";
+import { createDefaultAomRenderHooks } from "../aom-render-hooks.js";
+import { createDefaultPersistenceAdapter } from "../persistence-adapter.js";
 
 /**
  * 读出与给定对象相关的层位边
@@ -45,17 +43,24 @@ function collectLayerEdges(boardCore, objectIds) {
 
 describe("新增对象的层位边", () => {
   /**
-   * 建一个板会话
-   * @returns {Promise<{ session: Object, dir: string }>} 会话与临时目录
+   * 建一个内存板会话
+   * @returns {{ session: { api: BoardApi, boardCore: BoardCore, close: () => Promise<void> } }} 会话
    */
-  async function createSession() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hwb-edges-"));
-    const session = await openBoardSession(dir, {
-      create: true,
+  function createSession() {
+    const boardCore = new BoardCore({
       width: 1024,
       height: 1024,
+      source: "edge-test",
+      aomRenderHooks: createDefaultAomRenderHooks(),
+      persistenceAdapter: createDefaultPersistenceAdapter(),
     });
-    return { session, dir };
+    return {
+      session: {
+        api: new BoardApi(boardCore),
+        boardCore,
+        close: async () => {},
+      },
+    };
   }
 
   /**
@@ -77,7 +82,7 @@ describe("新增对象的层位边", () => {
   }
 
   test("相交对象之间会建立层位边，后到者在上", async () => {
-    const { session, dir } = await createSession();
+    const { session } = createSession();
     try {
       const first = await addCircle(session, { x: 1000, y: 100 });
       const second = await addCircle(session, { x: 1040, y: 100 });
@@ -89,12 +94,11 @@ describe("新增对象的层位边", () => {
       );
     } finally {
       await session.close?.();
-      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
   test("不相交的对象之间不建立层位边", async () => {
-    const { session, dir } = await createSession();
+    const { session } = createSession();
     try {
       const first = await addCircle(session, { x: 1000, y: 100 });
       const second = await addCircle(session, { x: 5000, y: 100 });
@@ -102,12 +106,11 @@ describe("新增对象的层位边", () => {
       expect(collectLayerEdges(session.boardCore, [first, second])).toEqual([]);
     } finally {
       await session.close?.();
-      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
   test("先建的对象在下，绘制顺序等于创建顺序", async () => {
-    const { session, dir } = await createSession();
+    const { session } = createSession();
     try {
       const first = await addCircle(session, { x: 1000, y: 100 });
       const second = await addCircle(session, { x: 1040, y: 100 });
@@ -126,10 +129,8 @@ describe("新增对象的层位边", () => {
         const order = graph.getTopologicalOrder();
         expect(order.indexOf(first)).toBeLessThan(order.indexOf(second));
       }
-      void CircleObject;
     } finally {
       await session.close?.();
-      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

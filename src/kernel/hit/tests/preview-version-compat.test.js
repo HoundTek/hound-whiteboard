@@ -1,6 +1,12 @@
-// SPDX-License-Identifier: MIT
+/**
+ * @file 预览版本兼容判断测试
+ * @description 覆盖预览叠加、远端光标分组与视图跟随的兼容规则。
+ * @module kernel/hit/tests/preview-version-compat.test
+ * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
+ */
 
-import { PersistentOperationSet } from "../../../kernel/hit/operation-set.js";
+import { PersistentOperationSet } from "../operation-set.js";
 import { canApplyPreview, canShowCursor, shouldAdvanceView } from "../preview-version-compat.js";
 
 describe("预览版本兼容", () => {

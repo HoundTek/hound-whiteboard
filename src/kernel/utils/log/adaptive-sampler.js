@@ -1,8 +1,9 @@
 /**
  * @file 自适应采样器
  * @description 突发密集日志时自动降采样，稀松日志不受影响。
- * @module utils/log/adaptive-sampler
+ * @module kernel/utils/log/adaptive-sampler
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
 /**

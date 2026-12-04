@@ -8,8 +8,8 @@
 import { isPlainObject } from "./dag-utils.js";
 import { SignalPacket } from "./signal.js";
 import { joinPath } from "../../../kernel/utils/path.js";
-import { Logger } from "../../../utils/log/logger.js";
-import { logBus } from "../../../utils/log/log-bus.js";
+import { Logger } from "../../../kernel/utils/log/logger.js";
+import { logBus } from "../../../kernel/utils/log/log-bus.js";
 
 /**
  * 设备图节点日志

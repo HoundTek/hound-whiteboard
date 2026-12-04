@@ -15,7 +15,7 @@
 | `cli/`          | 命令行第二前端          | 写命令经当前 owner 的 RPC 执行，读命令可直读板文件                     |
 | `ui/`           | UI 线程运行时           | Board、Viewport、DevicesDAG、UiRenderer                               |
 | `demo/`         | 白板 HTML/CSS/JS 入口   | 桌面与 web 两种模式的演示宿主（输入绑定、工具装配、workflow 挂载）    |
-| `utils/`        | 跨模块共享工具          | device-identity、log、safe-io、short-id                               |
+| `utils/`        | 跨模块共享工具          | device-identity、short-id                                             |
 | `benchmarks/`   | 性能基准                | I/O、队列、Worker RPC/渲染，以及按帧预算判定的交互帧基准（`yarn bench`） |
 | `test-support/` | 测试支撑                | canvas mock、worker-mode fixture、AOM fixture                         |
 | `tests/`        | 跨模块冒烟测试          | Board 输入流、Worker smoke、共享模块 smoke                            |
@@ -228,6 +228,7 @@ flowchart BT
 - `event-bus.js`、`queue.js`
 - `counter-pool.js`、`incremental-id-pool.js`（来源命名空间字符串 id 分配）、`random.js`
 - `hash.js`（FNV-1a 字符串哈希，状态摘要比对用）、`shared-state-store.js`（跨信道共享状态存储）
+- `log/`（Logger、LogBus、控制台输出器与自适应采样）
 
 ## `renderers/`
 

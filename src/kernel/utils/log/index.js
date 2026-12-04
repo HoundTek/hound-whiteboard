@@ -1,8 +1,9 @@
 /**
  * @file 日志系统统一导出
  * @description 汇集所有日志相关模块。
- * @module utils/log/index
+ * @module kernel/utils/log/index
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
 export { LEVELS, resolveLevel } from "./levels.js";

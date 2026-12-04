@@ -8,10 +8,7 @@
 
 import { jest } from "@jest/globals";
 
-import { createMemoryDriver } from "../../../io/driver/memory.js";
-import { bindRoot } from "../../../io/driver/io-driver.js";
-import { createPersistenceAdapter } from "../../../io/adapter/persistence.js";
-import { createSessionStore } from "../../store/session-store.js";
+import { createMemorySessionFixture } from "./support/memory-session-fixture.js";
 import { createJournaler } from "../../store/journaler.js";
 import { BoardCore } from "../board-core.js";
 import { BoardApi } from "../../api/board-api.js";
@@ -25,9 +22,7 @@ import { CHUNK_LOAD_EVENTS } from "../../chunk/chunk-loader.js";
  * @returns {Object} 板核心、API、存储与日志跟随者
  */
 function createBoard({ width = 100, height = 100 } = {}) {
-  const driver = createMemoryDriver({ rootId: "mem" });
-  const store = createSessionStore(bindRoot(driver, "mem"));
-  const adapter = createPersistenceAdapter({ driver, rootId: "mem" });
+  const { store, adapter } = createMemorySessionFixture();
   const boardCore = new BoardCore({
     width,
     height,

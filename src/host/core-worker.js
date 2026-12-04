@@ -13,9 +13,9 @@ import { createDefaultPersistenceAdapter } from "../kernel/board/persistence-ada
 import { createDefaultAomRenderHooks } from "../kernel/board/aom-render-hooks.js";
 import { BoardCore } from "../kernel/board/board-core.js";
 import { ViewportCore } from "../renderers/canvas/viewport-core.js";
-import { Logger } from "../utils/log/logger.js";
-import { logBus } from "../utils/log/log-bus.js";
-import { createConsolePrinter } from "../utils/log/console-printer.js";
+import { Logger } from "../kernel/utils/log/logger.js";
+import { logBus } from "../kernel/utils/log/log-bus.js";
+import { createConsolePrinter } from "../kernel/utils/log/console-printer.js";
 import { handleDebugQuery } from "./debug-helper.js";
 import { BoardApi } from "../kernel/api/board-api.js";
 import { BOARD_API_ROUTES } from "../kernel/api/board-api-routes.js";
@@ -26,7 +26,7 @@ import { createPersistenceAdapter } from "../io/adapter/persistence.js";
 import { createSessionStore } from "../kernel/store/session-store.js";
 import { createNetworkCoordinator } from "./sync/network-coordinator.js";
 import { createAmendForwarder } from "./sync/amend-forwarder.js";
-import { canApplyPreview, canShowCursor } from "./sync/preview-version-compat.js";
+import { canApplyPreview, canShowCursor } from "../kernel/hit/preview-version-compat.js";
 import { createJournaler } from "../kernel/store/journaler.js";
 
 /**

@@ -1,8 +1,9 @@
 /**
  * @file Key 级别节流器
  * @description 相同 key 的日志在时间窗口内只发射一次，适用于重复告警。
- * @module utils/log/key-throttle
+ * @module kernel/utils/log/key-throttle
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
 /**

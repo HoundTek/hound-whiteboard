@@ -6,10 +6,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createMemoryDriver } from "../../../io/driver/memory.js";
-import { bindRoot } from "../../../io/driver/io-driver.js";
-import { createPersistenceAdapter } from "../../../io/adapter/persistence.js";
-import { createSessionStore } from "../../store/session-store.js";
+import { createMemorySessionFixture } from "../../board/tests/support/memory-session-fixture.js";
 import { createJournaler } from "../../store/journaler.js";
 import { BoardCore } from "../../board/board-core.js";
 import { BoardApi } from "../board-api.js";
@@ -59,14 +56,13 @@ function hasLayerEdge(boardCore, belowId, aboveId) {
  * @returns {Promise<Object>} 测试上下文
  */
 async function setupEnds() {
-  const driver = createMemoryDriver({ rootId: "mem" });
-  const store = createSessionStore(bindRoot(driver, "mem"));
+  const { store, adapter } = createMemorySessionFixture();
   await store.create();
   const options = {
     width: 1024,
     height: 1024,
     rootPath: "mem",
-    persistenceAdapter: createPersistenceAdapter({ driver, rootId: "mem" }),
+    persistenceAdapter: adapter,
     aomRenderHooks: createDefaultAomRenderHooks(),
     source: "a",
   };

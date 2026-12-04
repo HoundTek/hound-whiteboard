@@ -2,17 +2,18 @@
  * @file AOM 测试辅助函数
  * @description 提供 AOM（Active Object Manager）测试中通用的 fixtures 创建函数，
  *   减少 choose / operate / pickup / apply 等测试文件中的重复代码。
- * @module test-support/aom-fixtures
+ * @module kernel/board/tests/aom/fixtures
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
-import { createDefaultPersistenceAdapter } from "../kernel/board/persistence-adapter.js";
-import { BoardCore } from "../kernel/board/board-core.js";
-import { createDefaultAomRenderHooks } from "../kernel/board/aom-render-hooks.js";
-import { Chunk } from "../kernel/chunk/chunk.js";
-import { CHUNK_LOAD_STRATEGIES } from "../kernel/chunk/chunk-loader.js";
-import { BasicObject } from "../kernel/objects/basic-obj.js";
-import { Vector } from "../kernel/utils/math.js";
+import { createDefaultPersistenceAdapter } from "../../persistence-adapter.js";
+import { BoardCore } from "../../board-core.js";
+import { createDefaultAomRenderHooks } from "../../aom-render-hooks.js";
+import { Chunk } from "../../../chunk/chunk.js";
+import { CHUNK_LOAD_STRATEGIES } from "../../../chunk/chunk-loader.js";
+import { BasicObject } from "../../../objects/basic-obj.js";
+import { Vector } from "../../../utils/math.js";
 
 /**
  * 按 ID 创建已加载的区块
@@ -77,8 +78,8 @@ function ensureBoardCoreChunkLoaded(boardCore, chunkId, options = {}) {
  *   rootPath?: string,
  *   chunkIds?: Iterable<number>,
  *   chunkStrategy?: "temp" | "full",
- *   aomRenderHooks?: import("../kernel/board/board-core.js").AomRenderHooks,
- *   persistenceAdapter?: import("../kernel/board/board-core.js").PersistenceAdapter,
+ *   aomRenderHooks?: import("../../board-core.js").AomRenderHooks,
+ *   persistenceAdapter?: import("../../board-core.js").PersistenceAdapter,
  * }} [options={}] - BoardCore 初始化选项
  * @returns {{
  *   boardCore: BoardCore,

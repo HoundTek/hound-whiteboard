@@ -7,16 +7,13 @@
  */
 
 import { jest } from "@jest/globals";
-import { createMemoryDriver } from "../../../io/driver/memory.js";
-import { bindRoot } from "../../../io/driver/io-driver.js";
-import { createPersistenceAdapter } from "../../../io/adapter/persistence.js";
 import { BoardCore } from "../../board/board-core.js";
 import { BoardApi } from "../../api/board-api.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";
 import { Vector } from "../../utils/math.js";
-import { createSessionStore } from "../session-store.js";
 import { createJournaler } from "../journaler.js";
+import { createMemorySessionFixture } from "../../board/tests/support/memory-session-fixture.js";
 
 /**
  * 创建白板核心（可带会话恢复选项）
@@ -113,8 +110,7 @@ async function openSession(store) {
  * @returns {Promise<Object>} 会话存储
  */
 async function setup() {
-  const driver = createMemoryDriver({ rootId: "mem" });
-  const store = createSessionStore(bindRoot(driver, "mem"));
+  const { store } = createMemorySessionFixture();
   await store.create();
   return store;
 }
@@ -320,8 +316,7 @@ describe("会话恢复", () => {
   });
 
   test("TEMP trash 在 FULL 前保持未实例化，FULL 后恢复活体并移除 trash", async () => {
-    const driver = createMemoryDriver({ rootId: "mem" });
-    const store = createSessionStore(bindRoot(driver, "mem"));
+    const { store, adapter } = createMemorySessionFixture();
     await store.create();
     const boardCore = createBoard({ source: "test" });
     const api = new BoardApi(boardCore);
@@ -343,7 +338,7 @@ describe("会话恢复", () => {
     const reopenedCore = createBoard({
       source: "test",
       rootPath: "mem",
-      persistenceAdapter: createPersistenceAdapter({ driver, rootId: "mem" }),
+      persistenceAdapter: adapter,
       hitRecords: session.records,
       lastTime: session.meta?.lastTime ?? 0,
     });

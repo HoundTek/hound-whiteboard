@@ -9,7 +9,7 @@
 
 import { BoardApi } from "../board-api.js";
 import { BoardCore } from "../../board/board-core.js";
-import { canApplyPreview } from "../../../host/sync/preview-version-compat.js";
+import { canApplyPreview } from "../../hit/preview-version-compat.js";
 import { compareRecords } from "../../hit/operation.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";

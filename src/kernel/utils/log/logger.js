@@ -2,8 +2,9 @@
  * @file 日志 Logger
  * @description 提供带命名空间、日志级别和自适应采样的 Logger。
  * 所有日志通过 LogBus 发射，由下游订阅者消费。
- * @module utils/log/logger
+ * @module kernel/utils/log/logger
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
 import { LEVELS, resolveLevel } from "./levels.js";

@@ -1,8 +1,9 @@
 /**
  * @file 日志级别常量
  * @description 定义日志级别枚举和解析工具。
- * @module utils/log/levels
+ * @module kernel/utils/log/levels
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
 /**

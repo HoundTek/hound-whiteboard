@@ -1,16 +1,20 @@
-// SPDX-License-Identifier: MIT
+/**
+ * @file ChunkObjectManager 持久化集成测试
+ * @description 验证层叠图与对象覆盖索引经 node driver + PersistenceAdapter 落盘后可恢复。
+ * @author Zhou Chenyu
+ */
 
 import { jest } from "@jest/globals";
 import fs from "fs";
 import os from "os";
 import path from "path";
 
-import { DirectedGraph } from "../../utils/directed-graph.js";
-import { Vector } from "../../utils/math.js";
-import { createNodeDriver } from "../../../io/driver/node.js";
-import { createPersistenceAdapter } from "../../../io/adapter/persistence.js";
-import { ChunkObjectManager } from "../chunk-object-manager.js";
-import { StrokeObject } from "../../objects/stroke/stroke.js";
+import { DirectedGraph } from "../../../kernel/utils/directed-graph.js";
+import { Vector } from "../../../kernel/utils/math.js";
+import { createNodeDriver } from "../../driver/node.js";
+import { createPersistenceAdapter } from "../persistence.js";
+import { ChunkObjectManager } from "../../../kernel/chunk/chunk-object-manager.js";
+import { StrokeObject } from "../../../kernel/objects/stroke/stroke.js";
 
 /**
  * 创建覆盖区块索引存储

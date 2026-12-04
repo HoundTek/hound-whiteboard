@@ -2,6 +2,7 @@
  * @file LEVELS / resolveLevel 单元测试
  * @description 测试日志级别枚举和解析工具函数。
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
 import { describe, test, expect } from "@jest/globals";

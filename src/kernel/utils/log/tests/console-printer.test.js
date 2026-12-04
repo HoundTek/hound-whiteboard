@@ -2,6 +2,7 @@
  * @file createConsolePrinter 单元测试
  * @description 测试控制台输出器的级别映射、指定级别过滤和取消订阅功能。
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
 import {

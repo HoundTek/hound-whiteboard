@@ -8,8 +8,8 @@
  */
 
 import { createPrefixNodeHandler } from "./handler.js";
-import { Logger } from "../../../utils/log/logger.js";
-import { logBus } from "../../../utils/log/log-bus.js";
+import { Logger } from "../../../kernel/utils/log/logger.js";
+import { logBus } from "../../../kernel/utils/log/log-bus.js";
 
 /**
  * 创建信号日志修饰节点处理器

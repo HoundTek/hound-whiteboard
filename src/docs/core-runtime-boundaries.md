@@ -36,7 +36,7 @@
 | `kernel/range/**`                                          | Kernel   | 几何范围与碰撞判断                                              |
 | `renderers/canvas/**` （基类）                              | Kernel   | 渲染器基类、调度器、共享脏区策略                                |
 | `kernel/types/**`                                          | Kernel   | 跨线程共享 typedef 与协议                                       |
-| `kernel/utils/**`                                          | Kernel   | 数学、图结构、事件总线、路径、计数池                            |
+| `kernel/utils/**`                                          | Kernel   | 数学、图结构、事件总线、路径、计数池、日志                      |
 | `io/**`                                                    | 按 driver 分 | core（路径 DSL 与权限策略）任意环境；tauri driver 在 Worker 内经 invoke 转发到主线程；node driver 在 CLI / daemon 进程；memory driver 任意环境 |
 | `cli/**`                                                   | CLI      | 独立 Node 进程；写命令经当前 owner（daemon 或 GUI owner）的 RPC，读命令可直读板文件 |
 | `test-support/**`                                          | Any      | 测试 mock 与 fixture                                            |

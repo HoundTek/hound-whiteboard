@@ -1,8 +1,9 @@
 /**
  * @file 控制台输出器
  * @description 将 LogBus 的日志条目输出到浏览器 console，带颜色标签和时间戳。
- * @module utils/log/console-printer
+ * @module kernel/utils/log/console-printer
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
 /**

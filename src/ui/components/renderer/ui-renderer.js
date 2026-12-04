@@ -11,8 +11,8 @@ import {
 } from "../../../kernel/range/index.js";
 import { expandRectForClear } from "../../../renderers/canvas/renderer.js";
 import { Viewport } from "../orchestration/viewport.js";
-import { Logger } from "../../../utils/log/logger.js";
-import { logBus } from "../../../utils/log/log-bus.js";
+import { Logger } from "../../../kernel/utils/log/logger.js";
+import { logBus } from "../../../kernel/utils/log/log-bus.js";
 import { createRectangleDirtyRectMerger } from "../../../renderers/canvas/render-scheduler.js";
 import { createLiveDirtyRectThresholdStrategy } from "../../../renderers/canvas/dirty-rect-strategy-shared.js";
 import { CanvasHost } from "../../../renderers/canvas/canvas-lifecycle.js";

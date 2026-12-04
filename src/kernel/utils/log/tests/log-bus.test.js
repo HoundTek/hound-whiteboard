@@ -2,10 +2,11 @@
  * @file LogBus 单元测试
  * @description 测试 LogBus 的级别订阅、通配符订阅、多级别订阅和取消订阅行为。
  * @author Zhou Chenyu
+ * SPDX-License-Identifier: MIT
  */
 
 import { describe, test, expect } from "@jest/globals";
-import { EventBus } from "../../../kernel/utils/event-bus.js";
+import { EventBus } from "../../event-bus.js";
 import { LogBus, logBus } from "../log-bus.js";
 
 describe("LogBus", () => {

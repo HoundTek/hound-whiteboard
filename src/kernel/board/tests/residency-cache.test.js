@@ -6,10 +6,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createMemoryDriver } from "../../../io/driver/memory.js";
-import { bindRoot } from "../../../io/driver/io-driver.js";
-import { createPersistenceAdapter } from "../../../io/adapter/persistence.js";
-import { createSessionStore } from "../../store/session-store.js";
+import { createMemorySessionFixture } from "./support/memory-session-fixture.js";
 import { createJournaler } from "../../store/journaler.js";
 import { BoardCore } from "../board-core.js";
 import { BoardApi } from "../../api/board-api.js";
@@ -21,10 +18,8 @@ import { createOwnerResidencyCache } from "../residency-cache.js";
  * @returns {Object} 驱动、存储、适配器与首个板会话
  */
 async function setupBoard() {
-  const driver = createMemoryDriver({ rootId: "mem" });
-  const store = createSessionStore(bindRoot(driver, "mem"));
+  const { store, adapter } = createMemorySessionFixture();
   await store.create();
-  const adapter = createPersistenceAdapter({ driver, rootId: "mem" });
   const boardCore = new BoardCore({
     width: 100,
     height: 100,

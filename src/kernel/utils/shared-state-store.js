@@ -6,8 +6,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { Logger } from "../../utils/log/logger.js";
-import { logBus } from "../../utils/log/log-bus.js";
+import { Logger } from "./log/logger.js";
+import { logBus } from "./log/log-bus.js";
 
 /**
  * 共享状态存储日志

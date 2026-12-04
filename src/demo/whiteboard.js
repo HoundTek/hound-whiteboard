@@ -8,7 +8,7 @@
 import { Vector } from "../kernel/utils/math.js";
 import { Board } from "../ui/components/orchestration/board.js";
 import { AwarenessOverlay } from "../ui/components/renderer/awareness-overlay.js";
-import { createConsolePrinter, logBus } from "../utils/log/index.js";
+import { createConsolePrinter, logBus } from "../kernel/utils/log/index.js";
 import {
   configureWhiteboardDemo,
   mountToolSwitcher,

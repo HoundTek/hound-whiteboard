@@ -1,19 +1,18 @@
 /**
  * @file 文件模式持久化适配器集成测试
  * @description 验证内核 BoardCore 与 io 持久化适配器、session-store 在同一命名契约下协作：区块卸载/重载不丢对象。
- * @module kernel/board/tests/board-persistence-adapter.test
+ * @module io/adapter/tests/board-persistence-adapter.test
  * @author Zhou Chenyu
- * SPDX-License-Identifier: MIT
  */
 
-import { createMemoryDriver } from "../../../io/driver/memory.js";
-import { bindRoot } from "../../../io/driver/io-driver.js";
-import { createPersistenceAdapter } from "../../../io/adapter/persistence.js";
-import { createSessionStore } from "../../store/session-store.js";
-import { createJournaler } from "../../store/journaler.js";
-import { BoardCore } from "../board-core.js";
-import { BoardApi } from "../../api/board-api.js";
-import { createDefaultAomRenderHooks } from "../aom-render-hooks.js";
+import { createMemoryDriver } from "../../driver/memory.js";
+import { bindRoot } from "../../driver/io-driver.js";
+import { createPersistenceAdapter } from "../persistence.js";
+import { createSessionStore } from "../../../kernel/store/session-store.js";
+import { createJournaler } from "../../../kernel/store/journaler.js";
+import { BoardCore } from "../../../kernel/board/board-core.js";
+import { BoardApi } from "../../../kernel/api/board-api.js";
+import { createDefaultAomRenderHooks } from "../../../kernel/board/aom-render-hooks.js";
 
 describe("文件模式：持久化适配器与 session-store 命名契约", () => {
   test("对象文件由日志跟随者写入，区块卸载后重载经适配器读回", async () => {

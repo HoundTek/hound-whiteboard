@@ -6,17 +6,15 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createMemoryDriver } from "../../../io/driver/memory.js";
-import { bindRoot } from "../../../io/driver/io-driver.js";
-import { createSessionStore } from "../session-store.js";
+import { createMemorySessionFixture } from "../../board/tests/support/memory-session-fixture.js";
 
 /**
  * 装配 memory 驱动绑定的会话存储
  * @returns {Object} 会话存储
  */
 function setup() {
-  const driver = createMemoryDriver({ rootId: "mem" });
-  return createSessionStore(bindRoot(driver, "mem"));
+  const { store } = createMemorySessionFixture();
+  return store;
 }
 
 describe("SessionStore", () => {
@@ -160,9 +158,7 @@ describe("SessionStore", () => {
   });
 
   test("段内损坏行被跳过，合法行保留", async () => {
-    const driver = createMemoryDriver({ rootId: "mem2" });
-    const d = bindRoot(driver, "mem2");
-    const store = createSessionStore(d);
+    const { store, driver: d } = createMemorySessionFixture();
     await store.create();
     await d.write(
       "hit/a/seg-000000.jsonl",
@@ -173,9 +169,7 @@ describe("SessionStore", () => {
   });
 
   test("多流归并：按来源分组定序并按 id 去重", async () => {
-    const driver = createMemoryDriver({ rootId: "mem3" });
-    const d = bindRoot(driver, "mem3");
-    const store = createSessionStore(d);
+    const { store, driver: d } = createMemorySessionFixture();
     await store.create();
     // a 的流（两段，含一条重复记录）与 c 的流
     await store.appendSegment("a", 0, [
@@ -215,9 +209,7 @@ describe("SessionStore", () => {
   });
 
   test("对象文件原子写：盘上无临时文件残留", async () => {
-    const driver = createMemoryDriver({ rootId: "mem" });
-    const d = bindRoot(driver, "mem");
-    const store = createSessionStore(d);
+    const { store, driver: d } = createMemorySessionFixture();
     await store.create();
     await store.writeObject({ id: "a/1", type: "StrokeObject" });
     await store.writeTrashEntry({ data: { id: "a/2", type: "StrokeObject" }, chunks: [] });
@@ -259,9 +251,7 @@ describe("SessionStore", () => {
   });
 
   test("损坏的来源分片被跳过", async () => {
-    const driver = createMemoryDriver({ rootId: "mem" });
-    const d = bindRoot(driver, "mem");
-    const store = createSessionStore(d);
+    const { store, driver: d } = createMemorySessionFixture();
     await store.create();
     await store.writeSourceMeta("a", { lastTime: 10 });
     await d.write("meta/bad.json", "{oops");

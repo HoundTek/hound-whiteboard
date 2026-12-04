@@ -7,8 +7,8 @@
 
 import { Tool } from "../../ui/devices-dag/tools/tool.js";
 import { dagToMermaid } from "../../ui/devices-dag/index.js";
-import { Logger } from "../../utils/log/logger.js";
-import { logBus } from "../../utils/log/log-bus.js";
+import { Logger } from "../../kernel/utils/log/logger.js";
+import { logBus } from "../../kernel/utils/log/log-bus.js";
 
 class DebuggerTool extends Tool {
   /**

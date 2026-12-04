@@ -1,18 +1,18 @@
 # 日志系统 - 用法文档
 
-本文档提供 `src/utils/log/` 的使用说明。
+本文档提供 `src/kernel/utils/log/` 的使用说明。
 
 ## 模块定位
 
-`utils/log/` 提供一套基于 EventBus 的日志体系，覆盖日志产生、分发和消费三个环节。前端代码通过 Logger 记录日志，日志总线（LogBus）将条目分发给多个消费者（如控制台输出器）。
+`kernel/utils/log/` 提供一套基于 EventBus 的日志体系，覆盖日志产生、分发和消费三个环节。前端代码通过 Logger 记录日志，日志总线（LogBus）将条目分发给多个消费者（如控制台输出器）。
 
 ## 快速开始
 
 ### 在任意模块中记录日志
 
 ```js
-import { Logger } from "./utils/log/logger.js";
-import { logBus } from "./utils/log/log-bus.js";
+import { Logger } from "./kernel/utils/log/logger.js";
+import { logBus } from "./kernel/utils/log/log-bus.js";
 
 const log = new Logger("MyModule", "INFO", logBus);
 
@@ -52,9 +52,9 @@ log.throttledError("disk-full", "No space left on device");
 以下为示例，非仓库现状：
 
 ```js
-import { Logger } from "./utils/log/logger.js";
-import { logBus } from "./utils/log/log-bus.js";
-import { createConsolePrinter } from "./utils/log/console-printer.js";
+import { Logger } from "./kernel/utils/log/logger.js";
+import { logBus } from "./kernel/utils/log/log-bus.js";
+import { createConsolePrinter } from "./kernel/utils/log/console-printer.js";
 
 // 创建根 Logger
 const log = new Logger("HWB", "INFO", logBus);
@@ -117,13 +117,13 @@ new Logger(name, level?, bus?)
 **全局单例**：
 
 ```js
-import { logBus } from "./utils/log/log-bus.js";
+import { logBus } from "./kernel/utils/log/log-bus.js";
 ```
 
 ### createConsolePrinter
 
 ```js
-import { createConsolePrinter } from "./utils/log/console-printer.js";
+import { createConsolePrinter } from "./kernel/utils/log/console-printer.js";
 
 // 默认输出所有级别，带时间戳
 createConsolePrinter(logBus, { timestamps: true });

@@ -7,16 +7,13 @@
  */
 
 import { jest } from "@jest/globals";
-import { createMemoryDriver } from "../../../io/driver/memory.js";
-import { bindRoot } from "../../../io/driver/io-driver.js";
 import { BoardCore } from "../../board/board-core.js";
 import { BoardApi } from "../../api/board-api.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";
-import { createPersistenceAdapter } from "../../../io/adapter/persistence.js";
 import { createAddObjectOperation, createModifyObjectOperation } from "../../hit/operation.js";
-import { createSessionStore } from "../session-store.js";
 import { createJournaler } from "../journaler.js";
+import { createMemorySessionFixture } from "../../board/tests/support/memory-session-fixture.js";
 
 /**
  * 装配内核、会话存储与跟随者
@@ -33,8 +30,7 @@ function setup(options = {}) {
     persistenceAdapter: createDefaultPersistenceAdapter(),
   });
   const api = new BoardApi(boardCore);
-  const driver = createMemoryDriver({ rootId: "mem" });
-  const store = createSessionStore(bindRoot(driver, "mem"));
+  const { store } = createMemorySessionFixture();
   return { boardCore, api, store };
 }
 
@@ -320,9 +316,7 @@ describe("Journaler", () => {
   });
 
   test("懒加载读入的未修改对象在首轮 flush 不重写", async () => {
-    const driver = createMemoryDriver({ rootId: "mem" });
-    const store = createSessionStore(bindRoot(driver, "mem"));
-    const adapter = createPersistenceAdapter({ driver, rootId: "mem" });
+    const { store, adapter } = createMemorySessionFixture();
     await store.create();
 
     const coreA = new BoardCore({
@@ -467,9 +461,7 @@ describe("Journaler", () => {
   });
 
   test("双写端顺序落各自源流，重开后树完整且各撤各的", async () => {
-    const driver = createMemoryDriver({ rootId: "mem" });
-    const d = bindRoot(driver, "mem");
-    const store = createSessionStore(d);
+    const { store } = createMemorySessionFixture();
     await store.create();
 
     // 会话 A（source=a）：创建对象并落盘

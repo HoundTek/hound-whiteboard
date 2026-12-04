@@ -5,7 +5,7 @@ import {
   createBoardCoreAomFixture,
   createChunk,
   createCoverChunkStorage,
-} from "../../../../test-support/aom-fixtures.js";
+} from "./fixtures.js";
 import { DirectedGraph } from "../../../utils/directed-graph.js";
 import { Vector } from "../../../utils/math.js";
 import { ActiveObjectManager } from "../../active-object-manager.js";
