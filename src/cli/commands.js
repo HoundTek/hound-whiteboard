@@ -33,6 +33,7 @@ import {
 import { canonicalJson } from "../kernel/utils/canonical-json.js";
 import { isValidChoiceName } from "../kernel/board/active-object-manager.js";
 import { formatHistoryDag } from "../kernel/hit/history-dag-text.js";
+import { runGraphTui } from "./graph-tui.js";
 
 /**
  * 宽松化 JSON 文本：单引号转双引号、裸属性名补引号、裸字符串值补引号
@@ -956,7 +957,6 @@ async function cmdOps(session, _args, flags) {
  * 只有当前视图内被 Undo 的白板操作标 [已撤销]。
  */
 function formatHistoryTree(history) {
-  if (history.nodes.length === 0) return t("out.treeEmpty");
   return history.nodes
     .map((node) => {
       const indent = "  ".repeat(Math.max(0, node.depth - 1));
@@ -1008,18 +1008,70 @@ async function cmdTree(session, _args, flags) {
 }
 
 /**
+ * 拉取 history graph 的展示视图（首行游标信息与正文行）
+ * @param {Object} session - 板会话
+ * @returns {Promise<{header: string, body: string[]}>} 展示视图
+ *
+ * @description
+ * 一次性打印与 --tui 轮询共用的取数面；正文行为图各行，末尾按需追加可重做栈行。
+ */
+async function loadGraphView(session) {
+  const [history, groups] = await Promise.all([
+    session.api.queryHistory(),
+    session.api.queryGroups(),
+  ]);
+  const header = t("out.treeCursor", {
+    group: history.groupId,
+    view: history.viewCursor?.key ?? t("out.infoCursorNone"),
+    write: history.writeParentIds?.length > 0
+      ? history.writeParentIds.join(", ")
+      : t("out.infoCursorNone"),
+  });
+  const graph = formatHistoryDag(history.nodes, {
+    labels: {
+      view: t("out.treeView"),
+      write: t("out.treeWrite"),
+      undone: t("out.treeUndone"),
+      group: t("out.graphGroup"),
+      groupHead: t("out.graphGroupHead"),
+      members: t("out.graphMembers"),
+    },
+    groups,
+  });
+  const body = graph.split("\n");
+  if (history.redoStack.length > 0) {
+    body.push(t("out.redoStack", {
+      ids: history.redoStack.map((entry) => entry.targetId).join(", "),
+    }));
+  }
+  return { header, body };
+}
+
+/**
  * history graph 子命令：以类 lazygit 字符图打印共享历史 DAG
  * @param {Object} session - 板会话
  * @param {string[]} _args - 位置参数（未使用）
- * @param {Object} flags - 标志（json）
+ * @param {Object} flags - 标志（json、tui）
  * @returns {Promise<void>}
  *
  * @description
  * 与 tree 共用同一历史视图（queryHistory）与游标文案；图形渲染由 kernel 的
  * formatHistoryDag 承担，最新版本在顶部：● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本。
  * 所有分支（含其他 follow group）一律入图，节点追加组标记（组成员标组名、frontier 头标头并列出组成员）。
+ * --tui 进入交互式终端视图：定时轮询刷新，支持键盘与鼠标滚轮滚动。
  */
 async function cmdGraph(session, _args, flags) {
+  if (flags.tui === true) {
+    if (flags.json === true) throw usageError(t("err.graphTuiJson"));
+    if (process.stdout.isTTY !== true || process.stdin.isTTY !== true) {
+      throw usageError(t("err.graphTuiNotTty"));
+    }
+    await runGraphTui({
+      load: () => loadGraphView(session),
+      hint: t("out.graphTuiHint"),
+    });
+    return;
+  }
   const [history, groups] = await Promise.all([
     session.api.queryHistory(),
     session.api.queryGroups(),
@@ -1046,7 +1098,7 @@ async function cmdGraph(session, _args, flags) {
     },
     groups,
   });
-  console.log(graph === "" ? t("out.treeEmpty") : graph);
+  console.log(graph);
   if (history.redoStack.length > 0) {
     console.log(
       t("out.redoStack", {

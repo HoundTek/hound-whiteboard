@@ -406,10 +406,14 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
     },
     historyGraph: {
       summary: "以类 lazygit 字符图打印共享历史 DAG（分支与合并结构）",
-      usage: "history graph [--daemon <名> | --path <板目录>] [--json]",
+      usage: "history graph [--tui] [--daemon <名> | --path <板目录>] [--json]",
       description:
-        "最新版本在顶部，左侧为分支结构，右侧为 id、类型、来源与状态标记。节点字形：● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本；视图/写入 frontier 标 [视图]/[写入]。末尾打印可重做的 Undo。",
-      examples: "hwb history graph --daemon board1",
+        "最新版本在顶部，左侧为分支结构，右侧为 id、类型、来源与状态标记。节点字形：● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本；视图/写入 frontier 标 [视图]/[写入]。末尾打印可重做的 Undo。--tui 进入交互式终端视图：定时实时刷新，支持键盘与鼠标滚轮滚动，q 退出。",
+      flag: {
+        tui: "交互式终端视图：实时刷新，↑↓/jk 滚动、PgUp/PgDn 翻页、Home/End 首尾、鼠标滚轮滚动，q 退出",
+      },
+      examples: `hwb history graph --daemon board1
+hwb history graph --tui --daemon board1`,
     },
     choices: {
       summary: "列出全部 choice buffer 及成员状态",
@@ -758,6 +762,8 @@ hwb unchoose batch --apply --daemon board1`,
     historyDiffNeedTarget:
       "当前写入 frontier 有多个父版本，history diff 需要显式指定目标版本。",
     historyMergeNeedVersions: "history merge 需要至少一个版本 id。",
+    graphTuiNotTty: "history graph --tui 需要交互式终端（stdin 与 stdout 均为 TTY）。",
+    graphTuiJson: "--tui 与 --json 不能同时使用。",
     historyVersionNotFound: "历史版本不存在：{ids}",
     historyViewNeedsOwner:
       "history preview/back/join 需要活 owner 会话（--daemon 或持有板的 --path）；自治文件会话退出后视图状态即丢失。请先 hwb daemon start --name <名> --path <板目录>，或用 GUI 持有该板。",
@@ -841,6 +847,7 @@ hwb unchoose batch --apply --daemon board1`,
     graphGroup: "组：{name}",
     graphGroupHead: "组：{name}（头）",
     graphMembers: "成员：{names}",
+    graphTuiHint: "↑↓/jk 滚动 · PgUp/PgDn 翻页 · Home/End 首尾 · q 退出",
     treeCursor: "分组：{group}；JoinCursor：{view}；writeParentIds：{write}",
     treeView: "视图",
     treeWrite: "写入",

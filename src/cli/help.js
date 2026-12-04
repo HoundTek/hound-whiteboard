@@ -248,7 +248,7 @@ const TOPICS = [
     name: "history.graph",
     key: "historyGraph",
     group: "history",
-    flags: [...TARGETING, f("json")],
+    flags: [...TARGETING, f("tui"), f("json")],
   },
   {
     name: "history.preview",

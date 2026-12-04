@@ -410,10 +410,14 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
     },
     historyGraph: {
       summary: "Print the shared history DAG as a lazygit-like character graph (branches and merges)",
-      usage: "history graph [--daemon <name> | --path <board-dir>] [--json]",
+      usage: "history graph [--tui] [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "Newest version on top; the left side shows the branch structure, the right side shows id, type, source and status marks. Node glyphs: ● participates in the current projection or is a control record, ○ is a whiteboard operation undone inside the current view, ◆ multi-parent merge version; view/write frontier is marked [view]/[write]. Redoable Undo records are printed at the end.",
-      examples: "hwb history graph --daemon board1",
+        "Newest version on top; the left side shows the branch structure, the right side shows id, type, source and status marks. Node glyphs: ● participates in the current projection or is a control record, ○ is a whiteboard operation undone inside the current view, ◆ multi-parent merge version; view/write frontier is marked [view]/[write]. Redoable Undo records are printed at the end. With --tui it opens an interactive terminal view: live refresh on a timer, keyboard and mouse-wheel scrolling, q to quit.",
+      flag: {
+        tui: "Interactive terminal view: live refresh; scroll with arrows/jk, PgUp/PgDn, Home/End and the mouse wheel; q quits",
+      },
+      examples: `hwb history graph --daemon board1
+hwb history graph --tui --daemon board1`,
     },
     choices: {
       summary: "List all choice buffers with member status",
@@ -770,6 +774,8 @@ hwb unchoose batch --apply --daemon board1`,
     historyDiffNeedTarget:
       "The current write frontier has multiple parents; specify the target version explicitly for history diff.",
     historyMergeNeedVersions: "history merge requires at least one version id.",
+    graphTuiNotTty: "history graph --tui requires an interactive terminal (both stdin and stdout must be TTY).",
+    graphTuiJson: "--tui and --json cannot be used together.",
     historyVersionNotFound: "History version not found: {ids}",
     historyViewNeedsOwner:
       "history preview/back/join requires a live owner session (--daemon or --path with a holding owner); an autonomous file session loses view state on exit. Start one with hwb daemon start --name <name> --path <board-dir>, or hold the board in the GUI.",
@@ -854,6 +860,7 @@ hwb unchoose batch --apply --daemon board1`,
     graphGroup: "group: {name}",
     graphGroupHead: "group: {name} (head)",
     graphMembers: "members: {names}",
+    graphTuiHint: "↑↓/jk scroll · PgUp/PgDn page · Home/End jump · q quit",
     treeCursor: "Group: {group}; JoinCursor: {view}; writeParentIds: {write}",
     treeView: "view",
     treeWrite: "write",
