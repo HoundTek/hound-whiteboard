@@ -44,7 +44,8 @@ describe("CLI 帮助 JSON 与补全", () => {
     expect(history.subcommands.map((command) => command.name)).toEqual(
       expect.arrayContaining([
         "history.groups",
-        "history.follow",
+        "history.join",
+        "history.status",
         "history.diff",
       ]),
     );

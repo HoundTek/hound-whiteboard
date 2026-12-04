@@ -1,6 +1,6 @@
 /**
  * @file CLI 历史导航命令端到端测试
- * @description 以子进程驱动 CLI 验证 history preview/current/branch/merge/restore 的视图切换、跨进程持久化与错误路径。
+ * @description 以子进程驱动 CLI 验证 history preview/back/fork/merge/restore 的视图切换、跨进程持久化与错误路径。
  * @author Zhou Chenyu
  */
 
@@ -20,7 +20,7 @@ setupCliTestEnv();
 describe("CLI 历史导航", () => {
   jest.setTimeout(60000);
 
-  test("history preview/current 在 daemon 会话上切换只读视图", async () => {
+  test("history preview/back 在 daemon 会话上切换只读视图", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;
     try {
@@ -67,7 +67,7 @@ describe("CLI 历史导航", () => {
 
       const current = await runCliJson([
         "history",
-        "current",
+        "back",
         "--daemon",
         "hnav-preview",
       ]);
@@ -79,16 +79,17 @@ describe("CLI 历史导航", () => {
         "cli/2",
       ]);
 
-      // daemon owner 部分驻留：branch 后未驻留的对象也要从已知集合与覆盖索引清掉
+      // daemon owner 部分驻留：fork 后未驻留的对象也要从已知集合与覆盖索引清掉
       const branch = await runCliJson([
         "history",
-        "branch",
+        "fork",
         firstVersion,
         "--daemon",
         "hnav-preview",
       ]);
       expect(branch.targetVersionId).toBe(firstVersion);
-      expect(branch.groupId).toBe(`group:${branch.branchId}`);
+      expect(branch.groupId).toMatch(/^group:/);
+      expect(branch).not.toHaveProperty("branchId");
       const branchList = await runCliJson(["list", "--daemon", "hnav-preview"]);
       expect(branchList.objects.map((object) => object.id)).toEqual(["cli/1"]);
     } finally {
@@ -97,7 +98,7 @@ describe("CLI 历史导航", () => {
     }
   });
 
-  test("history branch/merge/restore 在自治文件会话上持久化", async () => {
+  test("history fork/merge/restore 在自治文件会话上持久化", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;
     try {
@@ -127,17 +128,17 @@ describe("CLI 历史导航", () => {
       await daemon.close();
       daemon = null;
 
-      // 从版本 1 建分支：新进程重开仍跟随 branch group，且只剩版本 1 的对象
+      // 从版本 1 新建组：新进程重开仍跟随 fork group，且只剩版本 1 的对象
       const branch = await runCliJson([
         "history",
-        "branch",
+        "fork",
         firstVersion,
         "--path",
         dir,
         "--autonomous",
       ]);
       expect(branch.targetVersionId).toBe(firstVersion);
-      expect(branch.groupId).toBe(`group:${branch.branchId}`);
+      expect(branch.groupId).toMatch(/^group:/);
 
       const branchInfo = await runCliJson(["info", "--path", dir]);
       expect(branchInfo.groupId).toBe(branch.groupId);
@@ -185,7 +186,7 @@ describe("CLI 历史导航", () => {
     }
   });
 
-  test("history create-group 从当前版本创建独立协作组", async () => {
+  test("history fork --detach 从当前版本创建独立协作组", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;
     try {
@@ -197,14 +198,14 @@ describe("CLI 历史导航", () => {
       ]);
 
       const created = await runCliJson([
-        "history", "create-group", "--daemon", "hnav-create",
+        "history", "fork", "--detach", "--daemon", "hnav-create",
       ]);
 
       expect(created).toMatchObject({
-        branchId: "cli/op-2",
         groupId: "group:cli/op-2",
         targetVersionId: "cli/op-1",
       });
+      expect(created).not.toHaveProperty("branchId");
       const groups = await runCliJson([
         "history", "groups", "--daemon", "hnav-create",
       ]);
@@ -220,7 +221,7 @@ describe("CLI 历史导航", () => {
     }
   });
 
-  test("history groups/follow/diff：分组列表、跟随切换与版本差异", async () => {
+  test("history groups/join/diff：分组列表、跟随切换与版本差异", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;
     try {
@@ -258,7 +259,7 @@ describe("CLI 历史导航", () => {
       expect(defaultDiff.to).toBe("cli/op-2");
 
       const branch = await runCliJson([
-        "history", "branch", "cli/op-1", "--daemon", "hnav-groups",
+        "history", "fork", "cli/op-1", "--daemon", "hnav-groups",
       ]);
       const afterBranch = await runCliJson([
         "history", "groups", "--daemon", "hnav-groups",
@@ -267,21 +268,21 @@ describe("CLI 历史导航", () => {
         expect.arrayContaining(["main", branch.groupId]),
       );
 
-      const refollow = await runCliJson([
-        "history", "refollow", "main", "--daemon", "hnav-groups",
+      const exact = await runCliJson([
+        "history", "join", "main", "--exact", "--daemon", "hnav-groups",
       ]);
-      expect(refollow.groupId).toBe("main");
+      expect(exact.groupId).toBe("main");
       expect((await runCliJson(["info", "--daemon", "hnav-groups"])).groupId).toBe("main");
 
-      const follow = await runCliJson([
-        "history", "follow", "main", "--daemon", "hnav-groups",
+      const join = await runCliJson([
+        "history", "join", "main", "--daemon", "hnav-groups",
       ]);
-      expect(follow.groupId).toBe(branch.groupId);
+      expect(join.groupId).toBe(branch.groupId);
 
-      const unfollow = await runCliJson([
-        "history", "unfollow", "--daemon", "hnav-groups",
+      const leave = await runCliJson([
+        "history", "leave", "--daemon", "hnav-groups",
       ]);
-      expect(unfollow.groupId).toBeNull();
+      expect(leave.groupId).toBeNull();
       expect((await runCliJson(["info", "--daemon", "hnav-groups"])).groupId).toBeNull();
     } finally {
       if (daemon) await daemon.close();
@@ -321,6 +322,132 @@ describe("CLI 历史导航", () => {
     }
   });
 
+  test("history status 只读报告当前组、head、写入位置与预览状态", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon("hnav-status", dir, { source: "cli" });
+      await runCli([
+        "add", "--daemon", "hnav-status", "--type", "CircleObject",
+        "--data", "{radius: 10}",
+      ]);
+
+      const initial = await runCliJson([
+        "history", "status", "--daemon", "hnav-status",
+      ]);
+      expect(initial).toMatchObject({
+        groupId: "main",
+        following: true,
+        previewing: false,
+        previewVersionId: null,
+        headIds: ["cli/op-1"],
+        writeParentIds: ["cli/op-1"],
+      });
+
+      const tree = await runCliJson(["tree", "--daemon", "hnav-status"]);
+      await runCliJson([
+        "history", "preview", tree.versions[0].id, "--daemon", "hnav-status",
+      ]);
+      const previewing = await runCliJson([
+        "history", "status", "--daemon", "hnav-status",
+      ]);
+      expect(previewing.previewing).toBe(true);
+      expect(previewing.previewVersionId).toBe(tree.versions[0].id);
+      const { stdout: previewText } = await runCli([
+        "history", "status", "--daemon", "hnav-status",
+      ]);
+      expect(previewText).toContain(`预览：是（版本 ${tree.versions[0].id}）`);
+      await runCliJson(["history", "back", "--daemon", "hnav-status"]);
+
+      await runCliJson(["history", "leave", "--daemon", "hnav-status"]);
+      const left = await runCliJson([
+        "history", "status", "--daemon", "hnav-status",
+      ]);
+      expect(left).toMatchObject({
+        groupId: null,
+        following: false,
+        previewing: false,
+        previewVersionId: null,
+        headIds: [],
+        writeParentIds: ["cli/op-1"],
+      });
+
+      const { stdout } = await runCli([
+        "history", "status", "--daemon", "hnav-status",
+      ]);
+      expect(stdout).toContain("组：未分组");
+      expect(stdout).toContain("预览：否");
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+
+  test("history --verbose 在 JSON 中补回内部字段", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon("hnav-verbose", dir, { source: "cli" });
+      await runCli([
+        "add", "--daemon", "hnav-verbose", "--type", "CircleObject",
+        "--data", "{radius: 10}",
+      ]);
+
+      expect(
+        await runCliJson(["history", "status", "--daemon", "hnav-verbose"]),
+      ).not.toHaveProperty("viewCursor");
+      const verboseStatus = await runCliJson([
+        "history", "status", "--verbose", "--daemon", "hnav-verbose",
+      ]);
+      expect(verboseStatus.viewCursor.key).toBe("cli/op-1");
+
+      const fork = await runCliJson([
+        "history", "fork", "cli/op-1", "--verbose", "--daemon", "hnav-verbose",
+      ]);
+      expect(fork.branchId).toBe("cli/op-2");
+      expect(fork.groupId).toBe(`group:${fork.branchId}`);
+
+      const join = await runCliJson([
+        "history", "join", "main", "--daemon", "hnav-verbose",
+      ]);
+      expect(join).toMatchObject({ groupId: fork.groupId, following: true });
+      expect(join).not.toHaveProperty("viewCursor");
+      const verboseJoin = await runCliJson([
+        "history", "join", "main", "--verbose", "--daemon", "hnav-verbose",
+      ]);
+      expect(verboseJoin.viewCursor.key).toBe(fork.branchId);
+
+      const groups = await runCliJson([
+        "history", "groups", "--daemon", "hnav-verbose",
+      ]);
+      expect(
+        groups.find((group) => group.groupId === fork.groupId),
+      ).not.toHaveProperty("branchRecordId");
+      const verboseGroups = await runCliJson([
+        "history", "groups", "--verbose", "--daemon", "hnav-verbose",
+      ]);
+      expect(
+        verboseGroups.find((group) => group.groupId === fork.groupId)
+          ?.branchRecordId,
+      ).toBe(fork.branchId);
+
+      const leave = await runCliJson([
+        "history", "leave", "--daemon", "hnav-verbose",
+      ]);
+      expect(leave).toMatchObject({ groupId: null, following: false });
+      expect(leave).not.toHaveProperty("viewCursor");
+      const verboseLeave = await runCliJson([
+        "history", "leave", "--verbose", "--daemon", "hnav-verbose",
+      ]);
+      expect(verboseLeave.viewCursor).toBeDefined();
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+
   test("history 错误路径：缺子命令、未知子命令、缺版本、预览需 owner", async () => {
     const { dir, cleanup } = tempBoardDir();
     try {
@@ -336,14 +463,29 @@ describe("CLI 历史导航", () => {
         code: 2,
         stderr: expect.stringContaining("未知 history 子命令：bogus"),
       });
+      for (const legacy of [
+        "current",
+        "branch",
+        "create-group",
+        "follow",
+        "refollow",
+        "unfollow",
+      ]) {
+        await expect(
+          runCli(["history", legacy, "--path", dir]),
+        ).rejects.toMatchObject({
+          code: 2,
+          stderr: expect.stringContaining(`未知 history 子命令：${legacy}`),
+        });
+      }
       await expect(
-        runCli(["history", "branch", "--path", dir, "--autonomous"]),
+        runCli(["history", "fork", "--path", dir, "--autonomous"]),
       ).rejects.toMatchObject({
         code: 2,
-        stderr: expect.stringContaining("history branch 需要版本 id"),
+        stderr: expect.stringContaining("history fork 需要版本 id"),
       });
       await expect(
-        runCli(["history", "branch", "cli/op-999", "--path", dir, "--autonomous"]),
+        runCli(["history", "fork", "cli/op-999", "--path", dir, "--autonomous"]),
       ).rejects.toMatchObject({
         code: 3,
         stderr: expect.stringContaining("历史版本不存在：cli/op-999"),

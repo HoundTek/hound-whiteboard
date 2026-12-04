@@ -25,7 +25,7 @@ origin group 的追随者一起进入新组。未分组状态 branch 的 origin 
 
 `createGroup(versionId?)` 也写入 branch-group，但固定 `originGroupId:null`，因此原组追随者不会自动迁移，其他端可显式 refollow 新组。省略 versionId 时使用当前唯一写入版本；多父 frontier 需要先显式 merge。它适合把当前本地工作变成可共享的新组，与 unfollow 的私有未分组状态不同。
 
-demo 对应 `hwb.createGroup(id?)`，CLI 对应 `history create-group [版本id]`。
+demo 对应 `hwb.createGroup(id?)`，CLI 对应 `history fork --detach [版本id]`。
 
 ## 显式合并
 

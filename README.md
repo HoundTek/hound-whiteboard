@@ -171,7 +171,7 @@ hwb.off();
 | `yarn relay`    | 启动同步中继服务器（默认 8377 端口，仅绑 127.0.0.1） |
 | `yarn demo:web` | 启动 demo 静态服务（默认 8000 端口）                 |
 
-各端连上中继后，可靠操作记录形成共享历史 DAG。Follow Group 决定当前协作视图，Join Cursor 把并发 frontier 表示为一个逻辑游标；普通多父写入自然汇合，只有显式 merge 才写 merge-version。支持 preview/current、branch、follow/unfollow/refollow 与恢复基线。进行中的 amend 携带 `groupId + baseParentIds` 经 volatile 通道即时预览，断线重连按来源水位补齐日志。不同 group 的合法视图差异不做跨组物化自愈，远程活跃对象不可擦除。
+各端连上中继后，可靠操作记录形成共享历史 DAG。Follow Group 决定当前协作视图，Join Cursor 把并发 frontier 表示为一个逻辑游标；普通多父写入自然汇合，只有显式 merge 才写 merge-version。支持 preview/back、fork、join/leave 与恢复基线。进行中的 amend 携带 `groupId + baseParentIds` 经 volatile 通道即时预览，断线重连按来源水位补齐日志。不同 group 的合法视图差异不做跨组物化自愈，远程活跃对象不可擦除。
 
 ### 测试与 CI
 

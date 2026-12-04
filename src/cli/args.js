@@ -23,6 +23,9 @@ const BOOLEAN_FLAGS = new Set([
   "trash",
   "all",
   "dry-run",
+  "detach",
+  "exact",
+  "verbose",
 ]);
 
 /**

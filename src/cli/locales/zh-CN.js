@@ -52,7 +52,7 @@ export default {
       daemon: "daemon 管理：",
       offline: "建板、打包与渲染（离线，不接 daemon）：",
       read: "读命令（--daemon <名> 经 daemon 查询，或 --path <板目录> 直读板文件）：",
-      history: "历史导航（preview/current/follow/refollow/unfollow 需活 owner；branch/merge/restore 为写操作）：",
+      history: "历史导航（preview/back/join/leave 需活 owner；fork/merge/restore 为写操作）：",
       write: "写命令（--daemon <名> 经 daemon 执行；--path <板目录> 时优先走持有 owner，无 owner 需显式 --autonomous）：",
       misc: "辅助命令：",
     },
@@ -171,6 +171,7 @@ export default {
       path: "板目录（支持 ~ 展开）；读命令直读板文件（零写盘），写命令无 owner 时需显式 --autonomous",
       source: "操作作者命名空间；自治写用持久化 CLI 身份，经 GUI owner 写时随请求携带；经 daemon 写时忽略（前缀由 daemon start --source 决定）",
       autonomous: "无 owner 时允许单写端离线直写分片；省略时要求先启动 daemon 或用 GUI 持板",
+      verbose: "在 --json 输出中包含内部游标、记录 id 等调试字段",
       json: "输出为纯 JSON（默认为人类可读文本）",
     },
     modifyFlag: {
@@ -411,52 +412,48 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       examples: "hwb choices --daemon board1",
     },
     history: {
-      summary: "导航共享历史 DAG（预览 / 分支 / 合并 / 恢复 / 分组 / 差异）",
+      summary: "导航共享历史 DAG（预览 / 新建组 / 合并 / 恢复 / 分组 / 差异）",
       usage: "history <子命令> <参数...> [--daemon <名> | --path <板目录>]",
       description:
-        "在共享历史 DAG 上导航版本：preview 进入只读预览，current 退出预览，branch 从指定版本另起分支，merge 显式合并版本，restore 在当前写入位置追加恢复基线，groups 列出协作组，follow/refollow/unfollow 切换跟随组，diff 比较两个版本的对象差异。版本 id 见 tree 输出或 tree --json 的 versions。preview/current/follow/refollow/unfollow 是 owner 进程内的视图状态，需 --daemon 或持有板的 --path；自治文件会话退出即丢失。",
+        "在共享历史 DAG 上导航版本：preview 进入只读预览，back 退出预览，fork 从指定版本新建协作组并加入（--detach 建不迁移 follower 的独立组），merge 显式合并版本，restore 在当前写入位置追加恢复基线，groups 列出协作组，join 沿确定性 successor 链跟随（--exact 精确定位指定组），leave 退出当前组，status 查看当前组、head 与预览状态，diff 比较两个版本的对象差异。版本 id 见 tree 输出或 tree --json 的 versions。preview/back/join/leave 是 owner 进程内的视图状态，需 --daemon 或持有板的 --path；自治文件会话退出即丢失。",
       subcommands:
-        "preview（只读预览）/ current（退出预览）/ branch（建分支）/ merge（显式合并）/ restore（恢复基线）/ groups（列出分组）/ follow（跟随组）/ refollow（精确跟随）/ unfollow（退出分组）/ diff（版本差异）；hwb help history <子命令> 查看细节",
+        "preview（只读预览）/ back（退出预览）/ fork（新建协作组，--detach 建独立组）/ merge（显式合并）/ restore（恢复基线）/ groups（列出分组）/ join（跟随组，--exact 精确定位）/ leave（退出分组）/ status（查看视图状态）/ diff（版本差异）；hwb help history <子命令> 查看细节",
     },
     historyPreview: {
       summary: "进入指定历史版本的只读预览（owner 会话状态）",
       usage:
         "history preview <版本id> [--daemon <名> | --path <板目录>] [--json]",
       description:
-        "用独立只读核心展示目标版本；不写日志，不改变当前组与写入 frontier，预览期间的写命令会被拒绝。预览状态保存在 owner 进程内，随后续读命令可查询；用 history current 退出。",
+        "用独立只读核心展示目标版本；不写日志，不改变当前组与写入 frontier，预览期间的写命令会被拒绝。预览状态保存在 owner 进程内，随后续读命令可查询；用 history back 退出。",
       examples: `hwb history preview cli/op-1 --daemon board1
 hwb list --daemon board1
-hwb history current --daemon board1`,
+hwb history back --daemon board1`,
     },
-    historyCurrent: {
+    historyBack: {
       summary: "退出历史预览并返回当前写入视图",
-      usage: "history current [--daemon <名> | --path <板目录>] [--json]",
+      usage: "history back [--daemon <名> | --path <板目录>] [--json]",
       description:
         "关闭只读预览，把展示游标恢复到当前写入 frontier；不重新加入组，也不创建记录。",
-      examples: "hwb history current --daemon board1",
+      examples: "hwb history back --daemon board1",
     },
-    historyBranch: {
-      summary: "从指定历史版本创建并追随新分支",
+    historyFork: {
+      summary: "从历史版本新建协作组并加入（--detach 建独立组）",
       usage:
-        "history branch <版本id> [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
+        "history fork [版本id] [--detach] [--verbose] [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
-        "写入一条 branch-group 控制记录并切换到新组，后续写入从目标版本继续，不会带上目标版本之后的无关操作。branch 前会闭合本端在途 mol。",
-      examples: "hwb history branch cli/op-1 --daemon board1",
-    },
-    historyCreateGroup: {
-      summary: "从指定或当前唯一版本创建独立协作组",
-      usage:
-        "history create-group [版本id] [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
-      description:
-        "写入 originGroupId 为 null 的 branch-group 控制记录并切换到新组，不迁移 origin follower。省略版本时使用当前唯一写入版本，多父 frontier 需要先显式 merge。",
-      examples: "hwb history create-group --daemon board1",
+        "写入一条 branch-group 控制记录并切换到新组，后续写入从目标版本继续。默认 originGroupId 为当前组，原组 follower 会一起迁到新组；--detach 时 originGroupId 为 null，不迁移 follower。省略版本仅在 --detach 时允许，使用当前唯一写入版本；多父 frontier 需要先显式 merge。",
+      flag: {
+        detach: "创建 originGroupId 为 null 的独立组，不迁移原组 follower",
+      },
+      examples: `hwb history fork cli/op-1 --daemon board1
+hwb history fork --detach --daemon board1`,
     },
     historyMerge: {
       summary: "把当前写入 frontier 与指定版本显式合并为一条历史版本",
       usage:
         "history merge <版本id...> [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
-        "写入一条真实 merge-version，父版本为当前 writeParentIds 与指定版本的并集；不改变跟随组。普通并发写入与 Join 不会自动产生 merge-version。预览期间需先 history current。",
+        "写入一条真实 merge-version，父版本为当前 writeParentIds 与指定版本的并集；不改变跟随组。普通并发写入与 Join 不会自动产生 merge-version。预览期间需先 history back。",
       examples: "hwb history merge cli/op-2 --daemon board1",
     },
     completion: {
@@ -486,32 +483,39 @@ hwb help --json daemon start`,
     },
     historyGroups: {
       summary: "列出全部 follow group 与真实版本 frontier",
-      usage: "history groups [--daemon <名> | --path <板目录>] [--json]",
+      usage:
+        "history groups [--verbose] [--daemon <名> | --path <板目录>] [--json]",
       description:
         "列出从日志派生的全部协作组；当前跟随组标 [当前]，并显示各组 head 与来源组。",
       examples: "hwb history groups --daemon board1",
     },
-    historyFollow: {
-      summary: "沿确定性 successor 链跟随指定组",
-      usage: "history follow <组id> [--daemon <名> | --path <板目录>] [--json]",
-      description:
-        "切换到目标组及其最新 successor 并物化视图；需要活 owner 会话（--daemon 或持有板的 --path）。",
-      examples: "hwb history follow group:cli/op-3 --daemon board1",
-    },
-    historyRefollow: {
-      summary: "精确跟随指定组，不重放既有 successor",
+    historyJoin: {
+      summary: "跟随指定协作组（--exact 精确定位，不重放 successor）",
       usage:
-        "history refollow <组id> [--daemon <名> | --path <板目录>] [--json]",
+        "history join <组id> [--exact] [--verbose] [--daemon <名> | --path <板目录>] [--json]",
       description:
-        "精确加入目标组，不重放旧 successor，也不自动合并未分组工作；需要活 owner 会话。",
-      examples: "hwb history refollow group:cli/op-3 --daemon board1",
+        "默认沿确定性 successor 链跟到该线最新组并物化视图；--exact 精确加入指定组，不重放既有 successor，也不自动合并未分组工作。需要活 owner 会话（--daemon 或持有板的 --path）。",
+      flag: {
+        exact: "精确加入指定组，不沿 successor 链迁移",
+      },
+      examples: `hwb history join group:cli/op-3 --daemon board1
+hwb history join main --exact --daemon board1`,
     },
-    historyUnfollow: {
-      summary: "退出当前 follow group 并冻结当前视图",
-      usage: "history unfollow [--daemon <名> | --path <板目录>] [--json]",
+    historyLeave: {
+      summary: "退出当前协作组并冻结当前视图",
+      usage:
+        "history leave [--verbose] [--daemon <名> | --path <板目录>] [--json]",
       description:
         "暂停跟随，保留当前视图与写入 frontier 并进入未分组状态；需要活 owner 会话。",
-      examples: "hwb history unfollow --daemon board1",
+      examples: "hwb history leave --daemon board1",
+    },
+    historyStatus: {
+      summary: "查看当前组、head、写入位置与预览状态",
+      usage:
+        "history status [--verbose] [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "只读查询当前跟随组、当前组 head、本地写入 frontier 与是否处于预览/未分组状态（预览时给出预览版本 id）；不改变任何视图。",
+      examples: "hwb history status --daemon board1",
     },
     historyDiff: {
       summary: "比较两个历史版本的对象差异",
@@ -746,9 +750,9 @@ hwb unchoose batch --apply --daemon board1`,
     choiceFullPatchMulti:
       "choice {name} 含 {count} 个对象，全量修改（--position/--transform/--property/--data）仅单对象 choice 允许；请用增量标志（--displacement/--transform-delta）。",
     historyNeedSub:
-      "history 需要子命令（preview/current/branch/create-group/merge/restore/groups/follow/refollow/unfollow/diff）。",
+      "history 需要子命令（preview/back/fork/merge/restore/groups/join/leave/status/diff）。",
     unknownHistorySub:
-      "未知 history 子命令：{sub}（支持 preview/current/branch/create-group/merge/restore/groups/follow/refollow/unfollow/diff）。",
+      "未知 history 子命令：{sub}（支持 preview/back/fork/merge/restore/groups/join/leave/status/diff）。",
     historyNeedVersion:
       "history {sub} 需要版本 id（可用 tree --json 查看 versions）。",
     historyNeedGroup: "history {sub} 需要组 id（可用 history groups 查看）。",
@@ -757,13 +761,13 @@ hwb unchoose batch --apply --daemon board1`,
     historyMergeNeedVersions: "history merge 需要至少一个版本 id。",
     historyVersionNotFound: "历史版本不存在：{ids}",
     historyViewNeedsOwner:
-      "history preview/current/follow/refollow/unfollow 需要活 owner 会话（--daemon 或持有板的 --path）；自治文件会话退出后视图状态即丢失。请先 hwb daemon start --name <名> --path <板目录>，或用 GUI 持有该板。",
+      "history preview/back/join/leave 需要活 owner 会话（--daemon 或持有板的 --path）；自治文件会话退出后视图状态即丢失。请先 hwb daemon start --name <名> --path <板目录>，或用 GUI 持有该板。",
     autonomousRequired:
       "板当前没有活 owner。请先 hwb daemon start --name {name} --path {boardDir}，或显式传 --autonomous 以单写端离线方式直写分片。",
     autonomousWithDaemon:
       "--autonomous 只用于 --path 写命令，不能与 --daemon 同时使用。",
     historyMergeWhilePreviewing:
-      "history merge 不能在预览中执行，请先 history current。",
+      "history merge 不能在预览中执行，请先 history back。",
     completionNeedShell: "completion 需要 shell（bash/zsh/fish）。",
     unknownShell: "未知 shell：{shell}（支持 bash/zsh/fish）。",
   },
@@ -845,17 +849,24 @@ hwb unchoose batch --apply --daemon board1`,
     historyGroupCurrent: "[当前]",
     historyGroupHeads: "heads=[{ids}]",
     historyGroupOrigin: "origin={id}",
-    historyFollowOk: "history {action} ok（组 {groupId}，视图 {view}）",
-    historyUnfollowOk: "history unfollow ok（已退出分组，视图 {view}）",
+    historyJoinOk: "history {action} ok（组 {groupId}，视图 {view}）",
+    historyLeaveOk: "history leave ok（已退出分组，视图 {view}）",
+    historyStatusGroup: "组：{group}",
+    historyStatusUngrouped: "未分组",
+    historyStatusHeads: "head：{ids}",
+    historyStatusWrite: "写入位置：{ids}",
+    historyStatusPreviewing: "预览：{state}",
+    historyStatusPreviewingVersion: "是（版本 {versionId}）",
+    historyStatusNo: "否",
     historyDiffHeader: "history diff（{from} → {to}）",
     historyDiffNone: "（无对象差异）",
     historyPreviewOk:
       "history preview ok（版本 {versionId}，stateHash {stateHash}，layerHash {layerHash}）",
-    historyCurrentOk: "history current ok（已退出预览）",
-    historyBranchOk:
-      "history branch ok（分支 {branchId}，组 {groupId}，目标版本 {targetVersionId}）",
-    historyCreateGroupOk:
-      "history create-group ok（分支 {branchId}，组 {groupId}，目标版本 {targetVersionId}）",
+    historyBackOk: "history back ok（已退出预览）",
+    historyForkOk:
+      "history fork ok（分支 {branchId}，组 {groupId}，目标版本 {targetVersionId}）",
+    historyForkDetachOk:
+      "history fork --detach ok（分支 {branchId}，组 {groupId}，目标版本 {targetVersionId}）",
     historyMergeOk: "history merge ok（合并 {mergeId}，父版本 {parentIds}，组 {groupId}）",
     historyRestoreOk:
       "history restore ok（恢复 {restoreId}，目标版本 {targetVersionId}）",

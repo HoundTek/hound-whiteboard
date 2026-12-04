@@ -4,7 +4,7 @@
 
 > [!NOTE]
 >
-> **当前状态**：daemon 管理（start/restart/release/stop/status/logs/stats/prune，按 name 注册表寻址，引用计数模型）、`create` 离线建板、`.hwb` 打包（export/import）、离线渲染出图（`render`，PNG/JPEG/WebP）、板命令（含 list 过滤分页、show 多对象、inspect --all、find、stats、status）、历史导航（`history preview/current/branch/create-group/merge/restore/groups/follow/refollow/unfollow/diff`）、批量输入（`add --file`、`batch`、stdin）与 dry-run、结构化错误（`--json-errors` 与分层退出码）、shell 补全与 `help --json`、daemon 连接与直读双寻址、GUI owner claim 与本地 owner RPC 端点（GUI 自己落盘，relay 只管跨机）、daemon owner/proxy 两态与 GUI 退出后自动接管、daemon owner 按区块部分驻留（`--resident-chunks`）、`--json` 输出契约、并发安全（RPC 串行队列 + 持板侧原子 id 分配）与端到端测试均已落地。
+> **当前状态**：daemon 管理（start/restart/release/stop/status/logs/stats/prune，按 name 注册表寻址，引用计数模型）、`create` 离线建板、`.hwb` 打包（export/import）、离线渲染出图（`render`，PNG/JPEG/WebP）、板命令（含 list 过滤分页、show 多对象、inspect --all、find、stats、status）、历史导航（`history preview/back/fork/merge/restore/groups/join/leave/status/diff`）、批量输入（`add --file`、`batch`、stdin）与 dry-run、结构化错误（`--json-errors` 与分层退出码）、shell 补全与 `help --json`、daemon 连接与直读双寻址、GUI owner claim 与本地 owner RPC 端点（GUI 自己落盘，relay 只管跨机）、daemon owner/proxy 两态与 GUI 退出后自动接管、daemon owner 按区块部分驻留（`--resident-chunks`）、`--json` 输出契约、并发安全（RPC 串行队列 + 持板侧原子 id 分配）与端到端测试均已落地。
 
 ## 定位
 
@@ -119,13 +119,15 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `ops [--source 来源] [--type 类型] [--limit N]`                                                       | 打印操作记录明细；人类可读输出为 id/type/source/time/parentIds，`--json` 返回完整记录                                                                                 |
 | `tree`                                                                                                | 以缩进形式打印共享历史 DAG，标记当前 group 的真实 view/write frontier 与未参与当前视图的操作，并输出可重做栈                                                           |
 | `history preview <版本id>`                                                                            | 进入指定历史版本的只读预览（owner 会话状态；预览期间写命令被拒绝）                                                                                                       |
-| `history current`                                                                                     | 退出历史预览，返回当前写入视图                                                                                                                                           |
-| `history branch <版本id>`                                                                             | 从指定版本创建并追随新分支（写命令）                                                                                                                                     |
-| `history create-group [版本id]`                                                                       | 以 null origin 创建独立协作组，不迁移 origin follower；缺省使用当前唯一写入版本，多父时先 merge（写命令）                                                              |
-| `history merge <版本id...>`                                                                           | 显式合并当前写入 frontier 与指定版本（写命令；预览期间需先 current）                                                                                                     |
+| `history back`                                                                                        | 退出历史预览，返回当前写入视图                                                                                                                                           |
+| `history fork <版本id>`                                                                               | 从指定版本新建协作组并加入；原组 follower 一起迁移（写命令）                                                                                                             |
+| `history fork [<版本id>] --detach`                                                                    | 新建独立协作组，不迁移原组 follower；缺省使用当前唯一写入版本，多父时先 merge（写命令）                                                                                  |
+| `history merge <版本id...>`                                                                           | 显式合并当前写入 frontier 与指定版本（写命令；预览期间需先 back）                                                                                                        |
 | `history restore <版本id>`                                                                            | 在当前写入位置追加恢复基线，保留原始操作（写命令）                                                                                                                       |
-| `history groups`                                                                                      | 列出全部 follow group、真实 head 与当前组                                                                                                                                 |
-| `history follow <组id>` / `refollow <组id>` / `unfollow`                                               | 沿 successor 跟随 / 精确跟随 / 退出当前组（owner 会话状态）                                                                                                               |
+| `history groups`                                                                                      | 列出全部协作组、真实 head 与当前组                                                                                                                                       |
+| `history join <组id>` / `history join <组id> --exact`                                                 | 沿 successor 跟随该线最新组 / 精确落在指定组（owner 会话状态）                                                                                                           |
+| `history leave`                                                                                       | 退出当前组，进入未分组状态（owner 会话状态）                                                                                                                             |
+| `history status`                                                                                      | 查看当前组、head、写入位置与预览/未分组状态（只读）                                                                                                                      |
 | `history diff <版本id> [<目标版本id>]`                                                                | 比较两个版本的对象差异（+ 新增 / - 删除 / ~ 修改）                                                                                                                       |
 | `choose <对象id...> --choice <名>`                                                                    | 把对象选入命名 choice（AOM 命名选择注册表权威；同一对象同时只属一个 choice；写命令）                                                                                     |
 | `choices`                                                                                             | 列出全部 choice 及成员状态（驻留标 active；未恢复种子标 active:false）                                                                                                   |
@@ -162,12 +164,13 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 
 `history` 在共享历史 DAG 上导航版本，版本 id 取自 `tree` 输出或 `tree --json` 的 `versions`：
 
-- **preview**：用独立只读核心展示目标版本，不写日志、不改变当前组与写入 frontier；预览期间的写命令被拒绝。预览状态保存在 owner 进程内（`--daemon`，或 `--path` 指向持有板的 daemon/GUI owner），随后续读命令可查询预览视图；自治文件会话是短进程，预览状态退出即丢失，因此会直接报错。用 `current` 退出。
-- **branch**：写入一条 `branch-group` 控制记录并切换到新组，后续写入从目标版本继续，不会带上目标版本之后的无关操作。branch 前会闭合本端在途 mol。
-- **merge**：把当前 `writeParentIds` 与指定版本显式合并为一条真实 `merge-version`，不改变跟随组；普通并发写入与 Join 不会自动产生 merge 记录。预览中执行 merge 会报错，需先 `history current`。
+- **preview / back**：preview 用独立只读核心展示目标版本，不写日志、不改变当前组与写入 frontier；预览期间的写命令被拒绝。预览状态保存在 owner 进程内（`--daemon`，或 `--path` 指向持有板的 daemon/GUI owner），随后续读命令可查询预览视图；自治文件会话是短进程，预览状态退出即丢失，因此会直接报错。back 退出预览并恢复当前写入视图。
+- **fork**：写入一条 `branch-group` 控制记录并切换到新组，后续写入从目标版本继续，不会带上目标版本之后的无关操作。默认 `originGroupId` 为当前组，原组 follower 会一起迁到新组；`--detach` 时 `originGroupId` 为 null，建立不迁移 follower 的独立组。fork 前会闭合本端在途 mol。
+- **merge**：把当前 `writeParentIds` 与指定版本显式合并为一条真实 `merge-version`，不改变跟随组；普通并发写入与 Join 不会自动产生 merge 记录。预览中执行 merge 会报错，需先 `history back`。
 - **restore**：把目标版本状态作为基线追加到当前写入位置；原始操作保留可查，早于基线的迟到操作可能被遮盖，晚于基线的操作继续生效。
-- **groups / follow / refollow / unfollow**：分别列出协作组、沿确定性 successor 跟随、精确跟随与退出当前组；`groups` 是只读查询，`follow/refollow/unfollow` 与 preview/current 一样需要活 owner 会话。
+- **groups / join / leave / status**：groups 列出协作组；join 默认沿确定性 successor 跟随到该线最新组，`--exact` 精确落在指定组、不重放既有 successor；leave 退出当前组；status 只读查看当前组、head、写入位置与预览/未分组状态。`groups/status` 是只读查询，`join/leave` 与 preview/back 一样需要活 owner 会话。
 - **diff**：比较两个版本的对象差异；省略目标版本时使用当前写入 frontier，多父 frontier 需显式指定目标版本。
+- **--verbose**：仅影响 `--json` 输出，额外包含 `viewCursor`、`branchId`、`branchRecordId` 等内部字段；默认 JSON 只输出语义字段。
 
 ```bash
 # 找到版本 id
@@ -177,27 +180,28 @@ hwb tree --daemon board1 --json | jq '.versions[].id'
 # 预览 → 查询 → 返回
 hwb history preview cli/op-1 --daemon board1
 hwb list --daemon board1
-hwb history current --daemon board1
+hwb history back --daemon board1
 
-# 从版本 1 建分支并写入；再显式合并版本 2
-hwb history branch cli/op-1 --daemon board1
+# 从版本 1 新建协作组并写入；再显式合并版本 2
+hwb history fork cli/op-1 --daemon board1
 hwb add --daemon board1 --type StrokeObject --data @stroke.json
 hwb history merge cli/op-2 --daemon board1
 
 # 恢复版本 1 的状态（原始操作仍可查）
 hwb history restore cli/op-1 --daemon board1
 
-# 分组、跟随与版本差异
+# 分组、跟随、状态与版本差异
 hwb history groups --daemon board1
+hwb history status --daemon board1
 hwb history diff cli/op-1 cli/op-2 --daemon board1
-hwb history refollow main --daemon board1
-hwb history unfollow --daemon board1
+hwb history join main --exact --daemon board1
+hwb history leave --daemon board1
 
-# 从当前唯一写入版本创建独立协作组，不迁移原组追随者
-hwb history create-group --daemon board1
+# 从当前唯一写入版本新建独立协作组，不迁移原组 follower
+hwb history fork --detach --daemon board1
 ```
 
-分支组在 daemon 重启后仍可恢复：group 由日志中的 `branch-group` 记录派生，新会话从 `main` 沿确定性 successor 链重新加入最新分支。preview 游标不是持久化数据，只活在 owner 进程内。
+分组在 daemon 重启后仍可恢复：group 由日志中的 `branch-group` 记录派生，新会话从 `main` 沿确定性 successor 链重新加入最新组。preview 游标不是持久化数据，只活在 owner 进程内。
 
 ## 查询与统计
 
@@ -313,7 +317,7 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out - > board.png
 所有命令支持 `--json` 标志，输出分两种模式：
 
 - **默认（人类可读）**：`create` 输出 `板已创建：<路径>`；`export`/`import` 输出 `已导出/已导入：<路径>`；`render` 输出 `已渲染：<文件>（宽×高，格式）`，`--out -` 时只输出图片字节；`daemon start/restart/stop/status/logs/stats/prune` 输出状态、日志或统计文本；`info` 输出板配置/记录数与 historyHash/本地 cursor/对象计数行；`list` 输出对象与 trash 行列表；`show` 输出 `id 类型` 标题加数据；`inspect` 每个对象一行状态摘要加详情 JSON；`find` 每行 `id 类型`；`stats` 输出对象/操作统计；`status` 输出板/owner/daemon 行；`ops` 每条记录一行；`tree` 输出缩进历史 DAG；`history` 子命令输出对应的 `history xxx ok（...）` 或差异行；`batch` 每个操作一行结果；`undo`/`redo`/`delete`/`choose`/`unchoose`/`modify` 输出 `xxx ok（...）` 文本；`add` 输出单行对象 id（批量时每行一个）。
-- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构（`list` 过滤后仍为 `{objects, trash}`，`show` 多对象输出数组），`find` 输出 `{"ids": [...]}`，`stats` 输出统计对象，`status` 输出 `{board, owner, daemon}`，`tree` 输出共享历史 DAG 原始结构，`history preview` 输出 `{"versionId", "stateHash", "layerHash", "previewing": true}`，`history current` 输出 `{"previewing": false}`，`history branch/create-group/restore/merge` 输出对应结果，`history groups` 输出组数组，`history follow/refollow/unfollow` 输出组与视图，`history diff` 输出 `{from, to, added, removed, changed}`，`daemon status/logs/stats/prune` 输出对应结构，`export`/`import` 输出 `{"out"|"root", ...}`，`render` 输出 `{out, format, width, height, worldRect, zoom}`（`--out -` 除外），`add` 单对象输出 `{"id": ...}`、批量输出 `{"ids": [...]}`，`add/delete/modify/batch` 的 `--dry-run` 输出 `{dryRun: true, ...}`，`batch` 输出 `{"results": [...]}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`，`help --json` 输出命令树。
+- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构（`list` 过滤后仍为 `{objects, trash}`，`show` 多对象输出数组），`find` 输出 `{"ids": [...]}`，`stats` 输出统计对象，`status` 输出 `{board, owner, daemon}`，`tree` 输出共享历史 DAG 原始结构，`history preview` 输出 `{"versionId", "stateHash", "layerHash", "previewing": true}`，`history back` 输出 `{"previewing": false}`，`history fork` 输出 `{groupId, targetVersionId}`、`--verbose` 时加 `branchId`，`history merge/restore` 输出对应结果，`history groups` 输出 `[{groupId, originGroupId, headIds, current}]`、`--verbose` 时加 `branchRecordId`，`history join` 输出 `{groupId, following: true}`、`history leave` 输出 `{groupId: null, following: false}`、`--verbose` 时加 `viewCursor`，`history status` 输出 `{"groupId", "following", "previewing", "previewVersionId", "headIds", "writeParentIds"}`、`--verbose` 时加 `viewCursor`，`history diff` 输出 `{from, to, added, removed, changed}`，`daemon status/logs/stats/prune` 输出对应结构，`export`/`import` 输出 `{"out"|"root", ...}`，`render` 输出 `{out, format, width, height, worldRect, zoom}`（`--out -` 除外），`add` 单对象输出 `{"id": ...}`、批量输出 `{"ids": [...]}`，`add/delete/modify/batch` 的 `--dry-run` 输出 `{dryRun: true, ...}`，`batch` 输出 `{"results": [...]}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`，`help --json` 输出命令树。
 
 错误一律经 stderr 打印并以退出码 1 结束，不混入 stdout。
 

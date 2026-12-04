@@ -52,7 +52,7 @@ export default {
       daemon: "Daemon management:",
       offline: "Board creation, packaging & rendering (offline, no daemon):",
       read: "Read commands (--daemon <name> queries via daemon, or --path <board-dir> reads board files directly):",
-      history: "History navigation (preview/current/follow/refollow/unfollow need a live owner; branch/merge/restore are writes):",
+      history: "History navigation (preview/back/join/leave need a live owner; fork/merge/restore are writes):",
       write: "Write commands (--daemon <name> executes via daemon; with --path <board-dir>, prefer the holding owner, otherwise require explicit --autonomous):",
       misc: "Utility commands:",
     },
@@ -175,6 +175,7 @@ export default {
       path: "Board directory (~ expansion supported); reads read board files directly (zero disk writes), writes without an owner require explicit --autonomous",
       source: "Operation author namespace; autonomous writes use the persisted CLI identity, GUI-owner writes carry it with the request; ignored for daemon writes (daemon start --source decides the prefix)",
       autonomous: "Allow single-writer offline shard writes when no owner exists; omit to require a running daemon or a GUI-held board",
+      verbose: "Include internal cursor and record ids in --json output for debugging",
       json: "Output pure JSON (default is human-readable text)",
     },
     modifyFlag: {
@@ -415,52 +416,48 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       examples: "hwb choices --daemon board1",
     },
     history: {
-      summary: "Navigate the shared history DAG (preview / branch / merge / restore / groups / diff)",
+      summary: "Navigate the shared history DAG (preview / new group / merge / restore / groups / diff)",
       usage: "history <subcommand> <args...> [--daemon <name> | --path <board-dir>]",
       description:
-        "Navigates versions on the shared history DAG: preview enters a read-only preview, current leaves it, branch starts a new branch from a version, merge explicitly merges versions, restore appends a baseline at the current write position, groups lists collaboration groups, follow/refollow/unfollow switch the followed group, and diff compares object state between versions. Version ids appear in tree output or in tree --json versions. preview/current/follow/refollow/unfollow are view state inside the owner process and need --daemon or a --path with a live owner; an autonomous file session loses the state on exit.",
+        "Navigates versions on the shared history DAG: preview enters a read-only preview, back leaves it, fork creates a new collaboration group from a version and joins it (--detach creates an independent group without migrating followers), merge explicitly merges versions, restore appends a baseline at the current write position, groups lists collaboration groups, join follows a group along its deterministic successor chain (--exact pins the named group), leave exits the current group, status reports the current group, heads and preview state, and diff compares object state between versions. Version ids appear in tree output or in tree --json versions. preview/back/join/leave are view state inside the owner process and need --daemon or a --path with a live owner; an autonomous file session loses the state on exit.",
       subcommands:
-        "preview (read-only preview) / current (leave preview) / branch (create branch) / merge (explicit merge) / restore (restore baseline) / groups (list groups) / follow (follow group) / refollow (exact follow) / unfollow (leave group) / diff (version diff); use hwb help history <subcommand> for details",
+        "preview (read-only preview) / back (leave preview) / fork (new collaboration group; --detach for an independent group) / merge (explicit merge) / restore (restore baseline) / groups (list groups) / join (follow a group; --exact pins it) / leave (leave the group) / status (view state) / diff (version diff); use hwb help history <subcommand> for details",
     },
     historyPreview: {
       summary: "Enter a read-only preview of a history version (owner session state)",
       usage:
         "history preview <version-id> [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "Shows the target version through a separate read-only core; writes no log, does not change the current group or write frontier, and write commands are rejected while previewing. The preview lives in the owner process and is queryable by subsequent read commands; leave it with history current.",
+        "Shows the target version through a separate read-only core; writes no log, does not change the current group or write frontier, and write commands are rejected while previewing. The preview lives in the owner process and is queryable by subsequent read commands; leave it with history back.",
       examples: `hwb history preview cli/op-1 --daemon board1
 hwb list --daemon board1
-hwb history current --daemon board1`,
+hwb history back --daemon board1`,
     },
-    historyCurrent: {
+    historyBack: {
       summary: "Leave the history preview and return to the current write view",
-      usage: "history current [--daemon <name> | --path <board-dir>] [--json]",
+      usage: "history back [--daemon <name> | --path <board-dir>] [--json]",
       description:
         "Closes the read-only preview and restores the view cursor to the current write frontier; it does not rejoin a group and creates no record.",
-      examples: "hwb history current --daemon board1",
+      examples: "hwb history back --daemon board1",
     },
-    historyBranch: {
-      summary: "Create and follow a new branch from a history version",
+    historyFork: {
+      summary: "Create and join a new collaboration group from a history version (--detach for an independent group)",
       usage:
-        "history branch <version-id> [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
+        "history fork [version-id] [--detach] [--verbose] [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
-        "Writes a branch-group control record and switches to the new group; subsequent writes continue from the target version and do not include unrelated operations after it. branch closes this end's open mols first.",
-      examples: "hwb history branch cli/op-1 --daemon board1",
-    },
-    historyCreateGroup: {
-      summary: "Create an independent collaboration group from a given or current version",
-      usage:
-        "history create-group [version-id] [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
-      description:
-        "Writes a branch-group control record with originGroupId null and switches to the new group without migrating origin followers. Omitting the version uses the unique current write version; merge a multi-parent frontier first.",
-      examples: "hwb history create-group --daemon board1",
+        "Writes a branch-group control record and switches to the new group; subsequent writes continue from the target version. By default originGroupId is the current group, so origin followers migrate to the new group; with --detach originGroupId is null and followers do not migrate. Omitting the version is only allowed with --detach and uses the unique current write version (merge a multi-parent frontier first).",
+      flag: {
+        detach: "Create a group with originGroupId null; origin followers do not migrate",
+      },
+      examples: `hwb history fork cli/op-1 --daemon board1
+hwb history fork --detach --daemon board1`,
     },
     historyMerge: {
       summary: "Explicitly merge the current write frontier with given versions into one history version",
       usage:
         "history merge <version-id...> [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
-        "Writes a real merge-version whose parents are the union of the current writeParentIds and the given versions; it does not change the followed group. Ordinary concurrent writes and Joins do not create merge-version records. Leave preview first with history current.",
+        "Writes a real merge-version whose parents are the union of the current writeParentIds and the given versions; it does not change the followed group. Ordinary concurrent writes and Joins do not create merge-version records. Leave preview first with history back.",
       examples: "hwb history merge cli/op-2 --daemon board1",
     },
     completion: {
@@ -490,32 +487,39 @@ hwb help --json daemon start`,
     },
     historyGroups: {
       summary: "List all follow groups and their real version frontiers",
-      usage: "history groups [--daemon <name> | --path <board-dir>] [--json]",
+      usage:
+        "history groups [--verbose] [--daemon <name> | --path <board-dir>] [--json]",
       description:
         "Lists every collaboration group derived from the log; the current group is marked [current], with each group's heads and origin group.",
       examples: "hwb history groups --daemon board1",
     },
-    historyFollow: {
-      summary: "Follow a group along its deterministic successor chain",
-      usage: "history follow <group-id> [--daemon <name> | --path <board-dir>] [--json]",
-      description:
-        "Switches to the target group and its latest successor and materializes the view; requires a live owner session (--daemon or a --path with a holding owner).",
-      examples: "hwb history follow group:cli/op-3 --daemon board1",
-    },
-    historyRefollow: {
-      summary: "Follow a group exactly without replaying existing successors",
+    historyJoin: {
+      summary: "Follow a collaboration group (--exact pins it without replaying successors)",
       usage:
-        "history refollow <group-id> [--daemon <name> | --path <board-dir>] [--json]",
+        "history join <group-id> [--exact] [--verbose] [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "Joins the target group exactly without replaying old successors or merging ungrouped work; requires a live owner session.",
-      examples: "hwb history refollow group:cli/op-3 --daemon board1",
+        "By default, follows the deterministic successor chain to the latest group on that line and materializes the view; with --exact, joins the named group exactly without replaying existing successors or merging ungrouped work. Requires a live owner session (--daemon or a --path with a holding owner).",
+      flag: {
+        exact: "Join the named group exactly without following successors",
+      },
+      examples: `hwb history join group:cli/op-3 --daemon board1
+hwb history join main --exact --daemon board1`,
     },
-    historyUnfollow: {
-      summary: "Leave the current follow group and freeze the current view",
-      usage: "history unfollow [--daemon <name> | --path <board-dir>] [--json]",
+    historyLeave: {
+      summary: "Leave the current collaboration group and freeze the current view",
+      usage:
+        "history leave [--verbose] [--daemon <name> | --path <board-dir>] [--json]",
       description:
         "Pauses following, keeps the current view and write frontier, and enters the ungrouped state; requires a live owner session.",
-      examples: "hwb history unfollow --daemon board1",
+      examples: "hwb history leave --daemon board1",
+    },
+    historyStatus: {
+      summary: "Show the current group, heads, write position and preview state",
+      usage:
+        "history status [--verbose] [--daemon <name> | --path <board-dir>] [--json]",
+      description:
+        "Read-only query of the followed group, its heads, the local write frontier, and whether the session is previewing (including the preview version id) or ungrouped; changes no view state.",
+      examples: "hwb history status --daemon board1",
     },
     historyDiff: {
       summary: "Compare object state between two history versions",
@@ -757,9 +761,9 @@ hwb unchoose batch --apply --daemon board1`,
     choiceFullPatchMulti:
       "choice {name} has {count} objects; absolute modification (--position/--transform/--property/--data) is only allowed for single-object choices; use delta flags (--displacement/--transform-delta).",
     historyNeedSub:
-      "history requires a subcommand (preview/current/branch/create-group/merge/restore/groups/follow/refollow/unfollow/diff).",
+      "history requires a subcommand (preview/back/fork/merge/restore/groups/join/leave/status/diff).",
     unknownHistorySub:
-      "Unknown history subcommand: {sub} (supported: preview/current/branch/create-group/merge/restore/groups/follow/refollow/unfollow/diff).",
+      "Unknown history subcommand: {sub} (supported: preview/back/fork/merge/restore/groups/join/leave/status/diff).",
     historyNeedVersion:
       "history {sub} requires a version id (see versions in tree --json).",
     historyNeedGroup:
@@ -769,13 +773,13 @@ hwb unchoose batch --apply --daemon board1`,
     historyMergeNeedVersions: "history merge requires at least one version id.",
     historyVersionNotFound: "History version not found: {ids}",
     historyViewNeedsOwner:
-      "history preview/current/follow/refollow/unfollow requires a live owner session (--daemon or --path with a holding owner); an autonomous file session loses view state on exit. Start one with hwb daemon start --name <name> --path <board-dir>, or hold the board in the GUI.",
+      "history preview/back/join/leave requires a live owner session (--daemon or --path with a holding owner); an autonomous file session loses view state on exit. Start one with hwb daemon start --name <name> --path <board-dir>, or hold the board in the GUI.",
     autonomousRequired:
       "The board has no live owner. Start one with hwb daemon start --name {name} --path {boardDir}, or pass --autonomous for single-writer offline shard writes.",
     autonomousWithDaemon:
       "--autonomous only applies to --path write commands and cannot be combined with --daemon.",
     historyMergeWhilePreviewing:
-      "history merge cannot run while previewing; run history current first.",
+      "history merge cannot run while previewing; run history back first.",
     completionNeedShell: "completion requires a shell (bash/zsh/fish).",
     unknownShell: "Unknown shell: {shell} (supported: bash/zsh/fish).",
   },
@@ -858,17 +862,24 @@ hwb unchoose batch --apply --daemon board1`,
     historyGroupCurrent: "[current]",
     historyGroupHeads: "heads=[{ids}]",
     historyGroupOrigin: "origin={id}",
-    historyFollowOk: "history {action} ok (group {groupId}, view {view})",
-    historyUnfollowOk: "history unfollow ok (left the group, view {view})",
+    historyJoinOk: "history {action} ok (group {groupId}, view {view})",
+    historyLeaveOk: "history leave ok (left the group, view {view})",
+    historyStatusGroup: "Group: {group}",
+    historyStatusUngrouped: "ungrouped",
+    historyStatusHeads: "heads: {ids}",
+    historyStatusWrite: "write position: {ids}",
+    historyStatusPreviewing: "preview: {state}",
+    historyStatusPreviewingVersion: "yes (version {versionId})",
+    historyStatusNo: "no",
     historyDiffHeader: "history diff ({from} → {to})",
     historyDiffNone: "(no object differences)",
     historyPreviewOk:
       "history preview ok (version {versionId}, stateHash {stateHash}, layerHash {layerHash})",
-    historyCurrentOk: "history current ok (left preview)",
-    historyBranchOk:
-      "history branch ok (branch {branchId}, group {groupId}, target version {targetVersionId})",
-    historyCreateGroupOk:
-      "history create-group ok (branch {branchId}, group {groupId}, target version {targetVersionId})",
+    historyBackOk: "history back ok (left preview)",
+    historyForkOk:
+      "history fork ok (branch {branchId}, group {groupId}, target version {targetVersionId})",
+    historyForkDetachOk:
+      "history fork --detach ok (branch {branchId}, group {groupId}, target version {targetVersionId})",
     historyMergeOk:
       "history merge ok (merge {mergeId}, parents {parentIds}, group {groupId})",
     historyRestoreOk:

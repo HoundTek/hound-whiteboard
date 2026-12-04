@@ -1005,7 +1005,7 @@ async function cmdTree(session, _args, flags) {
  * @throws {Error} 自治文件会话（预览状态随进程退出丢失）时
  *
  * @description
- * preview/current 把预览游标保存在 owner 进程内；自治文件会话是短进程，
+ * preview/back 把预览游标保存在 owner 进程内；自治文件会话是短进程，
  * 命令结束后预览即消失，因此只允许 daemon 或 GUI owner 会话。
  */
 function assertHistoryViewSession(session) {
@@ -1071,32 +1071,36 @@ async function cmdHistoryPreview(session, args, flags) {
 }
 
 /**
- * history current：退出预览并返回当前写入视图
+ * history back：退出预览并返回当前写入视图
  * @param {Object} session - 板会话
  * @param {Object} flags - 标志（json）
  * @returns {Promise<void>}
  */
-async function cmdHistoryCurrent(session, flags) {
+async function cmdHistoryBack(session, flags) {
   assertHistoryViewSession(session);
   await session.api.returnToCurrent();
-  printResult(flags, { previewing: false }, t("out.historyCurrentOk"));
+  printResult(flags, { previewing: false }, t("out.historyBackOk"));
 }
 
 /**
- * history branch：从指定版本创建并追随新分支
+ * history fork：从指定版本新建协作组并加入
  * @param {Object} session - 板会话
  * @param {string[]} args - 位置参数（args[1] 为版本 id）
  * @param {Object} flags - 标志（json）
  * @returns {Promise<void>}
  */
-async function cmdHistoryBranch(session, args, flags) {
-  const versionId = requireVersionId(args, "branch");
+async function cmdHistoryFork(session, args, flags) {
+  const versionId = requireVersionId(args, "fork");
   await queryHistoryWithVersions(session, [versionId]);
   const result = await session.api.branchFromVersion(versionId);
   printResult(
     flags,
-    result,
-    t("out.historyBranchOk", {
+    {
+      groupId: result.groupId,
+      targetVersionId: result.targetVersionId,
+      ...(flags.verbose === true ? { branchId: result.branchId } : {}),
+    },
+    t("out.historyForkOk", {
       branchId: result.branchId,
       groupId: result.groupId,
       targetVersionId: result.targetVersionId,
@@ -1105,13 +1109,13 @@ async function cmdHistoryBranch(session, args, flags) {
 }
 
 /**
- * history create-group：从指定或当前唯一版本创建独立协作组
+ * history fork --detach：从指定或当前唯一版本创建独立协作组
  * @param {Object} session - 板会话
  * @param {string[]} args - 位置参数（args[1] 为可选版本 id）
  * @param {Object} flags - 标志（json）
  * @returns {Promise<void>}
  */
-async function cmdHistoryCreateGroup(session, args, flags) {
+async function cmdHistoryForkDetach(session, args, flags) {
   const versionId = args[1];
   if (versionId !== undefined) {
     await queryHistoryWithVersions(session, [versionId]);
@@ -1119,8 +1123,12 @@ async function cmdHistoryCreateGroup(session, args, flags) {
   const result = await session.api.createGroup(versionId);
   printResult(
     flags,
-    result,
-    t("out.historyCreateGroupOk", {
+    {
+      groupId: result.groupId,
+      targetVersionId: result.targetVersionId,
+      ...(flags.verbose === true ? { branchId: result.branchId } : {}),
+    },
+    t("out.historyForkDetachOk", {
       branchId: result.branchId,
       groupId: result.groupId,
       targetVersionId: result.targetVersionId,
@@ -1189,8 +1197,11 @@ async function cmdHistoryGroups(session, flags) {
     session.api.queryHistory(),
   ]);
   const entries = groups.map((group) => ({
-    ...group,
+    groupId: group.groupId,
+    originGroupId: group.originGroupId,
+    headIds: group.headIds,
     current: group.groupId === history.groupId,
+    ...(flags.verbose === true ? { branchRecordId: group.branchRecordId } : {}),
   }));
   if (flags.json === true) {
     console.log(JSON.stringify(entries, null, 2));
@@ -1216,28 +1227,33 @@ async function cmdHistoryGroups(session, flags) {
 }
 
 /**
- * history follow/refollow：切换 follow group
+ * history join：切换 follow group；exact 为 true 时精确落点，不重放 successor
  * @param {Object} session - 板会话
  * @param {string[]} args - 位置参数（args[1] 为组 id）
  * @param {Object} flags - 标志（json）
- * @param {string} sub - 子命令名（follow 或 refollow）
+ * @param {boolean} [exact=false] - 是否精确定位指定组
  * @returns {Promise<void>}
  */
-async function cmdHistoryFollow(session, args, flags, sub) {
+async function cmdHistoryJoin(session, args, flags, exact = false) {
   assertHistoryViewSession(session);
   const groupId = args[1];
   if (typeof groupId !== "string" || groupId === "") {
-    throw usageError(t("err.historyNeedGroup", { sub }));
+    throw usageError(
+      t("err.historyNeedGroup", { sub: exact ? "join --exact" : "join" }),
+    );
   }
-  const result =
-    sub === "refollow"
-      ? await session.api.refollowGroup(groupId)
-      : await session.api.followGroup(groupId);
+  const result = exact
+    ? await session.api.refollowGroup(groupId)
+    : await session.api.followGroup(groupId);
   printResult(
     flags,
-    result,
-    t("out.historyFollowOk", {
-      action: sub,
+    {
+      groupId: result.groupId,
+      following: true,
+      ...(flags.verbose === true ? { viewCursor: result.viewCursor } : {}),
+    },
+    t("out.historyJoinOk", {
+      action: exact ? "join --exact" : "join",
       groupId: result.groupId,
       view: result.viewCursor?.key ?? t("out.infoCursorNone"),
     }),
@@ -1245,20 +1261,81 @@ async function cmdHistoryFollow(session, args, flags, sub) {
 }
 
 /**
- * history unfollow：退出当前 follow group
+ * history leave：退出当前 follow group
  * @param {Object} session - 板会话
  * @param {Object} flags - 标志（json）
  * @returns {Promise<void>}
  */
-async function cmdHistoryUnfollow(session, flags) {
+async function cmdHistoryLeave(session, flags) {
   assertHistoryViewSession(session);
   const result = await session.api.unfollowGroup();
   printResult(
     flags,
-    result,
-    t("out.historyUnfollowOk", {
+    {
+      groupId: null,
+      following: false,
+      ...(flags.verbose === true ? { viewCursor: result.viewCursor } : {}),
+    },
+    t("out.historyLeaveOk", {
       view: result.viewCursor?.key ?? t("out.infoCursorNone"),
     }),
+  );
+}
+
+/**
+ * history status：查看当前组、head、写入位置与预览状态
+ * @param {Object} session - 板会话
+ * @param {Object} flags - 标志（json）
+ * @returns {Promise<void>}
+ */
+async function cmdHistoryStatus(session, flags) {
+  const [history, groups] = await Promise.all([
+    session.api.queryHistory(),
+    session.api.queryGroups(),
+  ]);
+  const currentGroup =
+    history.groupId === null
+      ? null
+      : groups.find((group) => group.groupId === history.groupId) ?? null;
+  const previewVersionId = history.previewing
+    ? history.viewCursor?.parentIds?.[0] ?? null
+    : null;
+  const result = {
+    groupId: history.groupId,
+    following: history.following,
+    previewing: history.previewing,
+    previewVersionId,
+    headIds: currentGroup === null ? [] : [...currentGroup.headIds],
+    writeParentIds: [...history.writeParentIds],
+    ...(flags.verbose === true ? { viewCursor: history.viewCursor } : {}),
+  };
+  if (flags.json === true) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  const none = t("out.infoCursorNone");
+  console.log(
+    [
+      t("out.historyStatusGroup", {
+        group: history.groupId ?? t("out.historyStatusUngrouped"),
+      }),
+      t("out.historyStatusHeads", {
+        ids: result.headIds.length > 0 ? result.headIds.join(", ") : none,
+      }),
+      t("out.historyStatusWrite", {
+        ids:
+          result.writeParentIds.length > 0
+            ? result.writeParentIds.join(", ")
+            : none,
+      }),
+      t("out.historyStatusPreviewing", {
+        state: history.previewing
+          ? t("out.historyStatusPreviewingVersion", {
+              versionId: previewVersionId ?? none,
+            })
+          : t("out.historyStatusNo"),
+      }),
+    ].join("\n"),
   );
 }
 
@@ -1326,9 +1403,10 @@ async function cmdHistoryDiff(session, args, flags) {
  * @returns {Promise<void>}
  *
  * @description
- * 子命令语义：preview 进入只读预览、current 退出预览、branch 从版本建分支、
- * create-group 创建独立协作组、merge 显式合并版本、restore 追加恢复基线、groups 列出分组、follow/refollow/
- * unfollow 切换跟随组、diff 比较两个版本的对象差异。版本 id 见 tree 输出与
+ * 子命令语义：preview 进入只读预览、back 退出预览、fork 从版本新建协作组并加入
+ * （--detach 建不迁移 follower 的独立组）、merge 显式合并版本、restore 追加恢复基线、
+ * groups 列出分组、join 沿 successor 链跟随（--exact 精确定位）、leave 退出分组、
+ * status 查看当前视图状态、diff 比较两个版本的对象差异。版本 id 见 tree 输出与
  * tree --json 的 versions 字段。
  */
 async function cmdHistory(session, args, flags) {
@@ -1337,14 +1415,15 @@ async function cmdHistory(session, args, flags) {
     case "preview":
       await cmdHistoryPreview(session, args, flags);
       return;
-    case "current":
-      await cmdHistoryCurrent(session, flags);
+    case "back":
+      await cmdHistoryBack(session, flags);
       return;
-    case "branch":
-      await cmdHistoryBranch(session, args, flags);
-      return;
-    case "create-group":
-      await cmdHistoryCreateGroup(session, args, flags);
+    case "fork":
+      if (flags.detach === true) {
+        await cmdHistoryForkDetach(session, args, flags);
+      } else {
+        await cmdHistoryFork(session, args, flags);
+      }
       return;
     case "merge":
       await cmdHistoryMerge(session, args, flags);
@@ -1355,14 +1434,14 @@ async function cmdHistory(session, args, flags) {
     case "groups":
       await cmdHistoryGroups(session, flags);
       return;
-    case "follow":
-      await cmdHistoryFollow(session, args, flags, "follow");
+    case "join":
+      await cmdHistoryJoin(session, args, flags, flags.exact === true);
       return;
-    case "refollow":
-      await cmdHistoryFollow(session, args, flags, "refollow");
+    case "leave":
+      await cmdHistoryLeave(session, flags);
       return;
-    case "unfollow":
-      await cmdHistoryUnfollow(session, flags);
+    case "status":
+      await cmdHistoryStatus(session, flags);
       return;
     case "diff":
       await cmdHistoryDiff(session, args, flags);
@@ -2179,7 +2258,7 @@ const WRITE_COMMANDS = new Set([
  * history 只读子命令（零写盘，不需要 owner）
  * @type {Set<string>}
  */
-const HISTORY_READ_SUBS = new Set(["groups", "diff"]);
+const HISTORY_READ_SUBS = new Set(["groups", "status", "diff"]);
 
 /**
  * history 需要活 owner 的视图子命令
@@ -2187,10 +2266,9 @@ const HISTORY_READ_SUBS = new Set(["groups", "diff"]);
  */
 const HISTORY_OWNER_SUBS = new Set([
   "preview",
-  "current",
-  "follow",
-  "refollow",
-  "unfollow",
+  "back",
+  "join",
+  "leave",
 ]);
 
 /**
@@ -2198,8 +2276,7 @@ const HISTORY_OWNER_SUBS = new Set([
  * @type {Set<string>}
  */
 const HISTORY_WRITE_SUBS = new Set([
-  "branch",
-  "create-group",
+  "fork",
   "merge",
   "restore",
 ]);

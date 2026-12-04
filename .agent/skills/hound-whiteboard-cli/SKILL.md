@@ -215,10 +215,11 @@ JSON
 历史：
 
 - `tree --json` 的 `versions[]` 给出可用版本 id。
-- `history preview <version>` 进入只读预览，写命令被拒；`history current` 退出。预览状态在 owner 进程内，自治文件会话退出即丢。
-- `history branch <version>` 创建并追随新分支；`history create-group` 创建独立组；`history merge <versions...>` 显式合并；`history restore <version>` 追加恢复基线。以上都是写操作，无 owner 时需 `--autonomous` 或 daemon。
-- `history groups` / `history diff <from> [to]` 只读；`follow` / `refollow` / `unfollow` 需要活 owner。
-- 预览中不能 merge，先 `history current`；多父 merge 要显式指定目标版本。
+- `history preview <version>` 进入只读预览，写命令被拒；`history back` 退出。预览状态在 owner 进程内，自治文件会话退出即丢。
+- `history fork <version>` 新建协作组并加入（原组 follower 一起迁移）；`history fork [version] --detach` 建独立组；`history merge <versions...>` 显式合并；`history restore <version>` 追加恢复基线。以上都是写操作，无 owner 时需 `--autonomous` 或 daemon。
+- `history groups` / `history status` / `history diff <from> [to]` 只读；`history join [--exact]` / `history leave` 需要活 owner。
+- `--verbose` 仅影响 `--json`：额外输出 `viewCursor`、`branchId`、`branchRecordId` 等内部字段。
+- 预览中不能 merge，先 `history back`；多父 merge 要显式指定目标版本。
 
 ## daemon、导出与渲染
 

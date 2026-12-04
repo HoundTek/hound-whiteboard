@@ -63,8 +63,9 @@ describe("CLI 帮助", () => {
     expect(viaHelp).toContain("示例：");
     const { stdout: viaFlag } = await runCli(["history", "preview", "--help"]);
     expect(viaFlag).toBe(viaHelp);
-    const { stdout: branchHelp } = await runCli(["help", "history", "branch"]);
-    expect(branchHelp).toContain("--source");
+    const { stdout: forkHelp } = await runCli(["help", "history", "fork"]);
+    expect(forkHelp).toContain("--source");
+    expect(forkHelp).toContain("--detach");
   });
 
   test("前置 --help / -h 与 help <命令> 输出一致", async () => {
@@ -124,7 +125,7 @@ describe("CLI 帮助", () => {
       const { stdout } = await runCli(["--json", "help", topic]);
       expect(JSON.parse(stdout).usage).toContain("[--autonomous]");
     }
-    for (const sub of ["branch", "create-group", "merge", "restore"]) {
+    for (const sub of ["fork", "merge", "restore"]) {
       const { stdout } = await runCli(["--json", "help", "history", sub]);
       expect(JSON.parse(stdout).usage).toContain("[--autonomous]");
     }
