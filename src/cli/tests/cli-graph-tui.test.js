@@ -82,7 +82,7 @@ describe("显示宽度与截断", () => {
   test("宽字符计两列", () => {
     expect(displayWidth("ab")).toBe(2);
     expect(displayWidth("组main")).toBe(6);
-    expect(displayWidth("●│")).toBe(2);
+    expect(displayWidth("○│")).toBe(2);
   });
 
   test("按列截断且不在宽字符中间断开", () => {
@@ -114,13 +114,13 @@ describe("runGraphTui", () => {
   test("进入备用屏幕渲染内容，q 退出并恢复终端", async () => {
     const { input, output, written } = fakeTty();
     const finished = runGraphTui({
-      load: async () => ({ header: "分组：main", body: ["● a/op-1"] }),
+      load: async () => ({ header: "分组：main", body: ["○ a/op-1"] }),
       hint: "q 退出",
       refreshMs: 1000,
       input,
       output,
     });
-    await waitFor(() => written().includes("● a/op-1"));
+    await waitFor(() => written().includes("○ a/op-1"));
     input.write("q");
     await finished;
     const text = written();

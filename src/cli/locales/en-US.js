@@ -412,7 +412,7 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       summary: "Print the shared history DAG as a lazygit-like character graph (branches and merges)",
       usage: "history graph [--tui] [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "Newest version on top; the left side shows the branch structure, the right side shows id, type, source and status marks. Node glyphs: ● participates in the current projection or is a control record, ○ is a whiteboard operation undone inside the current view, ◆ multi-parent merge version; view/write frontier is marked [view]/[write]. Redoable Undo records are printed at the end. With --tui it opens an interactive terminal view: live refresh on a timer, keyboard and mouse-wheel scrolling, q to quit.",
+        "Newest version on top; the left side shows the branch structure, the right side shows id, type, source and status marks. Node glyphs: ○ regular version, ◎ multi-parent merge version; whiteboard operations undone inside the current view are marked [undone]; view/write frontier is marked [view]/[write]. On merge rows parents are ordered by age: the older branch continues straight on the left, the newer one branches off to the right. Terminals that support them (kitty/ghostty) get smooth branch glyphs automatically; HWB_GRAPH_SYMBOLS=box|branch forces a symbol set. Redoable Undo records are printed at the end. With --tui it opens an interactive terminal view: live refresh on a timer, keyboard and mouse-wheel scrolling, q to quit.",
       flag: {
         tui: "Interactive terminal view: live refresh; scroll with arrows/jk, PgUp/PgDn, Home/End and the mouse wheel; q quits",
       },
@@ -456,7 +456,7 @@ hwb history back --daemon board1`,
       usage:
         "history fork [version-id] [--detach] [--verbose] [--daemon <name> | --path <board-dir>] [--autonomous] [--source <identity>] [--json]",
       description:
-        "Writes a branch-group control record, automatically creates a new collaboration group (id derived as group:<branch-record-id>) and switches this end to it; subsequent writes continue from the target version. This is the only way to leave the current group — there is no ungrouped state. By default originGroupId is the current group, so origin followers migrate to the new group along the successor chain; with --detach originGroupId is null and followers do not migrate. Omitting the version is only allowed with --detach and uses the unique current write version (the built-in initial version @init/op-1 on an empty board); merge a multi-parent frontier first.",
+        "Writes a branch-group control record, automatically creates a new collaboration group (id derived as group:<branch-record-id>) and switches this end to it; subsequent writes continue from the target version. This is the only way to leave the current group — there is no ungrouped state. By default originGroupId is the current group, so origin followers migrate to the new group along the successor chain; with --detach originGroupId is null and followers do not migrate. Omitting the version is only allowed with --detach and uses the unique current write version (the built-in initial version @init on an empty board); merge a multi-parent frontier first.",
       flag: {
         detach: "Also auto-creates and switches to a new group, but with originGroupId null; origin followers do not migrate",
       },

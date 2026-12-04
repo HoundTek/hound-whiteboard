@@ -132,7 +132,7 @@ describe("CLI 查询命令", () => {
       await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
       daemon = await startTestDaemon("inspect-test", dir, { source: "cli" });
       const { stdout: emptyOut } = await runCli(["history", "graph", "--path", dir]);
-      expect(emptyOut).toContain("● @init  init  -  [组：main（头）, 视图, 写入]");
+      expect(emptyOut).toContain("○ @init  init  -  [组：main（头）, 视图, 写入]");
 
       await runCli([
         "add",
@@ -156,9 +156,9 @@ describe("CLI 查询命令", () => {
 
       const { stdout } = await runCli(["history", "graph", "--path", dir]);
       expect(stdout).toContain("分组：main");
-      expect(stdout).toContain("● cli/op-3  undo  cli  [组：main（头）, 成员：cli, 视图, 写入]");
+      expect(stdout).toContain("○ cli/op-3  undo  cli  [组：main（头）, 成员：cli, 视图, 写入]");
       expect(stdout).toContain("○ cli/op-2  add-object  cli  [组：main, 已撤销]");
-      expect(stdout).toContain("● cli/op-1  add-object  cli  [组：main]");
+      expect(stdout).toContain("○ cli/op-1  add-object  cli  [组：main]");
       expect(stdout).toContain("重做栈：cli/op-2");
 
       const graph = await runCliJson(["history", "graph", "--path", dir]);

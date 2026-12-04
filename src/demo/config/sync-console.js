@@ -307,7 +307,7 @@ function installSyncConsole({ getBoard } = {}) {
     /**
      * 以类 lazygit 字符图打印共享历史 DAG（始终显示所有分支，不限于当前跟随组）
      * @description 经 queryHistory 取全部版本、queryGroups 取组 frontier 后在 UI 控制台直接渲染，
-     * 与 CLI graph 命令同一图形语义：最新版本在顶部，● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本；
+     * 与 CLI graph 命令同一图形语义：最新版本在顶部，○ 普通版本，◎ 多父合并版本，被 Undo 的白板操作标 [已撤销]；
      * 节点追加组标记（组成员标组名、frontier 头标头并列出组成员）。
      * @returns {void}
      */

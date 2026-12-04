@@ -33,6 +33,7 @@ import {
 import { canonicalJson } from "../kernel/utils/canonical-json.js";
 import { isValidChoiceName } from "../kernel/board/active-object-manager.js";
 import { formatHistoryDag } from "../kernel/hit/history-dag-text.js";
+import { detectGraphSymbols } from "./graph-symbols.js";
 import { runGraphTui } from "./graph-tui.js";
 
 /**
@@ -1037,6 +1038,7 @@ async function loadGraphView(session) {
       members: t("out.graphMembers"),
     },
     groups,
+    symbols: detectGraphSymbols(),
   });
   const body = graph.split("\n");
   if (history.redoStack.length > 0) {
@@ -1056,7 +1058,8 @@ async function loadGraphView(session) {
  *
  * @description
  * 与 tree 共用同一历史视图（queryHistory）与游标文案；图形渲染由 kernel 的
- * formatHistoryDag 承担，最新版本在顶部：● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本。
+ * formatHistoryDag 承担，最新版本在顶部：○ 普通版本，◎ 多父合并版本；被 Undo 的白板操作标 [已撤销]。
+ * 终端支持时（kitty/ghostty）自动切换平滑分支字形，HWB_GRAPH_SYMBOLS=box|branch 可强制覆盖。
  * 所有分支（含其他 follow group）一律入图，节点追加组标记（组成员标组名、frontier 头标头并列出组成员）。
  * --tui 进入交互式终端视图：定时轮询刷新，支持键盘与鼠标滚轮滚动。
  */
@@ -1097,6 +1100,7 @@ async function cmdGraph(session, _args, flags) {
       members: t("out.graphMembers"),
     },
     groups,
+    symbols: detectGraphSymbols(),
   });
   console.log(graph);
   if (history.redoStack.length > 0) {

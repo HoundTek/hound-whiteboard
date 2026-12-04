@@ -177,7 +177,7 @@ describe("debug-helper", () => {
     expect(graphEntry).toBeDefined();
 
     const text = graphEntry.args.find((arg) => typeof arg === "string");
-    expect(text).toContain("● ");
+    expect(text).toContain("○ ");
     expect(text).toContain("add-object");
     expect(text).toContain("组：main");
     expect(text).toContain("[组：main（头）, 成员：core, 视图, 写入]");

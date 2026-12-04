@@ -328,7 +328,7 @@ function logHitGraph(boardCore, boardApi) {
   const write = history.writeParentIds?.length > 0
     ? history.writeParentIds.join(", ")
     : "无";
-  const header = `hitGraph #${hitDumpSeq}: 共享历史 DAG 图（● 参与当前投影，○ 未参与，◆ 合并版本）\n分组：${history.groupId}；JoinCursor：${view}；writeParentIds：${write}\n`;
+  const header = `hitGraph #${hitDumpSeq}: 共享历史 DAG 图（○ 普通版本，◎ 合并版本，已撤销操作标 [已撤销]）\n分组：${history.groupId}；JoinCursor：${view}；writeParentIds：${write}\n`;
   const graph = formatHistoryDag(history.nodes, { groups: boardApi.queryGroups() });
   const redo = history.redoStack.length > 0
     ? `\n重做栈：${history.redoStack.map((entry) => entry.targetId).join(", ")}`

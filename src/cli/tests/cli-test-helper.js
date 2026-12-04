@@ -25,12 +25,16 @@ const CLI_PATH = fileURLToPath(new URL("../index.js", import.meta.url));
 /** 测试前 HWB_LANG 的原值（未设置则为 undefined，afterAll 据此还原） */
 let savedHwbLang;
 
+/** 测试前 HWB_GRAPH_SYMBOLS 的原值（未设置则为 undefined，afterAll 据此还原） */
+let savedHwbGraphSymbols;
+
 /**
  * 注册测试环境隔离钩子：注册表指向临时目录，避免子进程读到真实 daemon
  * @returns {void}
  *
  * @description
- * 同时把 CLI 子进程语言固定为中文（HWB_LANG），断言中文文案的测试不随运行环境 LANG 漂移。
+ * 同时把 CLI 子进程语言固定为中文（HWB_LANG），断言中文文案的测试不随运行环境 LANG 漂移；
+ * 历史图字形固定为 box（HWB_GRAPH_SYMBOLS），断言图区文本的测试不随运行终端漂移。
  */
 export function setupCliTestEnv() {
   beforeAll(() => {
@@ -40,6 +44,8 @@ export function setupCliTestEnv() {
     );
     savedHwbLang = process.env.HWB_LANG;
     process.env.HWB_LANG ??= "zh_CN";
+    savedHwbGraphSymbols = process.env.HWB_GRAPH_SYMBOLS;
+    process.env.HWB_GRAPH_SYMBOLS = "box";
   });
 
   afterAll(() => {
@@ -48,6 +54,11 @@ export function setupCliTestEnv() {
       delete process.env.HWB_LANG;
     } else {
       process.env.HWB_LANG = savedHwbLang;
+    }
+    if (savedHwbGraphSymbols === undefined) {
+      delete process.env.HWB_GRAPH_SYMBOLS;
+    } else {
+      process.env.HWB_GRAPH_SYMBOLS = savedHwbGraphSymbols;
     }
   });
 }

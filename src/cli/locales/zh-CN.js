@@ -408,7 +408,7 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       summary: "以类 lazygit 字符图打印共享历史 DAG（分支与合并结构）",
       usage: "history graph [--tui] [--daemon <名> | --path <板目录>] [--json]",
       description:
-        "最新版本在顶部，左侧为分支结构，右侧为 id、类型、来源与状态标记。节点字形：● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本；视图/写入 frontier 标 [视图]/[写入]。末尾打印可重做的 Undo。--tui 进入交互式终端视图：定时实时刷新，支持键盘与鼠标滚轮滚动，q 退出。",
+        "最新版本在顶部，左侧为分支结构，右侧为 id、类型、来源与状态标记。节点字形：○ 普通版本，◎ 多父合并版本；被 Undo 的白板操作标 [已撤销]；视图/写入 frontier 标 [视图]/[写入]。合并行的父版本按年龄升序排车道：较早分支在左直行，较晚分支在右分出水平臂。终端支持时（kitty/ghostty）自动切换平滑分支字形，HWB_GRAPH_SYMBOLS=box|branch 可强制覆盖。末尾打印可重做的 Undo。--tui 进入交互式终端视图：定时实时刷新，支持键盘与鼠标滚轮滚动，q 退出。",
       flag: {
         tui: "交互式终端视图：实时刷新，↑↓/jk 滚动、PgUp/PgDn 翻页、Home/End 首尾、鼠标滚轮滚动，q 退出",
       },
@@ -452,7 +452,7 @@ hwb history back --daemon board1`,
       usage:
         "history fork [版本id] [--detach] [--verbose] [--daemon <名> | --path <板目录>] [--autonomous] [--source <身份>] [--json]",
       description:
-        "写入一条 branch-group 控制记录，自动创建新协作组（组 id 为 group:<分支记录id>）并把当前端切换过去，后续写入从目标版本继续；这是离开当前组的唯一方式，不存在未分组状态。默认 originGroupId 为当前组，原组 follower 会沿 successor 链一起迁入新组；--detach 时 originGroupId 为 null，不迁移 follower。省略版本仅在 --detach 时允许，使用当前唯一写入版本（空板为内置初始版本 @init/op-1）；多父 frontier 需要先显式 merge。",
+        "写入一条 branch-group 控制记录，自动创建新协作组（组 id 为 group:<分支记录id>）并把当前端切换过去，后续写入从目标版本继续；这是离开当前组的唯一方式，不存在未分组状态。默认 originGroupId 为当前组，原组 follower 会沿 successor 链一起迁入新组；--detach 时 originGroupId 为 null，不迁移 follower。省略版本仅在 --detach 时允许，使用当前唯一写入版本（空板为内置初始版本 @init）；多父 frontier 需要先显式 merge。",
       flag: {
         detach: "同样自动创建新组并切换，但 originGroupId 为 null，不迁移原组 follower",
       },
