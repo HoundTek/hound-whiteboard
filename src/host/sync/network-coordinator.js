@@ -84,7 +84,7 @@ function createNetworkCoordinator(options) {
   const activityChannel = {};
   /**
    * 本通道已消费的远端分子预览水位
-   * @type {Map<string, {source: string, molId: string, seq: number, closed: boolean, groupId: ?string, baseParentIds: string[]}>}
+   * @type {Map<string, {source: string, molId: string, seq: number, closed: boolean, groupId: string, baseParentIds: string[]}>}
    */
   const remoteMolStates = new Map();
 
@@ -103,7 +103,9 @@ function createNetworkCoordinator(options) {
       molId,
       seq: Infinity,
       closed: true,
-      groupId: baseline.groupId !== undefined ? baseline.groupId : previous?.groupId,
+      groupId: typeof baseline.groupId === "string"
+        ? baseline.groupId
+        : previous?.groupId ?? "main",
       baseParentIds: Array.isArray(baseline.baseParentIds)
         ? [...baseline.baseParentIds]
         : [...(previous?.baseParentIds ?? [])],
@@ -305,7 +307,7 @@ function createNetworkCoordinator(options) {
 
   /**
    * 计算本端状态摘要
-   * @returns {{logSize: number, logHash: string, historyHash: string, objects: number, stateHash: string, derivedStateHash: string, layerHash: string, derivedLayerHash: string, fullResidency: boolean, openMols: number, groupId: ?string, viewOperationSetRoot: string}} 摘要
+   * @returns {{logSize: number, logHash: string, historyHash: string, objects: number, stateHash: string, derivedStateHash: string, layerHash: string, derivedLayerHash: string, fullResidency: boolean, openMols: number, groupId: string, viewOperationSetRoot: string}} 摘要
    */
   const localDigest = () => {
     const view = boardApi.queryViewDigest();
@@ -414,6 +416,7 @@ function createNetworkCoordinator(options) {
    */
   const trackRemoteMols = (source, data) => {
     if (data?.kind === "mol-begin" && typeof data.molId === "string") {
+      if (typeof data.groupId !== "string" || data.groupId.length === 0) return;
       const key = molMessageKey(source, data.molId);
       if (!remoteMolStates.has(key)) {
         remoteMolStates.set(key, {

@@ -151,12 +151,6 @@ describe("BoardApiRpc", () => {
         result: { groupId: "group:a/op-2", viewCursor: { key: "a/op-2" } },
       },
       {
-        invoke: () => boardApi.unfollowGroup(),
-        method: "unfollowGroup",
-        params: {},
-        result: { groupId: null, viewCursor: { key: "a/op-2" } },
-      },
-      {
         invoke: () => boardApi.refollowGroup("group:a/op-2"),
         method: "refollowGroup",
         params: { groupId: "group:a/op-2" },

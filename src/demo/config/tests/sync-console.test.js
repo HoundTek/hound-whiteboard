@@ -164,7 +164,6 @@ function makeFakeBoard() {
       groupId: "main",
     })),
     followGroup: jest.fn(async (groupId) => ({ groupId, viewCursor: { key: "core/op-4" } })),
-    unfollowGroup: jest.fn(async () => ({ groupId: null, viewCursor: { key: "core/op-4" } })),
     refollowGroup: jest.fn(async (groupId) => ({ groupId, viewCursor: { key: "core/op-4" } })),
     restoreVersion: jest.fn(async (id) => ({ restoreId: "core/op-9", targetVersionId: id })),
     returnToCurrent: jest.fn(async () => {}),
@@ -219,7 +218,6 @@ describe("hwb 调试与操作命令", () => {
       "hwb.createGroup(id?)",
       "hwb.merge(ids)",
       "hwb.follow(groupId)",
-      "hwb.unfollow()",
       "hwb.refollow(groupId)",
       "hwb.digest()",
       "hwb.reconnect()",
@@ -268,7 +266,6 @@ describe("hwb 调试与操作命令", () => {
     globalThis.hwb.createGroup();
     globalThis.hwb.merge(["core/op-1", "core/op-2"]);
     globalThis.hwb.follow("group:core/op-3");
-    globalThis.hwb.unfollow();
     globalThis.hwb.refollow("group:core/op-3");
     globalThis.hwb.restore("core/op-1");
     globalThis.hwb.current();
@@ -280,7 +277,6 @@ describe("hwb 调试与操作命令", () => {
     expect(api.createGroup).toHaveBeenCalledWith(undefined);
     expect(api.mergeVersions).toHaveBeenCalledWith(["core/op-1", "core/op-2"]);
     expect(api.followGroup).toHaveBeenCalledWith("group:core/op-3");
-    expect(api.unfollowGroup).toHaveBeenCalledTimes(1);
     expect(api.refollowGroup).toHaveBeenCalledWith("group:core/op-3");
     expect(api.restoreVersion).toHaveBeenCalledWith("core/op-1");
     expect(api.returnToCurrent).toHaveBeenCalledTimes(1);

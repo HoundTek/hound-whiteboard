@@ -19,7 +19,7 @@ function createRecord(id, options = {}) {
     time: options.time ?? 1,
     parentId: parentIds[0] ?? null,
     parentIds,
-    ...(options.groupId === undefined ? {} : { groupId: options.groupId }),
+    groupId: options.groupId === undefined ? "main" : options.groupId,
     ...(options.originGroupId === undefined ? {} : { originGroupId: options.originGroupId }),
   };
 }
@@ -68,7 +68,6 @@ describe("HistoryCursor", () => {
     const left = createRecord("a/op-2", { parentIds: [base.id], time: 2 });
     const right = createRecord("b/op-2", { parentIds: [base.id], time: 3 });
 
-    expect(context.cursor.following).toBe(true);
     expect(context.cursor.groupId).toBe("main");
     expect(context.cursor.getViewCursor().key).toBe(base.id);
     append(context, left);
@@ -115,7 +114,7 @@ describe("HistoryCursor", () => {
     expect(context.cursor.previewing).toBe(false);
   });
 
-  test("unfollow 冻结当前 frontier，refollow 精确恢复指定组而不重放 successor", () => {
+  test("refollow 精确加入指定组，其他组记录不推进当前视图", () => {
     const base = createRecord("main/op-1");
     const branch = createRecord("branch/op-1", {
       type: "branch-group",
@@ -138,19 +137,22 @@ describe("HistoryCursor", () => {
     expect(context.cursor.groupId).toBe("feature");
     expect(context.cursor.getWriteParentIds()).toEqual([branch.id]);
 
-    context.cursor.unfollow();
     const next = createRecord("branch/op-3", {
       groupId: "feature",
       parentIds: [branch.id],
       time: 4,
     });
     append(context, next);
-    expect(context.cursor.following).toBe(false);
-    expect(context.cursor.getWriteParentIds()).toEqual([branch.id]);
-    expect(context.cursor.getViewCursor().key).toBe(branch.id);
+    expect(context.cursor.groupId).toBe("feature");
+    expect(context.cursor.getWriteParentIds()).toEqual([next.id]);
+    expect(context.cursor.getViewCursor().key).toBe(next.id);
 
-    context.cursor.refollow("feature");
-    expect(context.cursor.following).toBe(true);
+    const other = createRecord("other/op-1", {
+      groupId: "other",
+      parentIds: [next.id],
+      time: 5,
+    });
+    append(context, other);
     expect(context.cursor.groupId).toBe("feature");
     expect(context.cursor.getWriteParentIds()).toEqual([next.id]);
     expect(context.cursor.getViewCursor().key).toBe(next.id);

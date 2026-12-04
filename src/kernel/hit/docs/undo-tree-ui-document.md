@@ -24,7 +24,7 @@
 
 后继点是当前点的子节点中，本端最近一次沿焦点链浏览过的节点。一个节点可以有多个子节点，后继点只记录本地展示选择。
 
-该术语与 Follow Group 的 successor 不同。后者描述 branch group 的迁移关系，不能用来决定个人的焦点链。
+该术语与 Follow Group 的 successor 不同。后者是 group 之间的迁移关系，只由 `branch-group.originGroupId` 建立：`branchFromVersion` / `history fork` 产生 successor，`createGroup` / `history fork --detach` 不产生。它不能用来决定个人的焦点链，也与版本 DAG 的 `parentIds` 父子边无关。
 
 ### 焦点链 (focus chain)
 
@@ -107,7 +107,7 @@ VIP 的删除不删除对应版本或操作记录。
 >
 > 本章描述前端显示缓存的设计目标 [todo]。它不是板目录的持久化格式，也不要求新增一套历史数据库。
 
-显示数据来自 `queryHistory()` 返回的 `versions`、`nodes`、`viewCursor`、`writeParentIds` 与 `previewing`。真实版本使用 versionId 作为键；多父显示位置使用 JoinCursor.key；合成尝试节点使用独立的本地 id。
+显示数据来自 `queryHistory()` 返回的 `versions`、`nodes`、`viewCursor`、`writeParentIds` 与 `previewing`。节点带 `groupId`、`inView` 与 `active`。真实版本使用 versionId 作为键；多父显示位置使用 JoinCursor.key；合成尝试节点使用独立的本地 id。
 
 显示分块分为两类：
 
@@ -133,7 +133,7 @@ VIP 的删除不删除对应版本或操作记录。
 
 以 `queryHistory()` 为唯一历史查询入口，显示真实 DAG、逻辑当前点和本地焦点链。多父位置显示为一个逻辑游标，需要时可以展开其父版本。
 
-不得把 `active` 解释为“版本已被删除”。它只表示操作是否参与当前视图投影。
+不得把 `active` 解释为“版本已被删除”。`inView` 表示版本是否属于当前视图；白板操作的 `active` 只表示是否参与当前视图投影，控制记录为 null。视图外节点应标为“不在当前视图”，不能标成“已撤销”。
 
 ### 节点菜单
 
@@ -164,7 +164,7 @@ VIP 的删除不删除对应版本或操作记录。
 
 kernel 保存共享 OperationLog 与 History DAG，每个节点记录 source 和真实父版本，全部已接收操作均可溯源。
 
-不同用户可以在同一 follow group 中实时看到同一逻辑视图，也可以退出组、预览旧版本或从旧版本建立新组。当前点、焦点链、尝试、VIP 和显示分块是本地导航状态；协作一致性由操作记录、Follow Group 与同步层定义，见[历史 DAG 文档](history-document.md)和[同步层文档](../../../host/sync/docs/sync-document.md)。
+不同用户可以在同一 follow group 中实时看到同一逻辑视图，也可以创建独立组、预览旧版本或从旧版本建立新组。当前点、焦点链、尝试、VIP 和显示分块是本地导航状态；协作一致性由操作记录、Follow Group 与同步层定义，见[历史 DAG 文档](history-document.md)和[同步层文档](../../../host/sync/docs/sync-document.md)。
 
 ## hit 与 ham
 

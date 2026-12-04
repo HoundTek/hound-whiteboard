@@ -177,7 +177,7 @@ flowchart BT
 - `history-projection.js`：以操作集计算纯数据板面；增量合并只处理对象及其层序依赖闭包。
 - `join-cursor.js`：由真实 frontier 派生单逻辑游标，多父 Join 不占日志记录。
 - `follow-group-registry.js`：按 groupId 维护真实 head frontier、branch successor 与组游标。
-- `history-cursor.js` / `version-checkpoint-store.js`：本端 following/group/view/write cursor 与可淘汰的版本检查点。
+- `history-cursor.js` / `version-checkpoint-store.js`：本端 group/view/write cursor 与可淘汰的版本检查点。
 
 详见 [历史 DAG 内核文档](../kernel/hit/docs/history-document.md)、[操作文档](../kernel/hit/docs/operation-document.md)、[本地历史导航文档](../kernel/hit/docs/history-navigation-document.md)和[时间回溯树 UI 文档](../kernel/hit/docs/undo-tree-ui-document.md)。
 

@@ -223,7 +223,7 @@ describe("会话恢复", () => {
     expect(b.getObjectById("demo/1").data.points).toHaveLength(5);
   });
 
-  test("unfollow 不随板持久化，重开默认跟随 main 且不带回未分组快照", async () => {
+  test("当前组选择不随板持久化，重开默认 main 且不带回其他组快照", async () => {
     const store = await setup();
     const boardCore = createBoard({ source: "test" });
     const api = new BoardApi(boardCore);
@@ -234,25 +234,23 @@ describe("会话恢复", () => {
     });
     journaler.attach();
     await createStaticStroke(api, "demo/main", 100);
-    await api.unfollowGroup();
+    const detached = await api.createGroup();
     await createStaticStroke(api, "demo/free", 200);
     expect(api.queryHistory()).toMatchObject({
-      following: false,
-      groupId: null,
-      writeParentIds: ["test/op-2"],
+      groupId: detached.groupId,
+      writeParentIds: ["test/op-3"],
     });
-    expect(boardCore.operationLog.get("test/op-2").groupId).toBeNull();
+    expect(boardCore.operationLog.get("test/op-3").groupId).toBe(detached.groupId);
     await journaler.flush();
     await journaler.detach();
 
     const { boardCore: reopenedCore, api: reopenedApi } = await openSession(store);
 
-    expect(reopenedCore.operationLog.get("test/op-2")).toMatchObject({
-      groupId: null,
-      parentIds: ["test/op-1"],
+    expect(reopenedCore.operationLog.get("test/op-3")).toMatchObject({
+      groupId: detached.groupId,
+      parentIds: ["test/op-2"],
     });
     expect(reopenedApi.queryHistory()).toMatchObject({
-      following: true,
       groupId: "main",
       writeParentIds: ["test/op-1"],
       previewing: false,
@@ -262,7 +260,7 @@ describe("会话恢复", () => {
     expect(reopenedApi.queryStateHash()).toBe(reopenedApi.queryDerivedStateHash());
   });
 
-  test("启动调和保留未提交创建修改删除并清理可证明的 unfollow 快照", async () => {
+  test("启动调和保留未提交创建修改删除并清理可证明的异组快照", async () => {
     const store = await setup();
     const boardCore = createBoard({ source: "test" });
     const api = new BoardApi(boardCore);
@@ -274,7 +272,7 @@ describe("会话恢复", () => {
     journaler.attach();
     await createStaticStroke(api, "demo/modify", 100);
     await createStaticStroke(api, "demo/delete", 200);
-    await api.unfollowGroup();
+    await api.createGroup();
     await createStaticStroke(api, "demo/committed-free", 300);
     api.createObject("StrokeObject", {
       id: "demo/draft",
@@ -292,7 +290,7 @@ describe("会话恢复", () => {
     await journaler.detach();
 
     const session = await store.loadAll();
-    expect(session.records).toHaveLength(4);
+    expect(session.records).toHaveLength(5);
     expect(session.records.filter((record) =>
       record.type === "modify-object" || record.type === "delete-object"
     )).toHaveLength(0);
@@ -327,7 +325,7 @@ describe("会话恢复", () => {
     });
     journaler.attach();
     await createStaticStroke(api, "demo/deleted", 100);
-    await api.unfollowGroup();
+    await api.createGroup();
     await api.deleteObjects(["demo/deleted"]);
     await journaler.flush();
     await journaler.detach();

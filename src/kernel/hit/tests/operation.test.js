@@ -80,24 +80,14 @@ describe("follow group 元数据", () => {
     expect(record.groupId).toBe("main");
   });
 
-  test("显式 null 表示未分组本地工作并可 JSON 往返", () => {
-    const record = createRedoOperation({
-      ...BASE_FIELDS,
-      groupId: null,
-      targetUndoId: "alice/op-2",
-    });
-    expect(record.groupId).toBeNull();
-    expect(JSON.parse(JSON.stringify(record))).toEqual(record);
-  });
-
-  test("非法 groupId 被拒绝", () => {
+  test("groupId null 或缺失被拒绝", () => {
     const record = createRedoOperation({
       ...BASE_FIELDS,
       targetUndoId: "alice/op-2",
     });
-    for (const groupId of ["", 1, {}, []]) {
+    for (const groupId of [null, undefined, "", 1, {}, []]) {
       expect(validateOperation({ ...record, groupId })).toContain(
-        "groupId 必须是非空字符串或 null",
+        "groupId 必须是非空字符串",
       );
     }
   });

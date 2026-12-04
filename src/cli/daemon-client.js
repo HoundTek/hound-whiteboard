@@ -193,7 +193,6 @@ async function createRpcSession({ url, token, source, rootPath }) {
       restoreVersion: (versionId) => invoke("restoreVersion", { versionId }),
       returnToCurrent: () => invoke("returnToCurrent", {}),
       followGroup: (groupId) => invoke("followGroup", { groupId }),
-      unfollowGroup: () => invoke("unfollowGroup", {}),
       refollowGroup: (groupId) => invoke("refollowGroup", { groupId }),
       hitTest: (range, mode) => invoke("hitTest", { range, mode }),
       queryChunkObjects: (chunkIds) =>

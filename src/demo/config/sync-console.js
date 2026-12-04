@@ -25,7 +25,7 @@ const RELOAD_DESTROY_TIMEOUT_MS = 3000;
  *
  * @description
  * 同步配置命令：setRelay / setSource / setBoard（设置后自动刷新）、status（只读打印）、off（清除配置回离线）。
- * 操作命令：undo / redo；历史命令：history / preview / branch / createGroup / merge / follow / unfollow / refollow / restore / current。
+ * 操作命令：undo / redo；历史命令：history / preview / branch / createGroup / merge / follow / refollow / restore / current。
  * 调试命令：digest / repair / reconnect 与调试工具全套查询
  * （chunkLoad / chunks / objectLoad / objects / aom / hit / board / viewport / devices）。
  * help 打印全部命令用法。重复安装不覆盖已有 hwb。
@@ -231,7 +231,6 @@ function installSyncConsole({ getBoard } = {}) {
   hwb.createGroup(id?)         从指定或当前唯一版本创建独立协作组，不迁移 origin follower
   hwb.merge(ids)               将当前 frontier 与指定版本合并为一条 merge-version
   hwb.follow(groupId)          跟随指定组及其确定性 successor 链
-  hwb.unfollow()               退出分组并冻结当前写入视图
   hwb.refollow(groupId)        精确跟随指定组，不重放既有 successor
   hwb.restore(id)              在当前写入位置追加恢复版本记录
   hwb.current()                退出预览并返回当前写入视图（不改变 follow 状态）
@@ -363,18 +362,6 @@ function installSyncConsole({ getBoard } = {}) {
     follow(groupId) {
       invoke("follow", async (api) => {
         const result = await api.followGroup(groupId);
-        notifyHitChanged(boardOf());
-        return result;
-      });
-    },
-
-    /**
-     * 退出分组并冻结当前写入视图
-     * @returns {void}
-     */
-    unfollow() {
-      invoke("unfollow", async (api) => {
-        const result = await api.unfollowGroup();
         notifyHitChanged(boardOf());
         return result;
       });

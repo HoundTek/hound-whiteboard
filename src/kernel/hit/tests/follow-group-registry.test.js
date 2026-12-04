@@ -18,7 +18,7 @@ function createRecord(id, options = {}) {
     time: options.time ?? 1,
     parentId: parentIds[0] ?? null,
     parentIds,
-    ...(options.groupId === undefined ? {} : { groupId: options.groupId }),
+    groupId: options.groupId === undefined ? "main" : options.groupId,
     ...(options.originGroupId === undefined ? {} : { originGroupId: options.originGroupId }),
   };
 }
@@ -177,18 +177,25 @@ describe("FollowGroupRegistry", () => {
     ]);
   });
 
-  test("缺 groupId 的旧记录归入 main，groupId null 不推进任何组", () => {
+  test("groupId null 或缺失被注册表拒绝", () => {
     const base = createRecord("main/op-1");
-    const ungrouped = createRecord("free/op-1", {
+    const nullGroup = createRecord("free/op-1", {
       groupId: null,
       parentIds: [base.id],
       time: 2,
     });
+    const missingGroup = {
+      id: "free/op-2",
+      type: "add-object",
+      source: "free",
+      time: 3,
+      parentId: base.id,
+      parentIds: [base.id],
+    };
     const context = createContext([base]);
-    append(context, ungrouped);
 
-    expect(context.registry.getHeadIds("main")).toEqual([base.id]);
-    expect(context.registry.listGroups().map((group) => group.groupId)).toEqual(["main"]);
+    expect(() => context.registry.applyRecord(nullGroup)).toThrow("缺少有效 groupId");
+    expect(() => context.registry.applyRecord(missingGroup)).toThrow("缺少有效 groupId");
   });
 
   test("successor 按 compareRecords 选择且各 branch 可独立继续写入", () => {

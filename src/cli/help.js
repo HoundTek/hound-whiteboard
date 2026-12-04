@@ -282,12 +282,6 @@ const TOPICS = [
     flags: [...TARGETING, f("exact"), f("verbose"), f("json")],
   },
   {
-    name: "history.leave",
-    key: "historyLeave",
-    group: "history",
-    flags: [...TARGETING, f("verbose"), f("json")],
-  },
-  {
     name: "history.status",
     key: "historyStatus",
     group: "history",

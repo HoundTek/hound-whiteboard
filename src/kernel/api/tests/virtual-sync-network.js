@@ -20,8 +20,7 @@ import { BoardCore } from "../../board/board-core.js";
 /**
  * 端视图快照
  * @typedef {Object} VirtualPeerSnapshot
- * @property {?string} groupId - 当前跟随组
- * @property {boolean} following - 是否处于跟随状态
+ * @property {string} groupId - 当前跟随组
  * @property {boolean} previewing - 是否处于只读预览
  * @property {string} viewKey - 当前展示游标 key
  * @property {string[]} writeParentIds - 下一笔写入的父版本
@@ -270,7 +269,6 @@ function createVirtualSyncNetwork(options = {}) {
     const history = peer.api.queryHistory();
     return {
       groupId: history.groupId,
-      following: history.following,
       previewing: history.previewing,
       viewKey: history.viewCursor.key,
       writeParentIds: [...history.writeParentIds],

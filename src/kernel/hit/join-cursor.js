@@ -12,7 +12,7 @@ import { canonicalJson } from "../utils/canonical-json.js";
 /**
  * 汇合写入游标
  * @typedef {Object} JoinCursor
- * @property {?string} groupId - 所属 follow group id；null 表示未分组本地视图
+ * @property {string} groupId - 所属 follow group id
  * @property {string[]} parentIds - 排序去重后的真实父版本 id
  * @property {string} key - 单父时复用版本 id，其余情况按 group 与父列表派生
  * @property {PersistentOperationSet} operationSet - 真实父版本操作集合的并集
@@ -21,10 +21,14 @@ import { canonicalJson } from "../utils/canonical-json.js";
 
 /**
  * 创建汇合写入游标
- * @param {{groupId?: ?string, parentIds?: string[], historyGraph: import("./history-graph.js").HistoryGraph}} options - 所属组（null 表示未分组本地视图）、父版本 frontier 与历史图
+ * @param {{groupId?: string, parentIds?: string[], historyGraph: import("./history-graph.js").HistoryGraph}} options - 所属组、父版本 frontier 与历史图
  * @returns {JoinCursor} 不可变汇合游标
+ * @throws {Error} groupId 不是非空字符串时抛出
  */
 function createJoinCursor({ groupId = "main", parentIds = [], historyGraph }) {
+  if (typeof groupId !== "string" || groupId.length === 0) {
+    throw new Error("JoinCursor 需要非空 groupId");
+  }
   const normalizedParentIds = [...new Set(parentIds)].sort();
   let operationSet = new PersistentOperationSet();
   for (const parentId of normalizedParentIds) {

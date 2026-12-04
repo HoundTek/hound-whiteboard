@@ -778,7 +778,7 @@ class BoardApiRpc {
   /**
    * 将当前写入 frontier 与显式版本合并为一条真实历史版本
    * @param {string[]} versionIds - 显式合并的版本 id
-   * @returns {Promise<{mergeId: string, parentIds: string[], groupId: ?string}>} 合并结果
+   * @returns {Promise<{mergeId: string, parentIds: string[], groupId: string}>} 合并结果
    */
   async mergeVersions(versionIds) {
     return this.#call("mergeVersions", { versionIds });
@@ -791,14 +791,6 @@ class BoardApiRpc {
    */
   async followGroup(groupId) {
     return this.#call("followGroup", { groupId });
-  }
-
-  /**
-   * 退出 follow group 并冻结当前写入视图
-   * @returns {Promise<{groupId: null, viewCursor: Object}>} 未分组状态与冻结游标
-   */
-  async unfollowGroup() {
-    return this.#call("unfollowGroup", {});
   }
 
   /**

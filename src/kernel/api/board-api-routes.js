@@ -123,14 +123,6 @@ const BOARD_API_ROUTES = {
   },
 
   /**
-   * 退出 follow group 并冻结当前写入视图
-   */
-  unfollowGroup: {
-    invoke: (api) => api.unfollowGroup(),
-    flush: "sync",
-  },
-
-  /**
    * 精确跟随指定组而不重放既有 successor
    */
   refollowGroup: {

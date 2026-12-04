@@ -137,18 +137,18 @@ describe("版本提交协议", () => {
     const record = committer.commitAdd({
       ...addEffect("obj-3"),
       parentIds: [second.id, first.id],
-      groupId: null,
+      groupId: "feature",
     });
 
     expect(observedEffect).toMatchObject({
       parentIds: [second.id, first.id],
-      groupId: null,
+      groupId: "feature",
     });
     expect(record).toMatchObject({
       type: "add-object",
       parentId: second.id,
       parentIds: [second.id, first.id],
-      groupId: null,
+      groupId: "feature",
     });
     expect(types(log)).toEqual(["add-object", "add-object", "add-object"]);
   });
@@ -166,12 +166,21 @@ describe("版本提交协议", () => {
 
     const merge = committer.commitMerge({
       parentIds: [second.id, first.id, second.id],
-      groupId: null,
+      groupId: "feature",
     });
 
     expect(merge.parentIds).toEqual([first.id, second.id]);
     expect(merge.parentId).toBe(first.id);
-    expect(merge.groupId).toBeNull();
+    expect(merge.groupId).toBe("feature");
+  });
+
+  test("commit 拒绝 null 或空 groupId", () => {
+    const { log, committer } = setup();
+    for (const groupId of [null, ""]) {
+      expect(() => committer.commitAdd({ ...addEffect("obj-null"), groupId }))
+        .toThrow("groupId 必须是非空字符串");
+    }
+    expect(log.size).toBe(0);
   });
 
   test("commitBranchGroup 用待分配记录 id 派生新组并父接目标版本", () => {

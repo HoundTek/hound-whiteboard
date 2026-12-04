@@ -224,13 +224,6 @@ class BoardApi {
   #lastHistoryViewSignature;
 
   /**
-   * 远端记录写入日志的嵌套深度
-   * @type {number}
-   * @private
-   */
-  #remoteRecordDepth = 0;
-
-  /**
    * 独立只读预览 BoardCore
    * @type {BoardCore|null}
    * @private
@@ -268,7 +261,7 @@ class BoardApi {
    * 进行中的增量式分子表
    * @description molId -> 分子状态（supraKey 归属、逐对象 before 快照与序列水位）；
    * amend 流的唯一载体，endMol 物化或 abortMol 丢弃后移除。原子（帧增量）永不落盘。
-   * @type {Map<string, { supraKey: ?string, create: boolean, objects: Map<string, { before: ?Object, create: ?Object }>, seq: number, history: Array<{seq: number, entries: Object[]}>, groupId: ?string, baseParentIds: string[] }>}
+   * @type {Map<string, { supraKey: ?string, create: boolean, objects: Map<string, { before: ?Object, create: ?Object }>, seq: number, history: Array<{seq: number, entries: Object[]}>, groupId: string, baseParentIds: string[] }>}
    * @private
    */
   #mols = new Map();
@@ -311,7 +304,6 @@ class BoardApi {
     this.#historyCursor = new HistoryCursor({
       historyGraph: this.#historyGraph,
       registry: this.#followGroupRegistry,
-      source: boardCore.hitCommitter.source,
     });
     this.#lastHistoryViewSignature = this.#currentHistoryViewSignature();
     this.#projection = new BoardProjection(boardCore, {
@@ -334,7 +326,7 @@ class BoardApi {
       const previousOperationSet = this.#historyCursor.getOperationSet();
       this.#historyGraph.applyRecord(record);
       this.#followGroupRegistry.applyRecord(record);
-      this.#historyCursor.advanceLocal(record, { local: this.#remoteRecordDepth === 0 });
+      this.#historyCursor.advanceLocal(record);
       const operationSet = this.#historyCursor.getOperationSet();
       const groupChanged = previousGroupId !== this.#historyCursor.groupId;
       if (groupChanged) {
@@ -371,7 +363,7 @@ class BoardApi {
    * @param {string} recordId - 新记录 id
    * @param {string} source - 记录来源
    * @param {Object} [effect={}] - 效果摘要，可显式指定 parentIds 与 groupId
-   * @returns {{parentIds: string[], groupId: ?string, operationSetRoot: string, sourceWatermark: Object<string, number>}} 版本上下文
+   * @returns {{parentIds: string[], groupId: string, operationSetRoot: string, sourceWatermark: Object<string, number>}} 版本上下文
    * @private
    */
   #versionContextFor(recordId, source, effect = {}) {
@@ -939,7 +931,7 @@ class BoardApi {
 
   /**
    * 查询本端未闭合的增量式分子清单（断线重连对账用）
-   * @returns {Array<{ molId: string, source: string, groupId: ?string, baseParentIds: string[], supraKey: ?string, create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }> }>} 未闭合分子清单
+   * @returns {Array<{ molId: string, source: string, groupId: string, baseParentIds: string[], supraKey: ?string, create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }> }>} 未闭合分子清单
    */
   queryOpenMols() {
     const list = [];
@@ -965,7 +957,7 @@ class BoardApi {
    * 取指定分子在给定 seq 水位之后的 amend 段（断线重连对账重发用）
    * @param {string} molId - 分子 id
    * @param {number} [sinceSeq=0] - 对端已持有的 seq 水位
-   * @returns {?{ molId: string, source: string, groupId: ?string, baseParentIds: string[], supraKey: ?string, create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }>, amends: Array<{ seq: number, entries: Array<{ objectId: string, patch: Object }> }> }} 重发载荷；分子不存在时为 null
+   * @returns {?{ molId: string, source: string, groupId: string, baseParentIds: string[], supraKey: ?string, create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }>, amends: Array<{ seq: number, entries: Array<{ objectId: string, patch: Object }> }> }} 重发载荷；分子不存在时为 null
    */
   queryMolAmendSince(molId, sinceSeq = 0) {
     const mol = this.#mols.get(molId);
@@ -1918,13 +1910,12 @@ class BoardApi {
 
   /**
    * 导出可序列化的本地历史游标状态
-   * @returns {{following: boolean, groupId: ?string, viewCursor: Object, writeParentIds: string[], previewing: boolean}} 游标状态
+   * @returns {{groupId: string, viewCursor: Object, writeParentIds: string[], previewing: boolean}} 游标状态
    * @private
    */
   #queryCursorState() {
     const viewCursor = this.#historyCursor.getViewCursor();
     return {
-      following: this.#historyCursor.following,
       groupId: this.#historyCursor.groupId,
       viewCursor: {
         groupId: viewCursor.groupId,
@@ -2058,7 +2049,7 @@ class BoardApi {
   /**
    * 将当前写入 frontier 与显式版本合并为一条真实历史版本
    * @param {string[]} versionIds - 显式合并的版本 id
-   * @returns {Promise<{mergeId: string, parentIds: string[], groupId: ?string}>} 合并结果
+   * @returns {Promise<{mergeId: string, parentIds: string[], groupId: string}>} 合并结果
    */
   async mergeVersions(versionIds) {
     this.#assertWriteAllowed();
@@ -2087,21 +2078,6 @@ class BoardApi {
     this.#emitHistoryViewChanged();
     return {
       groupId: this.#historyCursor.groupId,
-      viewCursor: this.#queryCursorState().viewCursor,
-    };
-  }
-
-  /**
-   * 退出 follow group 并冻结当前写入视图
-   * @returns {Promise<{groupId: null, viewCursor: Object}>} 未分组状态与冻结游标
-   */
-  async unfollowGroup() {
-    this.#previewBoardCore = null;
-    this.#closeOpenMols();
-    this.#historyCursor.unfollow();
-    this.#emitHistoryViewChanged();
-    return {
-      groupId: null,
       viewCursor: this.#queryCursorState().viewCursor,
     };
   }
@@ -2173,6 +2149,7 @@ class BoardApi {
     const nodes = versions.map((version) => {
       const record = log.get(version.id);
       const whiteboard = record && WHITEBOARD_OPERATION_TYPES.includes(record.type);
+      const inView = operationSet.has(version.id);
       return {
         id: version.id,
         parentId: version.parentIds[0] ?? null,
@@ -2182,7 +2159,9 @@ class BoardApi {
         molId: record?.molId ?? null,
         supraId: record?.supraId ?? null,
         source: record?.source ?? null,
-        active: whiteboard ? active.get(version.id) === true : true,
+        groupId: record?.groupId ?? "main",
+        inView,
+        active: whiteboard ? inView && active.get(version.id) === true : null,
         isView: viewParentIds.includes(version.id),
         isWrite: writeParentIds.includes(version.id),
       };
@@ -2205,7 +2184,9 @@ class BoardApi {
         sourceWatermark: { ...version.sourceWatermark },
       })),
       nodes,
-      activeOperationIds: nodes.filter((node) => node.active && WHITEBOARD_OPERATION_TYPES.includes(log.get(node.id)?.type)).map((node) => node.id),
+      activeOperationIds: nodes
+        .filter((node) => node.active === true && WHITEBOARD_OPERATION_TYPES.includes(log.get(node.id)?.type))
+        .map((node) => node.id),
       redoStack,
       ...this.#queryCursorState(),
     };
@@ -2240,7 +2221,7 @@ class BoardApi {
 
   /**
    * 导出当前历史视图切换事件的负载
-   * @returns {{groupId: ?string, viewKey: string, viewOperationSetRoot: string, previewing: boolean}} 视图事件负载
+   * @returns {{groupId: string, viewKey: string, viewOperationSetRoot: string, previewing: boolean}} 视图事件负载
    * @private
    */
   #historyViewChangeEvent() {
@@ -2277,7 +2258,7 @@ class BoardApi {
 
   /**
    * 按本端日志重算 follow group 注册表与当前游标并同步派生投影
-   * @returns {{groupId: ?string, viewOperationSetRoot: string}} 重算后的视图摘要
+   * @returns {{groupId: string, viewOperationSetRoot: string}} 重算后的视图摘要
    */
   rebuildHistoryCursorFromLog() {
     this.#followGroupRegistry = new FollowGroupRegistry({
@@ -2292,7 +2273,7 @@ class BoardApi {
 
   /**
    * 查询同步与预览使用的当前视图摘要
-   * @returns {{groupId: ?string, viewOperationSetRoot: string}} 当前组与展示操作集根
+   * @returns {{groupId: string, viewOperationSetRoot: string}} 当前组与展示操作集根
    */
   queryViewDigest() {
     return {
@@ -3787,19 +3768,13 @@ class BoardApi {
 
   /**
    * 判断记录是否会物化进当前展示视图
-   * @description 视图跟随组时只物化同组记录；unfollow 或未分组记录只入共享日志。
-   * 与 HistoryCursor.advanceLocal 的推进口径一致（缺省 groupId 归 main）。
+   * @description 只有与当前组相同的记录才物化；其他组记录只入共享日志。
    * @param {import("../hit/operation.js").OperationRecord} record - 操作记录
    * @returns {boolean} 是否影响当前视图
    * @private
    */
   #affectsCurrentView(record) {
-    const cursor = this.#historyCursor;
-    if (!cursor.following) return false;
-    const recordGroupId = record.groupId === null
-      ? null
-      : record.groupId ?? "main";
-    return recordGroupId !== null && recordGroupId === cursor.groupId;
+    return record.groupId === this.#historyCursor.groupId;
   }
 
   /**
@@ -3826,32 +3801,27 @@ class BoardApi {
         group.push(record);
       }
     }
-    this.#remoteRecordDepth += 1;
-    try {
-      for (const group of groups) {
-        for (const record of group) {
-          const errors = log.append(record);
-          if (errors.length > 0) {
-            throw new Error(errors.join("；"));
-          }
-          boardCore.hitCommitter.observeRemoteTime(record);
-          // 远端 add-object 推进对象 id 计数（单调取大）：
-          // 同 source 双写端（GUI 直连 + daemon 托管的 CLI add）各自从计数续号，
-          // 不推进则 daemon 侧从 0 分配与 GUI 已创建对象撞号
-          if (record.type === "add-object") {
-            const objectId = record?.payload?.objectId;
-            if (typeof objectId === "string") {
-              const slash = objectId.lastIndexOf("/");
-              const seq = Number(objectId.slice(slash + 1));
-              if (slash > 0 && Number.isInteger(seq)) {
-                boardCore.reportObjectIdCounter(objectId.slice(0, slash), seq);
-              }
+    for (const group of groups) {
+      for (const record of group) {
+        const errors = log.append(record);
+        if (errors.length > 0) {
+          throw new Error(errors.join("；"));
+        }
+        boardCore.hitCommitter.observeRemoteTime(record);
+        // 远端 add-object 推进对象 id 计数（单调取大）：
+        // 同 source 双写端（GUI 直连 + daemon 托管的 CLI add）各自从计数续号，
+        // 不推进则 daemon 侧从 0 分配与 GUI 已创建对象撞号
+        if (record.type === "add-object") {
+          const objectId = record?.payload?.objectId;
+          if (typeof objectId === "string") {
+            const slash = objectId.lastIndexOf("/");
+            const seq = Number(objectId.slice(slash + 1));
+            if (slash > 0 && Number.isInteger(seq)) {
+              boardCore.reportObjectIdCounter(objectId.slice(0, slash), seq);
             }
           }
         }
       }
-    } finally {
-      this.#remoteRecordDepth -= 1;
     }
     // 链过渡可能含远程 choose/unchoose 效果：合批冲刷一次变更通知
     this.#flushRemoteChoicesNotification();

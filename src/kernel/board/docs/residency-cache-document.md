@@ -2,9 +2,19 @@
 
 ## 概述
 
-`OwnerResidencyCache` 是 owner（当前为 daemon）部分驻留时的区块工作集。它以区块为粒度持有对象实例：区块被 FULL 持有时其静态图全部节点驻留，释放后按覆盖计数驱逐对象。磁盘正确性由 journaler 的驻留无关活性判定（K2）与回放/写边前的共驻留（K3）保证，缓存只负责内存窗口。
+`OwnerResidencyCache` 是 owner（当前为 daemon）部分驻留时的区块工作集。它以区块为粒度持有对象实例：区块被 FULL 持有时其静态图全部节点驻留，释放后按覆盖计数驱逐对象。缓存只负责内存窗口；磁盘正确性由两条不变量保证，见下文「正确性不变量」。
 
 模块：`src/kernel/board/residency-cache.js`。
+
+## 正确性不变量
+
+### 驻留无关活性判定
+
+journaler 判断对象是否存活时，以板内已知对象集合为准（覆盖索引、已载区块静态图节点与驻留对象的并集），不以对象当前是否驻留为准。部分驻留驱逐对象后，对象文件仍应保留；真正删除只走显式删除队列与 trash 状态。见 `src/kernel/store/journaler.js` 与 `BoardCore.getKnownObjectIds()`。
+
+### 回放/写边前的共驻留
+
+应用远端记录、undo/redo 回放或写层位边前，必须先确保记录点名的区块/对象已驻留并校验：区块静态图存在，当前视图内 MODIFY 的目标对象在内存或 trash。未满足时在写日志前失败。见 `BoardApi.#ensureRecordsCoResident` / `#assertRecordsCoResident` 与 `invokeBoardApiRoute`。
 
 ## 接口
 

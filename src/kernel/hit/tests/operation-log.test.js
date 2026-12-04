@@ -61,6 +61,15 @@ describe("追加", () => {
     expect(log.size).toBe(0);
   });
 
+  test("groupId null、缺失或空串被拒绝", () => {
+    const log = new OperationLog();
+    for (const groupId of [null, undefined, ""]) {
+      const errors = log.append({ ...makeRecord("alice", 1, 100), groupId });
+      expect(errors).toContain("groupId 必须是非空字符串");
+    }
+    expect(log.size).toBe(0);
+  });
+
   test("序号跳跃被拒绝", () => {
     const log = new OperationLog();
     const errors = log.append(makeRecord("alice", 2, 100));

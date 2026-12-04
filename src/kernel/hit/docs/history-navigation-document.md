@@ -7,7 +7,7 @@
 - OperationLog 与 HistoryGraph 保存全部已接收操作和分支。
 - 当前画布由当前 viewCursor.operationSet 决定，不选择某个全局 HEAD。
 - `groupId` 标识协作视图；view/write cursor 是本地状态，不要求不同组的视图一致。
-- preview、branch、merge、follow/unfollow/refollow 与 current 是不同动作。
+- preview、branch、createGroup、merge、follow/refollow 与 current 是不同动作。
 
 ## 预览与返回
 
@@ -19,11 +19,11 @@
 
 `branchFromVersion(versionId)` 创建新的 branch group 并写入 `branch-group` 控制记录。新 group 以 branch 记录为 head，后续记录从该记录继续，不会误含目标版本之后的无关操作。
 
-origin group 的追随者一起进入新组。未分组状态 branch 的 origin 为 null，不会把 main followers 一并迁走。branch 前会闭合本端在途 mol。
+successor 只由 `branch-group.originGroupId` 建立，与版本 `parentIds` 无关：branch 记录的 `parentIds` 指向目标版本，`originGroupId` 才决定组后继。完整定义见[历史 DAG 文档的 Group successor](history-document.md#group-successor)。`branchFromVersion` 缺省 `originGroupId` 为当前组，新组成为当前组的直接 successor，origin group 的 follower 收到记录后一起进入新组；`createGroup` 固定 `originGroupId:null`，新组不进入 successor 链，不会把 main followers 一并迁走，其他端需显式 refollow。branch 前会闭合本端在途 mol。
 
 普通 Undo 不会自动创建 branch group；需要另起写入路径时显式调用 branch。
 
-`createGroup(versionId?)` 也写入 branch-group，但固定 `originGroupId:null`，因此原组追随者不会自动迁移，其他端可显式 refollow 新组。省略 versionId 时使用当前唯一写入版本；多父 frontier 需要先显式 merge。它适合把当前本地工作变成可共享的新组，与 unfollow 的私有未分组状态不同。
+`createGroup(versionId?)` 也写入 branch-group，但固定 `originGroupId:null`，因此新组不是任何组的 successor，原组追随者不会自动迁移，其他端可显式 refollow 新组。省略 versionId 时使用当前唯一写入版本；多父 frontier 需要先显式 merge。它是离开当前组并继续写入的入口：画布内容保持不变，后续记录落到新组。
 
 demo 对应 `hwb.createGroup(id?)`，CLI 对应 `history fork --detach [版本id]`。
 
@@ -31,15 +31,15 @@ demo 对应 `hwb.createGroup(id?)`，CLI 对应 `history fork --detach [版本id
 
 `mergeVersions(versionIds)` 将当前 writeParentIds 与显式版本去重合并，写一条真实 `merge-version`。普通并发写入和派生 Join Cursor 不产生 merge-version。
 
-merge 不改变 following/group。它可以把未分组工作带入组视图，但只有收到该 merge 的端才显示汇合效果。demo 对应 `hwb.merge(ids)`。
+merge 不改变当前 group。它可以把其他组的工作带入组视图，但只有收到该 merge 的端才显示汇合效果。demo 对应 `hwb.merge(ids)`。
 
 ## 追随与退出
 
 - `followGroup(groupId)` 沿确定性 successor 链选择最终组。
-- `unfollowGroup()` 退出当前组，冻结当前视图；本端未分组记录推进本地视图，其他端记录不自动进入。
-- `refollowGroup(groupId)` 精确加入指定组，不重放旧 successor，也不自动合并未分组工作。
+- `createGroup(versionId?)` 从指定或当前唯一写入版本创建独立组并跟随；新组 `originGroupId` 为 null，不进入 successor 链。
+- `refollowGroup(groupId)` 精确加入指定组，不重放旧 successor，也不自动合并其他组的工作；后续新 branch 事件仍可能按 successor 规则迁移。
 
-demo 对应 `hwb.follow(groupId)`、`hwb.unfollow()`、`hwb.refollow(groupId)`。
+demo 对应 `hwb.follow(groupId)`、`hwb.createGroup(id?)`、`hwb.refollow(groupId)`。
 
 ## Join Cursor 与写入父集合
 
@@ -57,12 +57,12 @@ group 可以有多个并发 head。`JoinCursor` 把真实 frontier 表示为一�
 `queryHistory()` 返回可序列化数据：
 
 - `versions`：真实版本的 id、parentIds、operationSetRoot、operationIds、sourceWatermark。
-- `nodes`：用于缩进 DAG 展示的父子关系、深度、类型、active、isView、isWrite。
+- `nodes`：用于缩进 DAG 展示的父子关系、深度、类型、groupId、inView、active、isView、isWrite；`active` 只对白板操作有意义，控制记录为 null。
 - `activeOperationIds`：当前视图仍参与投影的白板操作。
 - `redoStack`：本端可重做的 Undo 及其目标。
-- `following`、`groupId`、`viewCursor`、`writeParentIds`、`previewing`。
+- `groupId`、`viewCursor`、`writeParentIds`、`previewing`；`groupId` 始终是非空字符串。
 
-CLI `tree` 与 demo `hwb.history()` 共用这份数据。active 只表示操作是否参与当前视图投影，不表示 DAG 节点是否存在；被 Undo 或被其他组遮盖的操作仍留在完整历史中。
+CLI `tree` 与 demo `hwb.history()` 共用这份数据。`inView` 表示版本是否属于当前视图；白板操作的 `active` 只表示是否参与当前视图投影，不表示 DAG 节点是否存在；被 Undo 或被其他组遮盖的操作仍留在完整历史中。
 
 ## demo 命令
 
@@ -70,10 +70,9 @@ CLI `tree` 与 demo `hwb.history()` 共用这份数据。active 只表示操作�
 - `hwb.preview(id)`：进入独立只读预览。
 - `hwb.current()`：退出预览。
 - `hwb.branch(id)`：创建并追随新的 branch group。
-- `hwb.createGroup(id?)`：创建独立 follow group，不迁移 origin follower；缺省使用当前唯一写入版本。
+- `hwb.createGroup(id?)`：从指定或当前唯一写入版本创建独立 group 并跟随，不迁移 origin follower；也是离开当前组的入口。
 - `hwb.merge(ids)`：显式创建 merge-version。
 - `hwb.follow(groupId)`：沿 successor 链追随 group。
-- `hwb.unfollow()`：退出当前 group。
 - `hwb.refollow(groupId)`：精确加入指定 group。
 - `hwb.undo()` / `hwb.redo()`：按目标事件流撤销和重做。
 

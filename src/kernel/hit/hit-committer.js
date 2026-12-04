@@ -326,7 +326,7 @@ class HitCommitter {
    * 提交 follow group 分支记录
    * @param {Object} effect - 分支效果摘要
    * @param {string} effect.targetVersionId - 分支起点版本 id
-   * @param {?string} [effect.originGroupId="main"] - 来源组 id；null 表示未分组工作
+   * @param {?string} [effect.originGroupId="main"] - 来源组 id；null 表示独立组无 origin
    * @returns {import("./operation.js").OperationRecord} 分支记录
    */
   commitBranchGroup(effect) {
@@ -405,6 +405,9 @@ class HitCommitter {
     const groupId = versionContext.groupId === undefined
       ? resolvedEffect.groupId
       : versionContext.groupId;
+    if (groupId !== undefined && (typeof groupId !== "string" || groupId.length === 0)) {
+      throw new Error("groupId 必须是非空字符串");
+    }
     const record = factory({
       ...resolvedEffect,
       ...versionContext,

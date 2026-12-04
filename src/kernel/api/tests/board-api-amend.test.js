@@ -319,11 +319,12 @@ describe("amend 分子生命周期事件", () => {
     expect(a.api.queryOpenMols()).toEqual([]);
   });
 
-  test("真实 unfollow 后 groupId:null 贯穿 begin/amend/end/abort", async () => {
+  test("createGroup 后新 groupId 贯穿 begin/amend/end/abort", async () => {
     const { boardCore, api } = createEnd("a");
     await createStroke(api, "a/1");
     await api.addActiveObjects(["a/1"]);
-    await api.unfollowGroup();
+    const group = await api.createGroup();
+    await api.addActiveObjects(["a/1"]);
     const baseParentIds = api.queryHistory().writeParentIds;
     const messages = collectAmends(boardCore);
     const endedMol = api.beginMol(["a/1"]);
@@ -332,11 +333,11 @@ describe("amend 分子生命周期事件", () => {
     api.amendMol(abortedMol, { "a/1": { position: { x: 4, y: 4 } } });
 
     for (const mol of api.queryOpenMols()) {
-      expect(mol.groupId).toBeNull();
+      expect(mol.groupId).toBe(group.groupId);
       expect(mol.baseParentIds).toEqual(baseParentIds);
     }
     for (const molId of [endedMol, abortedMol]) {
-      expect(api.queryMolAmendSince(molId, 0).groupId).toBeNull();
+      expect(api.queryMolAmendSince(molId, 0).groupId).toBe(group.groupId);
     }
     api.endMol(endedMol);
     api.abortMol(abortedMol);
@@ -349,7 +350,7 @@ describe("amend 分子生命周期事件", () => {
       "end-mol",
       "abort-mol",
     ]);
-    expect(messages.every((message) => message.groupId === null)).toBe(true);
+    expect(messages.every((message) => message.groupId === group.groupId)).toBe(true);
     expect(messages.every((message) =>
       message.baseParentIds.length === baseParentIds.length &&
       message.baseParentIds.every((id, index) => id === baseParentIds[index])

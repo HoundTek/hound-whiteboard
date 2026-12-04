@@ -24,10 +24,10 @@
 
 - **微任务合批**：连续产生的记录合为一批发送；同批成员保持完整，接收端按 supraId 分组应用。
 - **活动事件**：choose/commit 事件即时广播，提供实时互斥与可见性；choose 记录同时进入可靠日志。
-- **光标**：发送时由 Worker 附加当前 `groupId`，只在同组显示；旧消息缺省按 `main` 兼容。`groupId:null` 是本端私有状态，未分组时不广播，也不接受其他端的 null 组光标。异组光标不转发到 UI overlay，历史视图切换时清理旧在场状态。
+- **光标**：发送时由 Worker 附加当前 `groupId`，只在同组显示；缺失 `groupId` 的旧消息按 `main` 兼容，`null` 或非字符串按非法输入丢弃。异组光标不转发到 UI overlay，历史视图切换时清理旧在场状态。
 - **amend**：begin 即时发送，中间帧按 33ms 合批，position/transform/data 为绝对值，append items 按序累积，seq 取批内最大；end 先冲出残余缓冲，abort 丢弃对应缓冲。均走 volatile 通道，不进日志。
 
-每个 mol 在 begin 时冻结 `groupId + baseParentIds`，begin/amend/end/abort 都携带这组基线。`canApplyPreview` 要求组严格相同且全部父版本属于当前视图；空父集合表示根预览。显式 `groupId:null` 表示本端私有工作，不是公共 follow group；其他端的 null 组预览不叠加，本端自己的未分组创作仍正常显示。
+每个 mol 在 begin 时冻结 `groupId + baseParentIds`，begin/amend/end/abort 都携带这组基线。`groupId` 恒为非空字符串；`canApplyPreview` 要求组严格相同且全部父版本属于当前视图；空父集合表示根预览。`null` 或缺失组的远端分子消息按非法输入丢弃。
 
 Worker 在转发给 UI overlay 之前按同一条规则过滤 begin/amend，mol-amend 中含多个 mol 时逐个过滤，结束与中止消息仍用于清理。UI overlay 与 Worker 渲染预览共享同一个视图边界。
 
@@ -41,7 +41,7 @@ Worker 在转发给 UI overlay 之前按同一条规则过滤 begin/amend，mol-
 - 依赖包括 parentIds、Undo/Redo 目标和 restore/branch 的 targetVersionId。
 - 暂缺依赖继续等待；目标已被拒绝时级联拒绝，不写日志，不永久 pending。
 - 错误 operationSetRoot 在写日志前由暂存 HistoryGraph 预检，同批父版本可先验证再落地。
-- 非当前视图的记录（unfollow、异组、未分组）只入共享日志、不物化：MODIFY 目标不要求已驻留，refollow/merge 后由投影从日志还原。
+- 非当前视图的记录（异组）只入共享日志、不物化：MODIFY 目标不要求已驻留，refollow/merge 后由投影从日志还原。
 - `onApplied` 只通知实际新写入日志的记录，成功与异常路径保持一致。
 
 乱序记录进入 500ms 容忍窗；连续 3 窗未补齐则携带 lastSeen 请求缺口。

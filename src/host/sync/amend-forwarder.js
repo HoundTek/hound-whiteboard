@@ -38,7 +38,7 @@ function createAmendForwarder(options) {
 
   /**
    * 待转发缓冲表（molId → 合批中的分子帧）
-   * @type {Map<string, { seq: number, source: string, groupId: ?string, baseParentIds: string[], entries: Map<string, { overwrites: Object, appendGroups: Map<string, Array<*> > }> }>}
+   * @type {Map<string, { seq: number, source: string, groupId: string, baseParentIds: string[], entries: Map<string, { overwrites: Object, appendGroups: Map<string, Array<*> > }> }>}
    */
   const pending = new Map();
 

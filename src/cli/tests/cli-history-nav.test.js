@@ -279,11 +279,12 @@ describe("CLI 历史导航", () => {
       ]);
       expect(join.groupId).toBe(branch.groupId);
 
-      const leave = await runCliJson([
-        "history", "leave", "--daemon", "hnav-groups",
+      const detached = await runCliJson([
+        "history", "fork", "--detach", "--verbose", "--daemon", "hnav-groups",
       ]);
-      expect(leave.groupId).toBeNull();
-      expect((await runCliJson(["info", "--daemon", "hnav-groups"])).groupId).toBeNull();
+      expect(detached.groupId).toBe(`group:${detached.branchId}`);
+      expect((await runCliJson(["info", "--daemon", "hnav-groups"])).groupId)
+        .toBe(detached.groupId);
     } finally {
       if (daemon) await daemon.close();
       cleanup();
@@ -338,7 +339,6 @@ describe("CLI 历史导航", () => {
       ]);
       expect(initial).toMatchObject({
         groupId: "main",
-        following: true,
         previewing: false,
         previewVersionId: null,
         headIds: ["cli/op-1"],
@@ -360,23 +360,24 @@ describe("CLI 历史导航", () => {
       expect(previewText).toContain(`预览：是（版本 ${tree.versions[0].id}）`);
       await runCliJson(["history", "back", "--daemon", "hnav-status"]);
 
-      await runCliJson(["history", "leave", "--daemon", "hnav-status"]);
+      const detached = await runCliJson([
+        "history", "fork", "--detach", "--verbose", "--daemon", "hnav-status",
+      ]);
       const left = await runCliJson([
         "history", "status", "--daemon", "hnav-status",
       ]);
       expect(left).toMatchObject({
-        groupId: null,
-        following: false,
+        groupId: detached.groupId,
         previewing: false,
         previewVersionId: null,
-        headIds: [],
-        writeParentIds: ["cli/op-1"],
+        headIds: [detached.branchId],
+        writeParentIds: [detached.branchId],
       });
 
       const { stdout } = await runCli([
         "history", "status", "--daemon", "hnav-status",
       ]);
-      expect(stdout).toContain("组：未分组");
+      expect(stdout).toContain(`组：${detached.groupId}`);
       expect(stdout).toContain("预览：否");
     } finally {
       if (daemon) await daemon.close();
@@ -412,7 +413,7 @@ describe("CLI 历史导航", () => {
       const join = await runCliJson([
         "history", "join", "main", "--daemon", "hnav-verbose",
       ]);
-      expect(join).toMatchObject({ groupId: fork.groupId, following: true });
+      expect(join).toMatchObject({ groupId: fork.groupId });
       expect(join).not.toHaveProperty("viewCursor");
       const verboseJoin = await runCliJson([
         "history", "join", "main", "--verbose", "--daemon", "hnav-verbose",
@@ -433,15 +434,15 @@ describe("CLI 历史导航", () => {
           ?.branchRecordId,
       ).toBe(fork.branchId);
 
-      const leave = await runCliJson([
-        "history", "leave", "--daemon", "hnav-verbose",
+      const detached = await runCliJson([
+        "history", "fork", "--detach", "--daemon", "hnav-verbose",
       ]);
-      expect(leave).toMatchObject({ groupId: null, following: false });
-      expect(leave).not.toHaveProperty("viewCursor");
-      const verboseLeave = await runCliJson([
-        "history", "leave", "--verbose", "--daemon", "hnav-verbose",
+      expect(detached.groupId).toMatch(/^group:/);
+      expect(detached).not.toHaveProperty("viewCursor");
+      const verboseDetach = await runCliJson([
+        "history", "fork", "--detach", "--verbose", "--daemon", "hnav-verbose",
       ]);
-      expect(verboseLeave.viewCursor).toBeDefined();
+      expect(verboseDetach.groupId).toBe(`group:${verboseDetach.branchId}`);
     } finally {
       if (daemon) await daemon.close();
       cleanup();

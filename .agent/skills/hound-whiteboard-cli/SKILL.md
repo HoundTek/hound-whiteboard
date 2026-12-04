@@ -125,7 +125,7 @@ trap 'yarn --silent cli daemon stop --name "$NAME" >/dev/null 2>&1; rm -rf "$ROO
 | CLI 参数 / 帮助 | `help --json <命令>` + 成功 / 失败各一次 |
 | add / 对象契约 | 四类对象各 add，`show` + `find`；必要时 `render` |
 | modify / choice / undo | choose → modify → unchoose；undo / redo |
-| history | tree → preview → current；branch / merge / restore |
+| history | tree → preview → current；fork / fork --detach / merge / restore |
 | daemon / owner | status → start → write → stop；`--path --autonomous` |
 | 持久化 / 导出 | add → daemon restart → list；export / import |
 | render | PNG / JPEG / WebP，检查尺寸 |
@@ -217,7 +217,7 @@ JSON
 - `tree --json` 的 `versions[]` 给出可用版本 id。
 - `history preview <version>` 进入只读预览，写命令被拒；`history back` 退出。预览状态在 owner 进程内，自治文件会话退出即丢。
 - `history fork <version>` 新建协作组并加入（原组 follower 一起迁移）；`history fork [version] --detach` 建独立组；`history merge <versions...>` 显式合并；`history restore <version>` 追加恢复基线。以上都是写操作，无 owner 时需 `--autonomous` 或 daemon。
-- `history groups` / `history status` / `history diff <from> [to]` 只读；`history join [--exact]` / `history leave` 需要活 owner。
+- `history groups` / `history status` / `history diff <from> [to]` 只读；`history join [--exact]` 需要活 owner。离开当前组继续写入用 `history fork --detach`；只读浏览用 `history preview`。
 - `--verbose` 仅影响 `--json`：额外输出 `viewCursor`、`branchId`、`branchRecordId` 等内部字段。
 - 预览中不能 merge，先 `history back`；多父 merge 要显式指定目标版本。
 

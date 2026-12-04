@@ -90,8 +90,10 @@ class FollowGroupRegistry {
   applyRecord(record) {
     if (this.#appliedIds.has(record.id)) return;
     this.#appliedIds.add(record.id);
-    if (record.groupId === null) return;
-    const groupId = record.groupId ?? "main";
+    const groupId = record.groupId;
+    if (typeof groupId !== "string" || groupId.length === 0) {
+      throw new Error(`记录 ${record.id} 缺少有效 groupId`);
+    }
 
     if (record.type === "branch-group") {
       const originGroupId = record.originGroupId !== undefined

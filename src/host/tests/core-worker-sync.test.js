@@ -531,7 +531,7 @@ describe("CoreWorker 同步接线", () => {
     }
   });
 
-  test("未分组视图拒绝其他组及远端 null 组预览", async () => {
+  test("异组视图拒绝其他组及远端 null 组预览", async () => {
     const restoreCanvas = installNoopOffscreenCanvas();
     const previewSpy = jest.spyOn(ViewportRenderer.prototype, "setPreviewPosition");
     const host = new FakeWorkerHost();
@@ -552,9 +552,9 @@ describe("CoreWorker 同步接线", () => {
       });
       const peer = await connectPeer("peer", server.port);
       peers = [peer];
-      await rpc(host, "unfollowGroup", {});
-      const unfollowed = await rpc(host, "queryHistory", {});
-      expect(unfollowed.groupId).toBeNull();
+      await createStrokeViaRpc(host, "worker/base");
+      const detached = await rpc(host, "createGroup", {});
+      expect((await rpc(host, "queryHistory", {})).groupId).toBe(detached.groupId);
       await until(
         () => host.postedMessages.some(
           (message) => message.awarenessType === "history-view-changed",
@@ -593,7 +593,7 @@ describe("CoreWorker 同步接线", () => {
             message.awarenessType === "mol-end" &&
             message.data?.molId === begin.molId
         )),
-        "未分组状态下不兼容 begin 已处理，结束消息仅用于到达屏障",
+        "非法 null 组 begin 已处理，结束消息仅用于到达屏障",
       );
 
       await rpc(host, "refollowGroup", { groupId: "main" });
@@ -734,7 +734,8 @@ describe("CoreWorker 同步接线", () => {
         "同组旧格式光标正常转发",
       );
 
-      await rpc(host, "unfollowGroup", {});
+      await createStrokeViaRpc(host, "worker/base");
+      await rpc(host, "createGroup", {});
       peer.coordinator.sendAwareness({
         kind: "cursor", groupId: "main", point: { x: 3, y: 0 },
       });
@@ -753,7 +754,7 @@ describe("CoreWorker 同步接线", () => {
             message.awarenessType === "mol-end" &&
             message.data?.molId === "peer/cursor-barrier"
         ),
-        "未分组状态下的光标已处理",
+        "非法 null 组光标已处理",
       );
       await rpc(host, "refollowGroup", { groupId: "main" });
       peer.coordinator.sendAwareness({
@@ -775,7 +776,7 @@ describe("CoreWorker 同步接线", () => {
     }
   });
 
-  test("未分组本端光标不广播，回组后携带 main 组标记", async () => {
+  test("本端光标始终携带当前组标记", async () => {
     const host = new FakeWorkerHost();
     const onAwareness = jest.fn();
     try {
@@ -792,7 +793,8 @@ describe("CoreWorker 同步接线", () => {
       });
       const peer = await connectPeer("peer", server.port, { onAwareness });
       peers = [peer];
-      await rpc(host, "unfollowGroup", {});
+      await createStrokeViaRpc(host, "worker/base");
+      const detached = await rpc(host, "createGroup", {});
 
       host.emit({
         type: "awareness-send",
@@ -813,8 +815,9 @@ describe("CoreWorker 同步接线", () => {
       const cursors = onAwareness.mock.calls
         .map(([message]) => message.data)
         .filter((data) => data.kind === "cursor");
-      expect(cursors).toHaveLength(1);
-      expect(cursors[0]).toMatchObject({ groupId: "main", point: { x: 2, y: 0 } });
+      expect(cursors).toHaveLength(2);
+      expect(cursors[0]).toMatchObject({ groupId: detached.groupId, point: { x: 1, y: 0 } });
+      expect(cursors[1]).toMatchObject({ groupId: "main", point: { x: 2, y: 0 } });
     } finally {
       await rpc(host, "destroyBoard").catch(() => {});
     }
@@ -1038,7 +1041,6 @@ describe("CoreWorker 同步接线", () => {
           b.boardCore.getObjectById("a/v") != null;
       }, "B 跟随 branch 且只看到 V");
       expect(await rpc(host, "queryHistory", {})).toMatchObject({
-        following: true,
         groupId: branch.groupId,
         writeParentIds: [branch.branchId],
       });
@@ -1142,12 +1144,12 @@ describe("CoreWorker 同步接线", () => {
 
       await rpc(host, "mergeVersions", { versionIds: ["worker/op-2"] });
       expect(await rpc(host, "queryObject", { objectId: "worker/2" })).not.toBeNull();
-      await rpc(host, "unfollowGroup", {});
+      const detached = await rpc(host, "createGroup", {});
       await createStrokeViaRpc(host, "worker/free");
-      expect((await rpc(host, "queryBoardInfo", {})).groupId).toBeNull();
+      expect((await rpc(host, "queryBoardInfo", {})).groupId).toBe(detached.groupId);
       await rpc(host, "previewVersion", { versionId: "worker/op-1" });
       await rpc(host, "returnToCurrent", {});
-      expect((await rpc(host, "queryBoardInfo", {})).groupId).toBeNull();
+      expect((await rpc(host, "queryBoardInfo", {})).groupId).toBe(detached.groupId);
       expect(await rpc(host, "queryObject", { objectId: "worker/free" })).not.toBeNull();
 
       await rpc(host, "refollowGroup", { groupId: branch.groupId });

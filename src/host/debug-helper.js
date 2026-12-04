@@ -8,7 +8,7 @@
 import { Logger } from "../kernel/utils/log/logger.js";
 import { logBus } from "../kernel/utils/log/log-bus.js";
 import { buildObjectDetails } from "../kernel/api/object-summary.js";
-import { WHITEBOARD_OPERATION_TYPES, compareRecords } from "../kernel/hit/operation.js";
+import { compareRecords } from "../kernel/hit/operation.js";
 
 /** @type {Logger} */
 const debugLog = new Logger("DebugHelper", "DEBUG", logBus);
@@ -246,14 +246,18 @@ function logHitState(boardCore, boardApi) {
     return;
   }
 
-  const activeOperationIds = new Set(boardApi.queryHistory().activeOperationIds);
+  const historyView = boardApi.queryHistory();
+  const nodesById = new Map(historyView.nodes.map((node) => [node.id, node]));
   const historyLines = history.listVersions()
     .sort((left, right) => compareRecords(log.get(left.id), log.get(right.id)))
     .map((version) => {
-      const record = log.get(version.id);
-      const participates = WHITEBOARD_OPERATION_TYPES.includes(record.type) && activeOperationIds.has(record.id);
+      const node = nodesById.get(version.id);
+      const inView = node?.inView === true;
+      const participates = node?.active === true;
+      const group = node?.groupId ?? "main";
+      const groupMark = group === historyView.groupId ? "" : ` [组: ${group}]`;
       const parents = version.parentIds.length > 0 ? ` <- ${version.parentIds.join(", ")}` : "";
-      return `${participates ? "*" : "-"} ${version.id}${parents}`;
+      return `${participates ? "*" : inView ? "o" : "-"} ${version.id}${groupMark}${parents}`;
     });
 
   // 操作日志（by id）

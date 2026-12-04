@@ -337,7 +337,7 @@ async function cmdInfo(session, _args, flags) {
       historyHash: info.historyHash,
     }),
     t("out.infoCursor", {
-      group: info.groupId ?? "null",
+      group: info.groupId,
       view: info.viewCursor?.key ?? t("out.infoCursorNone"),
       write: info.writeParentIds?.length > 0
         ? info.writeParentIds.join(", ")
@@ -951,7 +951,8 @@ async function cmdOps(session, _args, flags) {
  * @returns {string} 缩进树文本
  *
  * @description
- * 本端 view/write cursor 分别标记，未参与当前投影的白板操作标 [已撤销]。
+ * 本端 view/write cursor 分别标记；异组节点标出 groupId，当前视图外的节点标 [不在当前视图]，
+ * 只有当前视图内被 Undo 的白板操作标 [已撤销]。
  */
 function formatHistoryTree(history) {
   if (history.nodes.length === 0) return t("out.treeEmpty");
@@ -959,9 +960,16 @@ function formatHistoryTree(history) {
     .map((node) => {
       const indent = "  ".repeat(Math.max(0, node.depth - 1));
       const marks = [];
+      if (node.groupId !== history.groupId) {
+        marks.push(t("out.treeGroup", { group: node.groupId }));
+      }
       if (node.isView) marks.push(t("out.treeView"));
       if (node.isWrite) marks.push(t("out.treeWrite"));
-      if (!node.active) marks.push(t("out.treeUndone"));
+      if (!node.inView) {
+        marks.push(t("out.treeNotInView"));
+      } else if (node.active === false) {
+        marks.push(t("out.treeUndone"));
+      }
       const suffix = marks.length > 0 ? `  [${marks.join(", ")}]` : "";
       return `${indent}${node.id}  ${node.type ?? "?"}${suffix}`;
     })
@@ -982,7 +990,7 @@ async function cmdTree(session, _args, flags) {
     return;
   }
   console.log(t("out.treeCursor", {
-    group: history.groupId ?? "null",
+    group: history.groupId,
     view: history.viewCursor?.key ?? t("out.infoCursorNone"),
     write: history.writeParentIds?.length > 0
       ? history.writeParentIds.join(", ")
@@ -1159,7 +1167,7 @@ async function cmdHistoryMerge(session, args, flags) {
     t("out.historyMergeOk", {
       mergeId: result.mergeId,
       parentIds: result.parentIds.join(", "),
-      groupId: result.groupId ?? "null",
+      groupId: result.groupId,
     }),
   );
 }
@@ -1249,34 +1257,11 @@ async function cmdHistoryJoin(session, args, flags, exact = false) {
     flags,
     {
       groupId: result.groupId,
-      following: true,
       ...(flags.verbose === true ? { viewCursor: result.viewCursor } : {}),
     },
     t("out.historyJoinOk", {
       action: exact ? "join --exact" : "join",
       groupId: result.groupId,
-      view: result.viewCursor?.key ?? t("out.infoCursorNone"),
-    }),
-  );
-}
-
-/**
- * history leave：退出当前 follow group
- * @param {Object} session - 板会话
- * @param {Object} flags - 标志（json）
- * @returns {Promise<void>}
- */
-async function cmdHistoryLeave(session, flags) {
-  assertHistoryViewSession(session);
-  const result = await session.api.unfollowGroup();
-  printResult(
-    flags,
-    {
-      groupId: null,
-      following: false,
-      ...(flags.verbose === true ? { viewCursor: result.viewCursor } : {}),
-    },
-    t("out.historyLeaveOk", {
       view: result.viewCursor?.key ?? t("out.infoCursorNone"),
     }),
   );
@@ -1294,15 +1279,12 @@ async function cmdHistoryStatus(session, flags) {
     session.api.queryGroups(),
   ]);
   const currentGroup =
-    history.groupId === null
-      ? null
-      : groups.find((group) => group.groupId === history.groupId) ?? null;
+    groups.find((group) => group.groupId === history.groupId) ?? null;
   const previewVersionId = history.previewing
     ? history.viewCursor?.parentIds?.[0] ?? null
     : null;
   const result = {
     groupId: history.groupId,
-    following: history.following,
     previewing: history.previewing,
     previewVersionId,
     headIds: currentGroup === null ? [] : [...currentGroup.headIds],
@@ -1317,7 +1299,7 @@ async function cmdHistoryStatus(session, flags) {
   console.log(
     [
       t("out.historyStatusGroup", {
-        group: history.groupId ?? t("out.historyStatusUngrouped"),
+        group: history.groupId,
       }),
       t("out.historyStatusHeads", {
         ids: result.headIds.length > 0 ? result.headIds.join(", ") : none,
@@ -1405,7 +1387,7 @@ async function cmdHistoryDiff(session, args, flags) {
  * @description
  * 子命令语义：preview 进入只读预览、back 退出预览、fork 从版本新建协作组并加入
  * （--detach 建不迁移 follower 的独立组）、merge 显式合并版本、restore 追加恢复基线、
- * groups 列出分组、join 沿 successor 链跟随（--exact 精确定位）、leave 退出分组、
+ * groups 列出分组、join 沿 successor 链跟随（--exact 精确定位）、
  * status 查看当前视图状态、diff 比较两个版本的对象差异。版本 id 见 tree 输出与
  * tree --json 的 versions 字段。
  */
@@ -1436,9 +1418,6 @@ async function cmdHistory(session, args, flags) {
       return;
     case "join":
       await cmdHistoryJoin(session, args, flags, flags.exact === true);
-      return;
-    case "leave":
-      await cmdHistoryLeave(session, flags);
       return;
     case "status":
       await cmdHistoryStatus(session, flags);
@@ -2268,7 +2247,6 @@ const HISTORY_OWNER_SUBS = new Set([
   "preview",
   "back",
   "join",
-  "leave",
 ]);
 
 /**

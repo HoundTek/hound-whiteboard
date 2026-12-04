@@ -25,7 +25,7 @@ flowchart LR
 
 - `id` / `source` / `time`：`"{source}/op-{n}"`、来源与时间标记。全序为 `(time, source, seq)`。
 - `parentIds`：历史版本的父版本 id 列表；单父记录的 `parentId` 仅作旧查询兼容保留。多父普通写入直接形成汇合点。
-- `groupId`：所属 follow group，缺省为 `main`；`null` 表示未分组本地工作，与 `source`、`boardId` 和 WebSocket 通道无关。
+- `groupId`：所属 follow group，必填非空字符串，缺省为 `main`；与 `source`、`boardId` 和 WebSocket 通道无关。`branch-group` 的 `originGroupId:null` 只表示独立组无来源组，不是 `groupId`。
 - `operationSetRoot`：父操作集与当前操作 id 形成的 `PersistentOperationSet` 根哈希。
 - `sourceWatermark`：各 source 的日志序号水位，只用于同步缺口检测，不能表示任意历史分支。
 - `molId` / `supraId`：增量式分子与超分子归属。

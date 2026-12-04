@@ -47,7 +47,6 @@ const branchRace = defineSyncScenario({
  */
 const initial = {
   groupId: "main",
-  following: true,
   previewing: false,
   viewKey: "c/op-1",
   writeParentIds: ["c/op-1"],
@@ -61,7 +60,6 @@ const initial = {
  */
 const cFollowsA = {
   groupId: "group:a/op-2",
-  following: true,
   previewing: false,
   viewKey: "a/op-2",
   writeParentIds: ["a/op-2"],
@@ -75,7 +73,6 @@ const cFollowsA = {
  */
 const bStays = {
   groupId: "group:b/op-3",
-  following: true,
   previewing: false,
   viewKey: "b/op-4",
   writeParentIds: ["b/op-4"],
@@ -98,7 +95,6 @@ const bStays = {
  */
 const joined = {
   groupId: "group:b/op-3",
-  following: true,
   previewing: false,
   viewKey: "b/op-3",
   writeParentIds: ["b/op-3"],
@@ -120,7 +116,6 @@ const joined = {
  */
 const final = {
   groupId: "group:b/op-3",
-  following: true,
   previewing: false,
   viewKey: "b/op-4",
   writeParentIds: ["b/op-4"],

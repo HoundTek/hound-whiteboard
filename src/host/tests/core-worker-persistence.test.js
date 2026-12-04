@@ -407,10 +407,10 @@ describe("CoreWorker 持久化接线", () => {
     }
   });
 
-  test("rootPath 重开按默认 main 清理 committed unfollow 快照且保持懒加载", async () => {
+  test("rootPath 重开按默认 main 清理异组快照且保持懒加载", async () => {
     const first = await setup();
     await createStroke(first.host, first.handler, "demo/main");
-    await rpcCall(first.host, first.handler, "unfollowGroup");
+    await rpcCall(first.host, first.handler, "createGroup");
     await createStroke(first.host, first.handler, "demo/free");
     await drainIo(first.host, first.handler);
     await destroyRuntime(first.runtime, first.host, first.handler);

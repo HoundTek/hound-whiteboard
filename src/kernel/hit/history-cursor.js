@@ -29,22 +29,8 @@ class HistoryCursor {
   #registry;
 
   /**
-   * 是否跟随组 frontier 与 successor
-   * @type {boolean}
-   * @private
-   */
-  #following = true;
-
-  /**
-   * 本端记录来源
-   * @type {?string}
-   * @private
-   */
-  #source;
-
-  /**
    * 当前 follow group id
-   * @type {?string}
+   * @type {string}
    * @private
    */
   #groupId = "main";
@@ -79,26 +65,17 @@ class HistoryCursor {
 
   /**
    * 构造历史游标并跟随指定组及其后继组
-   * @param {{historyGraph: import("./history-graph.js").HistoryGraph, registry: import("./follow-group-registry.js").FollowGroupRegistry, source?: ?string, groupId?: string}} options - 历史图、组注册表、本端来源与初始组
+   * @param {{historyGraph: import("./history-graph.js").HistoryGraph, registry: import("./follow-group-registry.js").FollowGroupRegistry, groupId?: string}} options - 历史图、组注册表与初始组
    */
-  constructor({ historyGraph, registry, source = null, groupId = "main" }) {
+  constructor({ historyGraph, registry, groupId = "main" }) {
     this.#historyGraph = historyGraph;
     this.#registry = registry;
-    this.#source = source;
     this.follow(groupId);
   }
 
   /**
-   * 是否跟随组 frontier 与 successor
-   * @type {boolean}
-   */
-  get following() {
-    return this.#following;
-  }
-
-  /**
    * 当前 follow group id
-   * @type {?string}
+   * @type {string}
    */
   get groupId() {
     return this.#groupId;
@@ -150,19 +127,8 @@ class HistoryCursor {
       selectedGroupId = successor.groupId;
       visited.add(selectedGroupId);
     }
-    this.#following = true;
     this.#previewing = false;
     this.#selectGroup(selectedGroupId);
-  }
-
-  /**
-   * 暂停跟随，保留当前视图与写入 frontier 并进入未分组状态
-   * @returns {void}
-   */
-  unfollow() {
-    if (this.#previewing) this.returnToCurrent();
-    this.#following = false;
-    this.#groupId = null;
   }
 
   /**
@@ -171,7 +137,6 @@ class HistoryCursor {
    * @returns {void}
    */
   refollow(groupId) {
-    this.#following = true;
     this.#previewing = false;
     this.#selectGroup(groupId);
   }
@@ -179,26 +144,11 @@ class HistoryCursor {
   /**
    * 在注册表更新后推进当前组或切到本组的新 successor
    * @param {Object} record - 已加入历史图与注册表的记录
-   * @param {{local?: boolean}} [options={}] - 是否为本端写入；缺省按本端 source 判定
    * @returns {void}
    */
-  advanceLocal(record, { local = this.#source !== null && record.source === this.#source } = {}) {
-    if (!this.#following) {
-      if (!local) return;
-      this.#groupId = null;
-      this.#writeParentIds = [record.id];
-      this.#operationSet = this.#historyGraph.getOperationSet(record.id);
-      if (!this.#previewing) {
-        this.#viewCursor = createJoinCursor({
-          groupId: null,
-          parentIds: [record.id],
-          historyGraph: this.#historyGraph,
-        });
-      }
-      return;
-    }
-    if (record.groupId === null) return;
-    const recordGroupId = record.groupId ?? "main";
+  advanceLocal(record) {
+    const recordGroupId = record.groupId;
+    if (typeof recordGroupId !== "string" || recordGroupId.length === 0) return;
     if (recordGroupId === this.#groupId) {
       this.#selectGroup(recordGroupId);
       return;
@@ -252,30 +202,15 @@ class HistoryCursor {
    */
   rebuild(registry) {
     this.#registry = registry;
-    if (this.#following) {
-      const viewParentIds = [...this.#viewCursor.parentIds];
-      this.#selectGroup(this.#groupId);
-      if (this.#previewing) {
-        this.#viewCursor = createJoinCursor({
-          groupId: this.#groupId,
-          parentIds: viewParentIds,
-          historyGraph: this.#historyGraph,
-        });
-      }
-      return;
+    const viewParentIds = [...this.#viewCursor.parentIds];
+    this.#selectGroup(this.#groupId);
+    if (this.#previewing) {
+      this.#viewCursor = createJoinCursor({
+        groupId: this.#groupId,
+        parentIds: viewParentIds,
+        historyGraph: this.#historyGraph,
+      });
     }
-    const writeCursor = createJoinCursor({
-      groupId: null,
-      parentIds: this.#writeParentIds,
-      historyGraph: this.#historyGraph,
-    });
-    this.#writeParentIds = [...writeCursor.parentIds];
-    this.#operationSet = writeCursor.operationSet;
-    this.#viewCursor = createJoinCursor({
-      groupId: null,
-      parentIds: this.#viewCursor.parentIds,
-      historyGraph: this.#historyGraph,
-    });
   }
 
   /**

@@ -220,7 +220,6 @@ describe("会话录制回放一致性", () => {
     const mergeResult = await apiA.mergeVersions([successorRight.id]);
     const merge = a.operationLog.get(mergeResult.mergeId);
     await apiB.applyRemoteOperations([merge]);
-    await apiA.unfollowGroup();
     await journaler.flush();
     await journaler.detach();
 
@@ -254,7 +253,6 @@ describe("会话录制回放一致性", () => {
 
     expect(reopened.historyGraph.getOperationSet(branch.id).has(base.id)).toBe(true);
     expect(reopenedApi.queryHistory()).toMatchObject({
-      following: true,
       groupId: successor.groupId,
       writeParentIds: [merge.id],
       previewing: false,

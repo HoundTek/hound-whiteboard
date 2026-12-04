@@ -63,8 +63,8 @@ journaler 订阅操作日志的 append 事件——本地 commit 与远端应用
 
 1. `hitRecords` 经 `OperationLog.fromJSON` 重建日志，`restoreHistoryGraph` 按 `parentIds` 的拓扑依赖恢复全部版本与 PersistentOperationSet。跨来源记录即使按 `(time, source, seq)` 全序排列时子记录先于父记录，也必须等待父版本就绪，不能按全序直接覆盖父子关系。
 2. BoardApi 以恢复后的 HistoryGraph 重建 FollowGroupRegistry：普通记录按真实父集合推进各组 head frontier，`branch-group` 恢复原组与新组关系并按 `compareRecords` 选择确定性 successor，`merge-version` 将所属组 frontier 归一到真实 merge 版本。记录的 `groupId`、多父 `parentIds`、`operationSetRoot` 与 `sourceWatermark` 均随 JSONL 日志往返，无需另存组表或 Join 版本。
-3. 本地 cursor 不属于板内权威数据。重开时以 `main` 为默认 follow 入口，按日志恢复出的确定性 successor 链求值；`follow/unfollow/refollow` 成员关系、preview 状态及当前组选择不写入 `board.json`、`meta/` 或操作记录。`groupId:null` 记录仍是共享日志事实，但不表示重开后继续 unfollow。
-4. 盘上对象、trash 与区块快照可能来自上次会话的本地视图。BoardApi 按重开后的当前 Join Cursor 派生应然投影，并局部调和快照；上次 unfollow 后产生的未分组对象仍保留在日志中，但不因旧快照进入默认 follow 视图。启动调和以全量 committed projection 逐对象证明旧快照：位置、data/chunks 和层图签名一致才按当前 view 修改，无法证明的未提交创建/修改/删除及其层图成员关系保留。部分驻留端保留合法未驻留对象，需要的物化修复延期到对应区块 FULL 加载后执行；trash → objects 也遵守该延期，纯内存路径不等待 FULL。
+3. 本地 cursor 不属于板内权威数据。重开时以 `main` 为默认 follow 入口，按日志恢复出的确定性 successor 链求值；`follow/refollow` 成员关系、preview 状态及当前组选择不写入 `board.json`、`meta/` 或操作记录。每条记录仍保留自己的 `groupId`；当前组选择不持久化，重开默认 `main`。
+4. 盘上对象、trash 与区块快照可能来自上次会话的本地视图。BoardApi 按重开后的当前 Join Cursor 派生应然投影，并局部调和快照；上次会话在其他真实 group 产生的对象仍保留在日志中，但不因旧快照进入默认 follow 视图。启动调和以全量 committed projection 逐对象证明旧快照：位置、data/chunks 和层图签名一致才按当前 view 修改，无法证明的未提交创建/修改/删除及其层图成员关系保留。部分驻留端保留合法未驻留对象，需要的物化修复延期到对应区块 FULL 加载后执行；trash → objects 也遵守该延期，纯内存路径不等待 FULL。
 5. journaler 为静态图节点和 AOM 成员写入 `objectCoverIndex` 与 `objectTypes`。静态图仍是已提交对象归属权威，AOM 索引使未提交创建和几何修改在 TEMP 恢复后能够按覆盖区块 FullLoad；空点列等未就绪几何以无索引处理，后续修改再补齐。
 6. `lastTime` 续给 commit 边界的时间标记，`coreIdCounters` 续给 Core 侧对象 id 分配器，`objectIdCounters` 续给 UI 侧对象 id 池（UI 经 `reportObjectIdCounter` 上报，随板元数据持久化）。元数据可能落后于实际对象：启动时按日志中的 add-object 与恢复对象 id 单调推高计数，避免重开后分配重复 id。Undo/Redo 激活状态由目标事件流重新求值，可继续撤销、重做、预览、分支或恢复。
 7. `restoreSession` 回填区块层叠图并按静态图重建覆盖索引、注册对象实例、恢复 trash 条目；全量恢复时区块标记完整加载态，部分驻留恢复只准备区块元数据，对象实例留待 FULL 加载。
@@ -78,7 +78,7 @@ journaler 订阅操作日志的 append 事件——本地 commit 与远端应用
 
 ## 设计约束
 
-- 选择状态（活动对象集合）不随会话持久化，重开后为空；follow 成员关系、preview 与本地 cursor 同样属于临时会话状态。日志记录中的 `groupId` 描述共享历史归属，不是本地 follow 成员关系的持久化。
+- 选择状态（活动对象集合）不随会话持久化，重开后为空；preview 与本地 cursor 同样属于临时会话状态。日志记录中的 `groupId` 描述共享历史归属，不是本地当前组选择的持久化。
 - 区块只增不减：已卸载区块的元数据文件保留在盘上。
 - GUI 与 daemon owner 使用区块懒加载，CLI 普通短命令仍全量恢复；对象实例是否驻留取决于区块加载窗口，诊断判断应使用驻留无关摘要。
 

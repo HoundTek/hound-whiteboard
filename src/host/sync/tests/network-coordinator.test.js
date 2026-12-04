@@ -950,7 +950,7 @@ describe("网络协调器", () => {
     await raw.close();
   });
 
-  test("三端 unfollow 独立写入后 refollow 当前 Join，仅显式 merge 汇合未分组工作", async () => {
+  test("三端独立组写入后 refollow 当前 Join，仅显式 merge 汇合独立组工作", async () => {
     server = createRelayServer({ port: 0 });
     await server.ready;
     const a = await connectEnd("a", server.port, "board-1");
@@ -969,10 +969,10 @@ describe("网络协调器", () => {
       "三端进入同一 branch group",
     );
 
-    await c.api.unfollowGroup();
+    const detached = await c.api.createGroup();
     await createStroke(c.api, "c/free");
-    const free = c.boardCore.operationLog.get("c/op-1");
-    expect(free).toMatchObject({ groupId: null, parentIds: [branch.branchId] });
+    const free = c.boardCore.operationLog.get("c/op-2");
+    expect(free).toMatchObject({ groupId: detached.groupId, parentIds: [detached.branchId] });
     await b.coordinator.close();
     await Promise.all([
       createStroke(a.api, "a/a2"),
@@ -997,8 +997,7 @@ describe("网络协调器", () => {
       expect(end.boardCore.getObjectById("c/free")).toBeUndefined();
     }
     expect(c.api.queryHistory()).toMatchObject({
-      following: false,
-      groupId: null,
+      groupId: detached.groupId,
       writeParentIds: [free.id],
     });
     expect(c.boardCore.getObjectById("a/a2")).toBeUndefined();
@@ -1011,7 +1010,6 @@ describe("网络协调器", () => {
     expect(c.boardCore.getObjectById("a/a2")).toBeDefined();
     expect(c.boardCore.getObjectById("b/b2")).toBeDefined();
     expect(c.boardCore.getObjectById("c/free")).toBeUndefined();
-    expect(c.api.queryHistory().following).toBe(true);
 
     const mergeResult = await c.api.mergeVersions([free.id]);
     const merge = c.boardCore.operationLog.get(mergeResult.mergeId);
@@ -1021,7 +1019,6 @@ describe("网络协调器", () => {
       parentIds: [...joinParentIds, free.id].sort(),
     });
     expect(c.api.queryHistory()).toMatchObject({
-      following: true,
       groupId: branch.groupId,
       writeParentIds: [merge.id],
     });
@@ -1030,7 +1027,7 @@ describe("网络协调器", () => {
         end.api.queryHistory().writeParentIds.length === 1 &&
         end.api.queryHistory().writeParentIds[0] === merge.id &&
         end.boardCore.getObjectById("c/free") != null),
-      "A/B 仅在显式 merge 后看到 Charlie 的未分组工作",
+      "A/B 仅在显式 merge 后看到 Charlie 的独立组工作",
     );
     for (const end of [a, b, c]) {
       expect(end.boardCore.getObjectById("a/a2")).toBeDefined();
@@ -1057,7 +1054,6 @@ describe("网络协调器", () => {
 
     await a.api.previewVersion("a/op-1");
     expect(a.api.queryHistory()).toMatchObject({
-      following: true,
       groupId: feature.groupId,
       writeParentIds: original.writeParentIds,
       previewing: true,
@@ -1066,7 +1062,6 @@ describe("网络协调器", () => {
     expect(a.boardCore.getObjectById("a/feature-work")).toBeDefined();
     await a.api.returnToCurrent();
     expect(a.api.queryHistory()).toMatchObject({
-      following: true,
       groupId: feature.groupId,
       writeParentIds: original.writeParentIds,
       previewing: false,
@@ -1085,7 +1080,6 @@ describe("网络协调器", () => {
       groupId: feature.groupId,
     });
     expect(a.api.queryHistory()).toMatchObject({
-      following: true,
       groupId: feature.groupId,
       writeParentIds: [mergeResult.mergeId],
     });
@@ -1101,7 +1095,6 @@ describe("网络协调器", () => {
     const refollowed = await a.api.refollowGroup(feature.groupId);
     expect(refollowed.groupId).toBe(feature.groupId);
     expect(refollowed.viewCursor.parentIds).toEqual([mergeResult.mergeId]);
-    expect(a.api.queryHistory().following).toBe(true);
     expect(a.boardCore.getObjectById("a/feature-work")).toBeDefined();
     expect(a.boardCore.getObjectById("b/main-work")).toBeDefined();
     expect(a.boardCore.getObjectById("a/successor-work")).toBeUndefined();
@@ -1877,7 +1870,7 @@ describe("网络协调器", () => {
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
     await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
-    await b.api.unfollowGroup();
+    await b.api.createGroup();
 
     // A 继续在 main 组作画：B 只收日志不物化
     await createStroke(a.api, "a/new");
@@ -1912,7 +1905,6 @@ describe("网络协调器", () => {
         x: 50,
         y: 0,
       });
-      expect(b.api.queryLogHash()).toBe(a.api.queryLogHash());
       expect(b.api.queryStateHash()).toBe(a.api.queryStateHash());
       expect(b.api.queryLayerHash()).toBe(a.api.queryLayerHash());
     } finally {

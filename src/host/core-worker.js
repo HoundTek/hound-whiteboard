@@ -435,7 +435,7 @@ class CoreWorkerRuntime {
   }
 
   /**
-   * 向全部健康同步通道发送 volatile awareness；cursor 携带当前 groupId，未分组时不广播
+   * 向全部健康同步通道发送 volatile awareness；cursor 携带当前 groupId
    * @param {Object} data - awareness 负载
    * @returns {void}
    * @private
@@ -443,7 +443,7 @@ class CoreWorkerRuntime {
   #broadcastAwareness(data) {
     if (data?.kind === "cursor") {
       const viewGroupId = this.#boardApi?.queryViewDigest().groupId;
-      if (viewGroupId === null || viewGroupId === undefined) return;
+      if (typeof viewGroupId !== "string" || viewGroupId.length === 0) return;
       this.#coordinator?.sendAwareness({ ...data, groupId: viewGroupId });
       return;
     }
@@ -1595,7 +1595,6 @@ class CoreWorkerRuntime {
       method === "createGroup" ||
       method === "mergeVersions" ||
       method === "followGroup" ||
-      method === "unfollowGroup" ||
       method === "refollowGroup" ||
       method === "restoreVersion" ||
       method === "returnToCurrent"

@@ -142,16 +142,15 @@ Worker 侧分发由路由表 [board-api-routes.js](../../../kernel/api/board-api
 | `returnToCurrent()`             | 只关闭 preview 并恢复底层当前 JoinCursor，不执行 refollow  |
 | `branchFromVersion(versionId)`  | 写入 branch-group，创建并追随新组，返回 branchId/groupId/targetVersionId |
 | `createGroup(versionId?)`       | 以 null origin 创建独立组，不迁移 origin follower；缺省使用当前唯一写入版本 |
-| `mergeVersions(versionIds)`     | 合并当前 frontier 与显式版本，写一条 merge-version，不改变 following |
+| `mergeVersions(versionIds)`     | 合并当前 frontier 与显式版本，写一条 merge-version，不改变当前 group |
 | `followGroup(groupId)`          | 沿确定性 successor 链追随组并物化当前 JoinCursor           |
-| `unfollowGroup()`               | 退出 group、冻结视图；后续本端未分组写入推进本地视图       |
-| `refollowGroup(groupId)`        | 精确加入指定组，不重放旧 successor，不自动合并未分组工作   |
-| `restoreVersion(versionId)`     | 在当前写入位置追加完整快照基线，保留其他分支与离线操作     |
+| `refollowGroup(groupId)`        | 精确加入指定组，不重放旧 successor，不自动合并其他组工作   |
+| `restoreVersion(versionId)`     | 在当前写入位置追加完整快照基线，保留其他分支与其他组操作   |
 | `hasOperationInView(operationId)` | 判断操作是否属于当前视图的历史操作集                     |
 | `queryViewDigest()`             | 返回当前 groupId 与 viewOperationSetRoot                   |
 | `rebuildHistoryCursorFromLog()` | 按本端日志重算 registry/cursor 并同步派生投影              |
 
-`queryHistory()` 返回真实 `versions/nodes/activeOperationIds/redoStack` 以及 `following/groupId/viewCursor/writeParentIds/previewing`。JoinCursor 多父 key 是派生值，不是操作 id；writeParentIds 才是下一次写入的真实父集合。
+`queryHistory()` 返回真实 `versions/nodes/activeOperationIds/redoStack` 以及 `groupId/viewCursor/writeParentIds/previewing`。节点同时带 `inView`（是否属于当前视图）与 `active`（白板操作是否参与当前投影，控制记录为 null）。JoinCursor 多父 key 是派生值，不是操作 id；writeParentIds 才是下一次写入的真实父集合。
 
 ### 撤销 / 重做
 

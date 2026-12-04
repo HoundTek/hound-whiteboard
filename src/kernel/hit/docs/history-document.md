@@ -10,7 +10,7 @@ OperationLog 是权威记录，HistoryGraph 保存真实版本。每个版本由
 
 ## Follow Group
 
-Follow Group 是一组可以共同追随同一协作视图的端。默认组为 `main`，缺少 `groupId` 的旧记录也归入 `main`。`groupId:null` 表示未分组的本地工作，不推进任何 group。
+Follow Group 是一组可以共同追随同一协作视图的端。默认组为 `main`；每条记录都必须携带非空 `groupId`，不存在未分组写入状态。`branch-group` 的 `originGroupId:null` 表示独立组没有来源组，不影响该记录自身的 `groupId`。
 
 `FollowGroupRegistry` 从可靠记录派生每组的真实 head frontier：
 
@@ -20,6 +20,45 @@ Follow Group 是一组可以共同追随同一协作视图的端。默认组为 
 - 显式 `merge-version` 将所属组 head 归一为 merge id。
 
 group 可以包含多个并发 head，但对外的 view/write cursor 始终是一个逻辑 Join Cursor。
+
+## Group successor
+
+successor 是 group 之间的迁移关系，由 `branch-group` 记录的 `originGroupId` 建立。它与版本 DAG 的 `parentIds` 父子边是两条不同的边：
+
+- `branch-group.parentIds` 指向目标版本，决定该记录在版本 DAG 中的父版本。
+- `branch-group.originGroupId` 指向来源组，决定新组是否成为来源组的直接 successor。
+- 普通记录、`merge-version`、`restore-version` 不建立 successor。
+
+创建入口与 successor 的关系：
+
+| 创建入口 | `branch-group.originGroupId` | 是否成为来源组的 successor | 来源组 follower |
+| --- | --- | --- | --- |
+| `branchFromVersion(versionId)` / CLI `history fork <版本id>` / demo `hwb.branch(id)` | 当前组（缺省） | 是 | 收到记录后沿 successor 链迁移 |
+| `createGroup(versionId?)` / CLI `history fork --detach` / demo `hwb.createGroup(id?)` | `null` | 否 | 不自动迁移，需显式 `refollow` 新组 |
+
+示例：
+
+```text
+main: V1 -> V2
+
+branchFromVersion(V1)
+  branchRecord.parentIds = [V1]
+  branchRecord.originGroupId = "main"
+  branchRecord.groupId = "group:<branchRecordId>"
+  -> main 的直接 successor 是 group:<branchRecordId>
+  -> main 的 follower 收到记录后迁入新组；新组视图基于 V1，不含 V2
+
+createGroup(V1)
+  branchRecord.parentIds = [V1]
+  branchRecord.originGroupId = null
+  branchRecord.groupId = "group:<branchRecordId>"
+  -> 新组不进入任何 successor 链
+  -> 其他端需显式 refollow 新组
+```
+
+`FollowGroupRegistry.getSuccessor(groupId)` 只读取 `originGroupId === groupId` 的直接后继，并按 `compareRecords` 全序选择最大的一个。origin 相同且并发出现的多个 successor 按该顺序确定性选择，其他 successor 仍可独立 `refollow`。
+
+`follow(groupId)` 反复沿直接 successor 前进到链尾；`refollow(groupId)` 精确停在指定组，不重放既有 successor。新的 `branch-group` 记录到达时，当前组或其直接来源组仍可能按 successor 规则迁移，因此 `refollow` 是精确落点，不是永久 pin。
 
 ## Join Cursor
 
@@ -36,8 +75,7 @@ Join Cursor 不是 OperationRecord，不占操作序号，也不作为真实 par
 
 本地 cursor 包含：
 
-- `following`：是否跟随 group。
-- `groupId`：当前组；unfollow 时为 null。
+- `groupId`：当前组，始终是非空字符串。
 - `viewCursor`：当前展示 JoinCursor。
 - `writeParentIds`：下一笔真实父版本集合。
 - `operationSet`：当前写入视图的完整操作集。
@@ -45,15 +83,15 @@ Join Cursor 不是 OperationRecord，不占操作序号，也不作为真实 par
 
 `follow` 沿确定性 successor 链选择最终组；`refollow` 精确加入指定组，不重放旧 successor。后续新 branch 事件才继续迁移。origin 相同且并发出现的 successor 按 `compareRecords` 确定性选择，所有组仍可独立 refollow。
 
-`unfollow` 冻结当前视图和写入 frontier。之后的本端未分组记录推进本地视图，其他端记录不自动进入该视图。refollow 不自动合并未分组工作，只有显式 merge 才将其带入组视图。
+离开当前组不再进入未分组状态，而是显式调用 `createGroup` 从当前写入位置创建独立组：写入 `branch-group` 记录后跟随新组，画布内容不变。`refollow` 精确加入指定组；其他组的工作不会自动进入当前视图，只有显式 merge 才将其带入组视图。
 
 ## branch、merge 与 restore
 
-`branchFromVersion(versionId)` 写入一条可靠 `branch-group` 控制记录，创建并 follow 新组。新 group id 为 `group:${branchRecord.id}`，branch 记录以目标版本为父且没有对象效果。origin group 的追随者一起迁移；未分组状态 branch 的 origin 为 null，不迁移 main followers。
+`branchFromVersion(versionId)` 写入一条可靠 `branch-group` 控制记录，创建并 follow 新组。新 group id 为 `group:${branchRecord.id}`，branch 记录以目标版本为父且没有对象效果。origin group 的追随者一起迁移；独立组的 origin 为 null，不迁移 main followers。
 
 `createGroup(versionId?)` 使用同一控制记录，但固定 `originGroupId:null`，不迁移 origin follower。省略 versionId 时使用当前唯一写入版本；多父 frontier 需要先显式 merge。其他端可显式 refollow 新组。
 
-`mergeVersions(versionIds)` 将当前 writeParentIds 与显式版本合并为一条真实 `merge-version`。merge 不改变 following，也不自动 refollow。普通并发写入和 Join 不产生这种记录。
+`mergeVersions(versionIds)` 将当前 writeParentIds 与显式版本合并为一条真实 `merge-version`。merge 不改变当前 group，也不自动 refollow。普通并发写入和 Join 不产生这种记录。
 
 `restoreVersion(versionId)` 在当前写入位置追加恢复基线。它保留全部原始操作；早于 restore 的迟到操作可能被基线遮盖，晚于 restore 的操作继续生效。restore 与 branch 的视图选择是不同概念。
 
@@ -84,7 +122,7 @@ Redo 在 active 表中表示是否实际生效，对象操作的 active 表示�
 
 `previewVersion(id)` 使用独立只读 BoardCore 展示目标版本，权威 BoardCore 继续接收远端记录。一般写入口在预览期间拒绝调用，preview 不修改底层 group 或 writeParentIds。
 
-`returnToCurrent()` 只关闭 preview 并恢复底层当前 cursor。它不是 refollow，也不改变 following 或合并历史。
+`returnToCurrent()` 只关闭 preview 并恢复底层当前 cursor。它不是 refollow，也不改变当前 group 或合并历史。
 
 ## 检查点与复杂度边界
 

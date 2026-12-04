@@ -54,7 +54,7 @@ const WHITEBOARD_OPERATION_TYPES = Object.freeze([
  * @property {string[]} parentIds - 历史版本父节点 id 列表；首个操作为空数组
  * @property {?string} operationSetRoot - 父操作集加当前记录后的持久化集合根哈希
  * @property {Object<string, number>} sourceWatermark - 各 source 的日志序号水位（仅用于同步）
- * @property {?string} [groupId="main"] - 所属 follow group id；null 表示未分组本地工作
+ * @property {string} [groupId="main"] - 所属 follow group id；缺省为 main
  * @property {?string} supraOpId - 旧日志形态（草稿凝聚）的超分子关联；三级容器模型新记录不写，恒为 null
  * @property {?string} molId - 增量式分子标识，形如 `"{source}/mol-{n}"`；即时分子与 choose/unchoose 为 null
  * @property {?string} supraId - 归属超分子 id，形如 `"{source}/supra-{n}"`；独立分子为 null
@@ -182,7 +182,7 @@ function compareRecords(a, b) {
  * @param {string[]} [fields.parentIds] - 历史版本父节点 id 列表
  * @param {?string} [fields.operationSetRoot] - 操作集合根哈希
  * @param {Object<string, number>} [fields.sourceWatermark] - 各 source 的日志序号水位
- * @param {?string} [fields.groupId="main"] - 所属 follow group id；null 表示未分组本地工作
+ * @param {string} [fields.groupId="main"] - 所属 follow group id；缺省为 main
  * @param {?string} [fields.supraOpId] - 旧日志形态的超分子关联（新记录不传）
  * @param {?string} [fields.molId] - 增量式分子标识（仅增量式分子记录携带）
  * @param {?string} [fields.supraId] - 归属超分子 id（挂入超分子时携带）
@@ -407,7 +407,7 @@ function createRestoreVersionOperation(fields) {
 /**
  * 构造 follow group 分支记录
  * @param {Object} fields - 公共属性，同 _buildRecord 的 fields
- * @param {?string} [fields.originGroupId="main"] - 来源组 id；null 表示未分组工作
+ * @param {?string} [fields.originGroupId="main"] - 来源组 id；null 表示独立组无 origin
  * @param {string} fields.targetVersionId - 分支起点版本 id
  * @returns {OperationRecord} 分支记录
  */
@@ -477,12 +477,8 @@ function validateOperation(record) {
       errors.push("sourceWatermark 必须是 source 到非负整数序号的映射");
     }
   }
-  if (
-    record.groupId !== undefined &&
-    record.groupId !== null &&
-    (typeof record.groupId !== "string" || record.groupId.length === 0)
-  ) {
-    errors.push("groupId 必须是非空字符串或 null");
+  if (typeof record.groupId !== "string" || record.groupId.length === 0) {
+    errors.push("groupId 必须是非空字符串");
   }
   if (record.supraOpId !== null && parseOperationId(record.supraOpId) === null) {
     errors.push(`supraOpId 非法：${String(record.supraOpId)}`);

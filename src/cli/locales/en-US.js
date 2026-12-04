@@ -52,7 +52,7 @@ export default {
       daemon: "Daemon management:",
       offline: "Board creation, packaging & rendering (offline, no daemon):",
       read: "Read commands (--daemon <name> queries via daemon, or --path <board-dir> reads board files directly):",
-      history: "History navigation (preview/back/join/leave need a live owner; fork/merge/restore are writes):",
+      history: "History navigation (preview/back/join need a live owner; fork/merge/restore are writes):",
       write: "Write commands (--daemon <name> executes via daemon; with --path <board-dir>, prefer the holding owner, otherwise require explicit --autonomous):",
       misc: "Utility commands:",
     },
@@ -330,7 +330,7 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       summary: "Print board metadata, history digest, and local cursors",
       usage: "info [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "Prints board config, record count, historyHash, following/groupId, the current JoinCursor/writeParentIds, and object/trash counts. Active operation ids in the current view printed by tree can be explicit undo targets.",
+        "Prints board config, record count, historyHash, groupId, the current JoinCursor/writeParentIds, and object/trash counts. Active operation ids in the current view printed by tree can be explicit undo targets.",
       examples: "hwb info --daemon board1\nhwb info --path ~/boards/a --json",
     },
     list: {
@@ -402,10 +402,10 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       examples: "hwb ops --daemon board1 --limit 10\nhwb ops --path ~/boards/a --source cli",
     },
     tree: {
-      summary: "Print the shared history DAG (local view, write cursor and undone operations)",
+      summary: "Print the shared history DAG (groups, view, write cursor and undo state)",
       usage: "tree [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "The current group's real view/write frontier is marked [view]/[write], operations excluded from the current view are marked [undone]. Redoable Undo records are printed at the end.",
+        "The current group's real view/write frontier is marked [view]/[write]; nodes in other groups show [group: groupId]; nodes outside the current view show [not in current view]; only whiteboard operations undone inside the current view show [undone]. Redoable Undo records are printed at the end.",
       examples: "hwb tree --daemon board1",
     },
     choices: {
@@ -419,9 +419,9 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       summary: "Navigate the shared history DAG (preview / new group / merge / restore / groups / diff)",
       usage: "history <subcommand> <args...> [--daemon <name> | --path <board-dir>]",
       description:
-        "Navigates versions on the shared history DAG: preview enters a read-only preview, back leaves it, fork creates a new collaboration group from a version and joins it (--detach creates an independent group without migrating followers), merge explicitly merges versions, restore appends a baseline at the current write position, groups lists collaboration groups, join follows a group along its deterministic successor chain (--exact pins the named group), leave exits the current group, status reports the current group, heads and preview state, and diff compares object state between versions. Version ids appear in tree output or in tree --json versions. preview/back/join/leave are view state inside the owner process and need --daemon or a --path with a live owner; an autonomous file session loses the state on exit.",
+        "Navigates versions on the shared history DAG: preview enters a read-only preview, back leaves it, fork creates a new collaboration group from a version and joins it (--detach creates an independent group without migrating followers and is also the way to leave the current group), merge explicitly merges versions, restore appends a baseline at the current write position, groups lists collaboration groups, join follows a group along its deterministic successor chain (--exact pins the named group), status reports the current group, heads and preview state, and diff compares object state between versions. Version ids appear in tree output or in tree --json versions. preview/back/join are view state inside the owner process and need --daemon or a --path with a live owner; an autonomous file session loses the state on exit.",
       subcommands:
-        "preview (read-only preview) / back (leave preview) / fork (new collaboration group; --detach for an independent group) / merge (explicit merge) / restore (restore baseline) / groups (list groups) / join (follow a group; --exact pins it) / leave (leave the group) / status (view state) / diff (version diff); use hwb help history <subcommand> for details",
+        "preview (read-only preview) / back (leave preview) / fork (new collaboration group; --detach for an independent group, also the way to leave the current group) / merge (explicit merge) / restore (restore baseline) / groups (list groups) / join (follow a group; --exact pins it) / status (view state) / diff (version diff); use hwb help history <subcommand> for details",
     },
     historyPreview: {
       summary: "Enter a read-only preview of a history version (owner session state)",
@@ -498,27 +498,19 @@ hwb help --json daemon start`,
       usage:
         "history join <group-id> [--exact] [--verbose] [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "By default, follows the deterministic successor chain to the latest group on that line and materializes the view; with --exact, joins the named group exactly without replaying existing successors or merging ungrouped work. Requires a live owner session (--daemon or a --path with a holding owner).",
+        "By default, follows the deterministic successor chain to the latest group on that line and materializes the view; with --exact, joins the named group exactly without replaying existing successors. Requires a live owner session (--daemon or a --path with a holding owner).",
       flag: {
         exact: "Join the named group exactly without following successors",
       },
       examples: `hwb history join group:cli/op-3 --daemon board1
 hwb history join main --exact --daemon board1`,
     },
-    historyLeave: {
-      summary: "Leave the current collaboration group and freeze the current view",
-      usage:
-        "history leave [--verbose] [--daemon <name> | --path <board-dir>] [--json]",
-      description:
-        "Pauses following, keeps the current view and write frontier, and enters the ungrouped state; requires a live owner session.",
-      examples: "hwb history leave --daemon board1",
-    },
     historyStatus: {
       summary: "Show the current group, heads, write position and preview state",
       usage:
         "history status [--verbose] [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "Read-only query of the followed group, its heads, the local write frontier, and whether the session is previewing (including the preview version id) or ungrouped; changes no view state.",
+        "Read-only query of the current group, its heads, the local write frontier, and whether the session is previewing (including the preview version id); changes no view state.",
       examples: "hwb history status --daemon board1",
     },
     historyDiff: {
@@ -761,9 +753,9 @@ hwb unchoose batch --apply --daemon board1`,
     choiceFullPatchMulti:
       "choice {name} has {count} objects; absolute modification (--position/--transform/--property/--data) is only allowed for single-object choices; use delta flags (--displacement/--transform-delta).",
     historyNeedSub:
-      "history requires a subcommand (preview/back/fork/merge/restore/groups/join/leave/status/diff).",
+      "history requires a subcommand (preview/back/fork/merge/restore/groups/join/status/diff).",
     unknownHistorySub:
-      "Unknown history subcommand: {sub} (supported: preview/back/fork/merge/restore/groups/join/leave/status/diff).",
+      "Unknown history subcommand: {sub} (supported: preview/back/fork/merge/restore/groups/join/status/diff).",
     historyNeedVersion:
       "history {sub} requires a version id (see versions in tree --json).",
     historyNeedGroup:
@@ -773,7 +765,7 @@ hwb unchoose batch --apply --daemon board1`,
     historyMergeNeedVersions: "history merge requires at least one version id.",
     historyVersionNotFound: "History version not found: {ids}",
     historyViewNeedsOwner:
-      "history preview/back/join/leave requires a live owner session (--daemon or --path with a holding owner); an autonomous file session loses view state on exit. Start one with hwb daemon start --name <name> --path <board-dir>, or hold the board in the GUI.",
+      "history preview/back/join requires a live owner session (--daemon or --path with a holding owner); an autonomous file session loses view state on exit. Start one with hwb daemon start --name <name> --path <board-dir>, or hold the board in the GUI.",
     autonomousRequired:
       "The board has no live owner. Start one with hwb daemon start --name {name} --path {boardDir}, or pass --autonomous for single-writer offline shard writes.",
     autonomousWithDaemon:
@@ -857,15 +849,15 @@ hwb unchoose batch --apply --daemon board1`,
     treeView: "view",
     treeWrite: "write",
     treeUndone: "undone",
+    treeNotInView: "not in current view",
+    treeGroup: "group: {group}",
     redoStack: "Redo stack: {ids}",
     historyNoGroups: "(no follow groups)",
     historyGroupCurrent: "[current]",
     historyGroupHeads: "heads=[{ids}]",
     historyGroupOrigin: "origin={id}",
     historyJoinOk: "history {action} ok (group {groupId}, view {view})",
-    historyLeaveOk: "history leave ok (left the group, view {view})",
     historyStatusGroup: "Group: {group}",
-    historyStatusUngrouped: "ungrouped",
     historyStatusHeads: "heads: {ids}",
     historyStatusWrite: "write position: {ids}",
     historyStatusPreviewing: "preview: {state}",

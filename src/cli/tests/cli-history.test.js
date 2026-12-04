@@ -52,7 +52,7 @@ describe("CLI 历史命令", () => {
       expect(info.viewCursor.key).toBe("cli/op-2");
       expect(info.writeParentIds).toEqual(["cli/op-2"]);
       expect(info.groupId).toBe("main");
-      expect(info.following).toBe(true);
+      expect(info).not.toHaveProperty("following");
       expect(typeof info.historyHash).toBe("string");
       const { stdout: infoText } = await runCli(["info", "--path", dir]);
       expect(infoText).toContain("分组：main");

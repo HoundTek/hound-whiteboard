@@ -83,7 +83,7 @@ describe("BoardApi 查询面", () => {
     expect(info.viewCursor.key).toBe("test/op-1");
     expect(info.writeParentIds).toEqual(["test/op-1"]);
     expect(info.groupId).toBe("main");
-    expect(info.following).toBe(true);
+    expect(info).not.toHaveProperty("following");
     expect(typeof info.historyHash).toBe("string");
     expect(info.objectIdCounters.test).toBe(1);
   });
