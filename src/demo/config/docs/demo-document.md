@@ -136,7 +136,7 @@ Tauri 桌面端默认板目录为 `~/hound-whiteboard/demo-board`（首次运行
 
 - 同步配置：`hwb.setRelay(url)` / `hwb.setSource(source)` / `hwb.setBoard(board)`（先销毁当前板再刷新）、`hwb.status()`（只读打印）、`hwb.off()`（清除回离线，先销毁当前板再刷新）
 - 操作：`hwb.undo()` / `hwb.redo()`（经 BoardApi，完成后广播 hit 变更清理失效选中）
-- 历史与组：`hwb.history()`（真实 DAG、当前 JoinCursor 与 writeParentIds）、`hwb.preview(id)`（独立只读预览）、`hwb.current()`（只退出预览）、`hwb.branch(id)`（创建并追随新 branch group）、`hwb.createGroup(id?)`（以 null origin 创建独立组，缺省使用当前唯一写入版本，不进入 successor 链、不迁移 origin follower；也是离开当前组继续写入的入口）、`hwb.merge(ids)`（显式写 merge-version）、`hwb.follow(groupId)`（沿 successor 链追随）、`hwb.refollow(groupId)`（精确加入指定组，不自动合并其他组工作）
+- 历史与组：`hwb.history()`（真实 DAG、当前 JoinCursor 与 writeParentIds）、`hwb.graph()`（类 lazygit 字符图，始终显示所有分支，节点标注所属组与组头成员，UI 侧直接打印）、`hwb.preview(id)`（独立只读预览）、`hwb.current()`（只退出预览）、`hwb.branch(id)`（创建并追随新 branch group）、`hwb.createGroup(id?)`（以 null origin 创建独立组，缺省使用当前唯一写入版本，不进入 successor 链、不迁移 origin follower；也是离开当前组继续写入的入口）、`hwb.merge(ids)`（显式写 merge-version）、`hwb.follow(groupId)`（沿 successor 链追随）、`hwb.refollow(groupId)`（精确加入指定组，不自动合并其他组工作）
 - 同步调试：`hwb.digest()`（stateHash / historyHash / openMols 摘要）、`hwb.repair()`（手动 repairStateFromLog）、`hwb.reconnect()`（关闭并重建全部同步通道）
 - 调试查询（与调试工具同能力，Worker 侧输出）：`hwb.chunkLoad()` / `hwb.chunks(ids?)` / `hwb.objectLoad()` / `hwb.objects(ids?, chunks?)` / `hwb.aom()` / `hwb.hit()` / `hwb.board()`；UI 侧直接打印：`hwb.viewport(ids?)` / `hwb.devices(mode?)`（`"mermaid"` 输出 Mermaid）
 

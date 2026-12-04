@@ -129,6 +129,7 @@ const DEBUG_KEYS = Object.freeze([
   },
   { code: "KeyM", type: "debug:viewport" },
   { code: "KeyU", type: "debug:hit" },
+  { code: "KeyG", type: "debug:hitgraph" },
   {
     code: "KeyB",
     type: (signals) =>

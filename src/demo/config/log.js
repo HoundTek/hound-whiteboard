@@ -136,6 +136,7 @@ function formatShortcutLegend() {
     "M : 视口摘要",
     "B : 白板摘要  |  Shift+B : AOM 分层",
     "T : 设备图    |  Shift+T : 设备图 Mermaid",
+    "G : 历史 DAG 图",
     "",
     "── 触摸 ──",
     "触摸拖动 : 多指同时创建笔画（每指独立）",

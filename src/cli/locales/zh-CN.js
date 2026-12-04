@@ -404,6 +404,13 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
         "当前 group 的真实 view/write frontier 分别标 [视图]/[写入]；异组节点标 [组: groupId]；不在当前视图的节点标 [不在当前视图]，只有当前视图内被 Undo 的白板操作标 [已撤销]。末尾打印可重做的 Undo。",
       examples: "hwb tree --daemon board1",
     },
+    graph: {
+      summary: "以类 lazygit 字符图打印共享历史 DAG（分支与合并结构）",
+      usage: "graph [--daemon <名> | --path <板目录>] [--json]",
+      description:
+        "最新版本在顶部，左侧为分支结构，右侧为 id、类型、来源与状态标记。节点字形：● 参与当前投影，○ 未参与（已撤销），◆ 多父合并版本；视图/写入 frontier 标 [视图]/[写入]。末尾打印可重做的 Undo。",
+      examples: "hwb graph --daemon board1",
+    },
     choices: {
       summary: "列出全部 choice buffer 及成员状态",
       usage: "choices [--daemon <名> | --path <板目录>] [--json]",
@@ -832,6 +839,9 @@ hwb unchoose batch --apply --daemon board1`,
     redoNone: "redo：无最近撤销可重做",
     opsParent: "（父版本 {id}）",
     treeEmpty: "（空树）",
+    graphGroup: "组：{name}",
+    graphGroupHead: "组：{name}（头）",
+    graphMembers: "成员：{names}",
     treeCursor: "分组：{group}；JoinCursor：{view}；writeParentIds：{write}",
     treeView: "视图",
     treeWrite: "写入",

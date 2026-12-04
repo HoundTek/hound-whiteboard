@@ -828,6 +828,14 @@ class BoardApiRpc {
   }
 
   /**
+   * 列出全部 follow group 与真实版本 frontier
+   * @returns {Promise<Array<{groupId: string, originGroupId: ?string, headIds: string[], branchRecordId: ?string}>>} 组快照列表
+   */
+  async queryGroups() {
+    return this.#call("queryGroups", {});
+  }
+
+  /**
    * 判断操作是否属于当前视图的历史操作集
    * @param {string} operationId - 操作或基线版本 id
    * @returns {Promise<boolean>} 是否兼容当前视图

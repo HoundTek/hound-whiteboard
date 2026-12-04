@@ -9,6 +9,7 @@ import { Logger } from "../kernel/utils/log/logger.js";
 import { logBus } from "../kernel/utils/log/log-bus.js";
 import { buildObjectDetails } from "../kernel/api/object-summary.js";
 import { compareRecords } from "../kernel/hit/operation.js";
+import { formatHistoryDag } from "../kernel/hit/history-dag-text.js";
 
 /** @type {Logger} */
 const debugLog = new Logger("DebugHelper", "DEBUG", logBus);
@@ -37,6 +38,8 @@ function handleDebugQuery(boardCore, query, params = {}, boardApi) {
       return logBoardState(boardCore);
     case "hitState":
       return logHitState(boardCore, boardApi);
+    case "hitGraph":
+      return logHitGraph(boardCore, boardApi);
     default:
       debugLog.warn("unknown debug query:", query);
   }
@@ -304,6 +307,33 @@ function logHitState(boardCore, boardApi) {
       "操作数据 (id → data)": dataById,
     },
   );
+}
+
+/**
+ * 以类 lazygit 字符图输出共享历史 DAG（最新版本在顶部）
+ * @description 渲染复用 kernel 的 formatHistoryDag，与 CLI graph 命令同一图形语义。
+ * @param {import("../kernel/board/board-core.js").BoardCore} boardCore - 白板核心
+ * @param {import("../kernel/api/board-api.js").BoardApi} [boardApi] - 当前 BoardApi
+ * @returns {void}
+ */
+function logHitGraph(boardCore, boardApi) {
+  if (!boardCore.historyGraph || !boardApi) {
+    debugLog.warn("hitGraph: no history graph or board api");
+    return;
+  }
+
+  const history = boardApi.queryHistory();
+  hitDumpSeq += 1;
+  const view = history.viewCursor?.key ?? "无";
+  const write = history.writeParentIds?.length > 0
+    ? history.writeParentIds.join(", ")
+    : "无";
+  const header = `hitGraph #${hitDumpSeq}: 共享历史 DAG 图（● 参与当前投影，○ 未参与，◆ 合并版本）\n分组：${history.groupId}；JoinCursor：${view}；writeParentIds：${write}\n`;
+  const graph = formatHistoryDag(history.nodes, { groups: boardApi.queryGroups() });
+  const redo = history.redoStack.length > 0
+    ? `\n重做栈：${history.redoStack.map((entry) => entry.targetId).join(", ")}`
+    : "";
+  debugLog.debug(`${header}${graph === "" ? "（空图）" : graph}${redo}\n`);
 }
 
 export { handleDebugQuery };

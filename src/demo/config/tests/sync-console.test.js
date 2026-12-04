@@ -147,6 +147,9 @@ function makeFakeBoard() {
     queryHistoryHash: jest.fn(async () => "hash-history"),
     queryOpenMols: jest.fn(async () => []),
     queryHistory: jest.fn(async () => ({ writeParentIds: ["core/op-2"], nodes: [] })),
+    queryGroups: jest.fn(async () => [
+      { groupId: "main", headIds: [], originGroupId: null, branchRecordId: null },
+    ]),
     previewVersion: jest.fn(async (id) => ({ versionId: id })),
     branchFromVersion: jest.fn(async (id) => ({
       branchId: "core/op-3",
@@ -222,6 +225,7 @@ describe("hwb 调试与操作命令", () => {
       "hwb.digest()",
       "hwb.reconnect()",
       "hwb.devices(mode?)",
+      "hwb.graph()",
     ]) {
       expect(text).toContain(cmd);
     }
@@ -320,6 +324,42 @@ describe("hwb 调试与操作命令", () => {
     ]);
   });
 
+  test("graph 渲染字符图并始终显示所有分支", async () => {
+    const { board, api } = makeFakeBoard();
+    api.queryHistory.mockResolvedValue({
+      groupId: "main",
+      viewCursor: { key: "m" },
+      writeParentIds: ["m"],
+      redoStack: [],
+      nodes: [
+        { id: "a", parentIds: [], type: "add-object", source: "s", active: true, groupId: "main" },
+        { id: "b", parentIds: ["a"], type: "add-object", source: "s", active: true, groupId: "main" },
+        { id: "c", parentIds: ["a"], type: "add-object", source: "s", active: false, groupId: "group:y" },
+        { id: "m", parentIds: ["b", "c"], type: "merge-version", source: "s", active: true, isView: true, isWrite: true, groupId: "main" },
+      ],
+    });
+    api.queryGroups.mockResolvedValue([
+      { groupId: "main", headIds: ["m"], originGroupId: null, branchRecordId: null },
+    ]);
+    const { consoleLog } = setupEnv({ getBoard: () => board });
+
+    globalThis.hwb.graph();
+    await settle();
+
+    expect(api.queryHistory).toHaveBeenCalledTimes(1);
+    expect(api.queryGroups).toHaveBeenCalledTimes(1);
+    // 不发 Worker 侧调试请求：图在 UI 控制台直接渲染
+    expect(api.requestDebug).not.toHaveBeenCalled();
+    const text = consoleLog.mock.calls
+      .map((args) => args.map(String).join(" "))
+      .join("\n");
+    expect(text).toContain("◆ m  merge-version  s  [组：main（头）, 成员：s, 视图, 写入]");
+    expect(text).toContain("b  add-object");
+    expect(text).toContain("○ c  add-object  s  [组：group:y, 已撤销]");
+    expect(text).toContain("●│ a  add-object  s  [组：main]");
+    expect(text).toContain("╰╯");
+  });
+
   test("viewport 与 devices 直接打印 UI 侧状态", () => {
     const { board } = makeFakeBoard();
     const { consoleLog } = setupEnv({ getBoard: () => board });
@@ -334,6 +374,7 @@ describe("hwb 调试与操作命令", () => {
     const { consoleWarn } = setupEnv({ getBoard: () => null });
     globalThis.hwb.undo();
     globalThis.hwb.digest();
+    globalThis.hwb.graph();
     globalThis.hwb.reconnect();
     globalThis.hwb.viewport();
     globalThis.hwb.devices();

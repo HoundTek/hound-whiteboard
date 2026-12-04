@@ -1,6 +1,6 @@
 /**
  * @file CLI 查询命令端到端测试
- * @description 以子进程驱动 CLI 验证查询类命令契约：create 持久化、ops 过滤、tree 打印与错误退出。
+ * @description 以子进程驱动 CLI 验证查询类命令契约：create 持久化、ops 过滤、tree/graph 打印与错误退出。
  * @author Zhou Chenyu
  */
 
@@ -119,6 +119,67 @@ describe("CLI 查询命令", () => {
       const { stdout: branchedOut } = await runCli(["tree", "--path", dir]);
       expect(branchedOut).toContain("cli/op-2  add-object  [组: main, 不在当前视图]");
       expect(branchedOut).not.toContain("cli/op-2  add-object  [已撤销]");
+    } finally {
+      if (daemon) await daemon.close();
+      cleanup();
+    }
+  });
+
+  test("graph 以类 lazygit 字符图打印历史 DAG 与已撤销操作", async () => {
+    const { dir, cleanup } = tempBoardDir();
+    let daemon = null;
+    try {
+      await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
+      daemon = await startTestDaemon("inspect-test", dir, { source: "cli" });
+      const { stdout: emptyOut } = await runCli(["graph", "--path", dir]);
+      expect(emptyOut).toContain("（空树）");
+
+      await runCli([
+        "add",
+        "--daemon",
+        "inspect-test",
+        "--type",
+        "StrokeObject",
+        "--data",
+        STROKE_DATA,
+      ]);
+      await runCli([
+        "add",
+        "--daemon",
+        "inspect-test",
+        "--type",
+        "StrokeObject",
+        "--data",
+        STROKE_DATA,
+      ]);
+      await runCli(["undo", "cli/op-2", "--daemon", "inspect-test"]);
+
+      const { stdout } = await runCli(["graph", "--path", dir]);
+      expect(stdout).toContain("分组：main");
+      expect(stdout).toContain("● cli/op-3  undo  cli  [组：main（头）, 成员：cli, 视图, 写入]");
+      expect(stdout).toContain("○ cli/op-2  add-object  cli  [组：main, 已撤销]");
+      expect(stdout).toContain("● cli/op-1  add-object  cli  [组：main]");
+      expect(stdout).toContain("重做栈：cli/op-2");
+
+      const graph = await runCliJson(["graph", "--path", dir]);
+      expect(Array.isArray(graph.nodes)).toBe(true);
+      expect(graph.nodes.map((n) => n.id)).toEqual(["cli/op-1", "cli/op-2", "cli/op-3"]);
+
+      const detached = await runCliJson([
+        "history", "fork", "--detach", "--verbose", "--daemon", "inspect-test",
+      ]);
+      await runCli([
+        "add",
+        "--daemon",
+        "inspect-test",
+        "--type",
+        "StrokeObject",
+        "--data",
+        STROKE_DATA,
+      ]);
+      const { stdout: detachedOut } = await runCli(["graph", "--path", dir]);
+      expect(detachedOut).toContain(`[组：${detached.groupId}`);
+      expect(detachedOut).not.toContain("未分组");
     } finally {
       if (daemon) await daemon.close();
       cleanup();

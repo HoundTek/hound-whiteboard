@@ -32,6 +32,7 @@ import {
 } from "./add-validation.js";
 import { canonicalJson } from "../kernel/utils/canonical-json.js";
 import { isValidChoiceName } from "../kernel/board/active-object-manager.js";
+import { formatHistoryDag } from "../kernel/hit/history-dag-text.js";
 
 /**
  * 宽松化 JSON 文本：单引号转双引号、裸属性名补引号、裸字符串值补引号
@@ -997,6 +998,55 @@ async function cmdTree(session, _args, flags) {
       : t("out.infoCursorNone"),
   }));
   console.log(formatHistoryTree(history));
+  if (history.redoStack.length > 0) {
+    console.log(
+      t("out.redoStack", {
+        ids: history.redoStack.map((entry) => entry.targetId).join(", "),
+      }),
+    );
+  }
+}
+
+/**
+ * graph 命令：以类 lazygit 字符图打印共享历史 DAG
+ * @param {Object} session - 板会话
+ * @param {string[]} _args - 位置参数（未使用）
+ * @param {Object} flags - 标志（json）
+ * @returns {Promise<void>}
+ *
+ * @description
+ * 与 tree 共用同一历史视图（queryHistory）与游标文案；图形渲染由 kernel 的
+ * formatHistoryDag 承担，最新版本在顶部：● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本。
+ * 所有分支（含其他 follow group）一律入图，节点追加组标记（组成员标组名、frontier 头标头并列出组成员）。
+ */
+async function cmdGraph(session, _args, flags) {
+  const [history, groups] = await Promise.all([
+    session.api.queryHistory(),
+    session.api.queryGroups(),
+  ]);
+  if (flags.json === true) {
+    console.log(JSON.stringify(history, null, 2));
+    return;
+  }
+  console.log(t("out.treeCursor", {
+    group: history.groupId,
+    view: history.viewCursor?.key ?? t("out.infoCursorNone"),
+    write: history.writeParentIds?.length > 0
+      ? history.writeParentIds.join(", ")
+      : t("out.infoCursorNone"),
+  }));
+  const graph = formatHistoryDag(history.nodes, {
+    labels: {
+      view: t("out.treeView"),
+      write: t("out.treeWrite"),
+      undone: t("out.treeUndone"),
+      group: t("out.graphGroup"),
+      groupHead: t("out.graphGroupHead"),
+      members: t("out.graphMembers"),
+    },
+    groups,
+  });
+  console.log(graph === "" ? t("out.treeEmpty") : graph);
   if (history.redoStack.length > 0) {
     console.log(
       t("out.redoStack", {
@@ -2193,6 +2243,7 @@ const COMMANDS = {
   redo: { run: cmdRedo },
   ops: { run: cmdOps },
   tree: { run: cmdTree },
+  graph: { run: cmdGraph },
   history: { run: cmdHistory },
   choose: { run: cmdChoose },
   choices: { run: cmdChoices },
@@ -2213,6 +2264,7 @@ const READ_COMMANDS = new Set([
   "stats",
   "ops",
   "tree",
+  "graph",
   "choices",
 ]);
 

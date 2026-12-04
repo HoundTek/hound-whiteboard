@@ -408,6 +408,13 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
         "The current group's real view/write frontier is marked [view]/[write]; nodes in other groups show [group: groupId]; nodes outside the current view show [not in current view]; only whiteboard operations undone inside the current view show [undone]. Redoable Undo records are printed at the end.",
       examples: "hwb tree --daemon board1",
     },
+    graph: {
+      summary: "Print the shared history DAG as a lazygit-like character graph (branches and merges)",
+      usage: "graph [--daemon <name> | --path <board-dir>] [--json]",
+      description:
+        "Newest version on top; the left side shows the branch structure, the right side shows id, type, source and status marks. Node glyphs: ● participates in the current projection, ○ does not (undone), ◆ multi-parent merge version; view/write frontier is marked [view]/[write]. Redoable Undo records are printed at the end.",
+      examples: "hwb graph --daemon board1",
+    },
     choices: {
       summary: "List all choice buffers with member status",
       usage: "choices [--daemon <name> | --path <board-dir>] [--json]",
@@ -845,6 +852,9 @@ hwb unchoose batch --apply --daemon board1`,
     redoNone: "redo: no recent undo to redo",
     opsParent: "(parents {id})",
     treeEmpty: "(empty tree)",
+    graphGroup: "group: {name}",
+    graphGroupHead: "group: {name} (head)",
+    graphMembers: "members: {names}",
     treeCursor: "Group: {group}; JoinCursor: {view}; writeParentIds: {write}",
     treeView: "view",
     treeWrite: "write",
