@@ -2,6 +2,9 @@
 
 基于 Tauri 2 的桌面白板应用，采用 Worker 架构分离核心与 UI。
 
+> [!WARNING]
+> 目前白板还不稳定。项目处于密集开发阶段，板文件格式、`BoardApi` 契约与内部接口都可能随实现直接变更，不保证兼容旧版本板文件或旧接口。请勿将重要数据只存放在白板中。
+
 ## 架构概述
 
 本项目专注于白板内核与 Tauri 桌面端：
@@ -13,29 +16,81 @@
 - **Devices DAG** — 输入设备路由图，将鼠标/键盘/触摸等输入信号路由到对应的工具处理器
 - **Tool System** — 创建、选择、修改、擦除等交互工具
 
+代码分层与主要调用方向：
+
+```mermaid
+flowchart TB
+  subgraph Host["宿主层"]
+    TAURI["Rust 后端 src-tauri（safe-io / owner RPC / zip）"]
+    DEMO["demo 宿主（DOM 事件绑定、工具装配）"]
+  end
+  subgraph UI["UI 线程 src/ui"]
+    BOARD["Board（facade）"]
+    DAG["DevicesDAG / devices / prefixes / tools"]
+    VP["Viewport + UiRenderer / AwarenessOverlay"]
+    RPC["BoardApiRpc"]
+  end
+  subgraph Worker["Core Worker src/host + src/renderers"]
+    CWR["CoreWorkerRuntime"]
+    BC["BoardCore（对象 / 区块 / AOM / HistoryGraph）"]
+    VC["ViewportCore + ViewportRenderer"]
+    SYNC["host/sync 协作协调器"]
+  end
+  subgraph Kernel["Kernel src/kernel（零 canvas/DOM）"]
+    K1["objects / range / chunk"]
+    K2["hit（操作日志 + 历史 DAG）"]
+    K3["projection / store / api"]
+  end
+  subgraph Side["旁挂包 / 独立进程"]
+    IO["io（driver: memory / node / tauri）"]
+    CLI["cli（第二前端 + daemon）"]
+    RELAY["relay-server（无状态中继）"]
+  end
+
+  DEMO --> BOARD
+  BOARD --> DAG
+  BOARD --> VP
+  DAG -->|"rpc / rpc-batch"| RPC
+  RPC -->|"跨线程"| CWR
+  CWR --> BC
+  CWR --> VC
+  BC --> K1 & K2 & K3
+  VC --> K1
+  CWR --> SYNC
+  BC -.->|"持久化缝"| IO
+  IO -->|"tauri driver（经 UI 转发）"| TAURI
+  CLI -.->|"BoardApi 契约（经 owner RPC）"| CWR
+  SYNC <--> RELAY
+```
+
+运行时与部署拓扑：
+
 ```mermaid
 graph TD
   subgraph 桌面端
     UI["UI 线程（Board / Viewport / DevicesDAG / Tools / overlay）"]
-    CW["Core Worker（kernel + canvas 渲染器）"]
-    RS["Rust 后端（src-tauri）"]
-    UI <-->|"io invoke 转发"| RS
+    CW["Core Worker（kernel + canvas 渲染器 + network-coordinator）"]
+    RS["Rust 后端（src-tauri：safe-io / owner RPC）"]
     UI <-->|"BoardApiRpc / 帧"| CW
+    CW -->|"io invoke（tauri driver）"| UI
+    UI <-->|"Tauri invoke / owner-rpc 转发"| RS
   end
   subgraph 协作层
-    NC["network-coordinator（host/sync）"]
     RELAY["relay-server 无状态中继"]
-    DAEMON["板 daemon（cli，持板 + RPC）"]
+    DAEMON["板 daemon（owner / proxy + RPC）"]
+    WEB["web demo（浏览器，内存模式）"]
   end
-  CLI["CLI / 其他客户端"]
-  CW -->|"tauri driver"| RS
+  CLI["CLI / TUI / MCP"]
+  CLI <-->|"daemon RPC（owner / proxy）"| DAEMON
+  CLI <-->|"GUI owner RPC（GUI 持盘）"| RS
   CW <-->|"ws 操作记录 / amend"| RELAY
-  UI <-.->|"组合根装配"| NC
-  CLI <-->|"WebSocket RPC"| DAEMON
-  DAEMON <-->|"记录桥接"| RELAY
-  DAEMON -->|"node driver 直写"| BOARD[("板目录（hit/meta/objects/chunks/trash）")]
-  RS --> BOARD
+  WEB <-->|"ws 操作记录 / amend"| RELAY
+  DAEMON <-->|"记录桥接（owner 且连中继）"| RELAY
+  DAEMON -->|"node driver 直写（owner）"| BOARD[("板目录（board.json / hit / meta / objects / chunks / trash）")]
+  RS -->|"safe-io 直写（GUI owner）"| BOARD
 ```
+
+一块板目录同一时刻只有一个 owner：GUI 持盘时自己经 Rust safe-io 落盘并开本地 owner RPC，无 GUI 时 daemon 作为 owner 经 node driver 落盘，GUI 持盘时 daemon 只做 proxy。CLI / TUI / MCP 的写命令经当前 owner 执行，本机端之间不走 relay；web demo 无文件系统，落盘由同一 relay 房间的持板 daemon 承担。
 
 UI Kit 另由 [HoundTek/hound-react-ui-kit](https://github.com/HoundTek/hound-react-ui-kit) 独立开发，使用 Cell DSL 构建 UI，为后续 React UI 迁移做准备。
 

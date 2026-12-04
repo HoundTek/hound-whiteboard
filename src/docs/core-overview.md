@@ -165,6 +165,7 @@ sequenceDiagram
 
 ## 当前状态
 
+- 项目处于密集开发阶段，白板功能与持久化格式尚不稳定；板格式与接口可能随实现直接演进，不保证兼容旧版本
 - Worker mode 是当前主路径
 - `Board` / `Viewport` / `BoardApiRpc` / `BoardCore` / `ViewportCore` 已接通
 - devices / prefixes / tools 全部停留在 UI 线程
