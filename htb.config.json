@@ -7,7 +7,37 @@
     "logLimit": 20000
   },
   "tasks": {
-    "build:android": {},
-    "build-quick:android": {}
+    "build:android": {
+      "env": {
+        "JAVA_HOME": "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home"
+      }
+    },
+    "build-quick:android": {
+      "env": {
+        "JAVA_HOME": "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home"
+      }
+    }
+  },
+  "icons": {
+    "platforms": {
+      "desktop": {
+        "source": ["hound-whiteboard-rendered.png"]
+      },
+      "win": {
+        "source": ["hound-whiteboard-rendered.png"]
+      },
+      "linux": {
+        "source": ["hound-whiteboard-rendered.png"]
+      },
+      "mac": {
+        "source": ["hound-whiteboard-apple.icon", "hound-whiteboard-rendered.png"]
+      },
+      "android": {
+        "source": ["hound-whiteboard-android", "hound-whiteboard-rendered.png"]
+      },
+      "ios": {
+        "source": ["hound-whiteboard-rendered.png"]
+      }
+    }
   }
 }

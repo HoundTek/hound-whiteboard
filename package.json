@@ -85,13 +85,18 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.2",
     "benchmark": "2.1.4",
-    "hound-tauri-build": "^0.4.2",
+    "hound-tauri-build": "^0.5.4",
     "husky": "^9.1.7",
     "jest": "30.4.2",
     "react": "18"
   },
   "jest": {
     "testEnvironment": "node",
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "/dist/",
+      "/release/"
+    ],
     "setupFilesAfterEnv": [
       "<rootDir>/src/test-support/jest-setup.js"
     ]
