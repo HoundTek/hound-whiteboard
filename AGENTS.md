@@ -25,7 +25,7 @@ NODE_OPTIONS='--experimental-vm-modules --localstorage-file=/tmp/jest-localstora
   npx jest path/to/test.test.js
 
 # CI 检查
-yarn ci-check                   # 文档链接 + @module 路径 + kernel 许可证头检查
+yarn ci-check                   # 文档链接 + @module 路径 + kernel 许可证头 + kernel 依赖边界检查
 
 # 基准测试
 yarn bench                      # 全部基准

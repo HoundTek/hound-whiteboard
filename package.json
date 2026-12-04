@@ -60,8 +60,9 @@
     "check:docs": "node scripts/ci/check-doc-links.mjs",
     "check:modules": "node scripts/ci/check-module-paths.mjs",
     "check:license": "node scripts/ci/check-kernel-license.mjs",
+    "check:kernel-boundary": "node scripts/ci/check-kernel-boundary.mjs",
     "check:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "ci-check": "yarn check:docs && yarn check:modules && yarn check:license",
+    "ci-check": "yarn check:docs && yarn check:modules && yarn check:license && yarn check:kernel-boundary",
     "prepare": "husky",
     "probe:web": "HWB_DEMO_ROOT=. HWB_DEMO_ENTRY=/dev/web-probe/index.html node scripts/serve-demo.mjs 8010",
     "probe:parity": "node dev/probes/parity.node.mjs"

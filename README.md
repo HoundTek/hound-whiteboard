@@ -178,10 +178,11 @@ hwb.off();
 | 命令                 | 说明                                                |
 | -------------------- | --------------------------------------------------- |
 | `yarn test`          | 运行全部测试                                        |
-| `yarn ci-check`      | 运行文档链接 + `@module` 路径 + kernel 许可证头检查 |
+| `yarn ci-check`      | 运行文档链接 + `@module` 路径 + kernel 许可证头 + kernel 依赖边界检查 |
 | `yarn check:docs`    | 检查文档内部链接是否有效                            |
 | `yarn check:modules` | 检查文件头 `@module` 路径与实际目录是否一致         |
 | `yarn check:license` | 检查 `src/kernel/` 文件是否带 MIT 许可证头          |
+| `yarn check:kernel-boundary` | 检查 `src/kernel/` 是否只依赖 kernel 内部与 Node 内置模块 |
 | `yarn bench`         | 运行全部性能基准                                    |
 | `yarn bench:history` | 共享历史 DAG 增量合并、检查点恢复与全量初始化基准  |
 
