@@ -45,7 +45,7 @@ describe("CLI 历史导航", () => {
         STROKE_DATA,
       ]);
 
-      const tree = await runCliJson(["tree", "--daemon", "hnav-preview"]);
+      const tree = await runCliJson(["history", "tree", "--daemon", "hnav-preview"]);
       const firstVersion = tree.versions[0].id;
       expect(firstVersion).toBe("cli/op-1");
 
@@ -122,7 +122,7 @@ describe("CLI 历史导航", () => {
         "--data",
         STROKE_DATA,
       ]);
-      const tree = await runCliJson(["tree", "--daemon", "hnav-file"]);
+      const tree = await runCliJson(["history", "tree", "--daemon", "hnav-file"]);
       const firstVersion = tree.versions[0].id;
       const secondVersion = tree.versions[1].id;
       await daemon.close();
@@ -303,7 +303,7 @@ describe("CLI 历史导航", () => {
         "add", "--path", dir, "--autonomous", "--source", "cli",
         "--type", "CircleObject", "--data", "{radius: 20}",
       ]);
-      const tree = await runCliJson(["tree", "--path", dir]);
+      const tree = await runCliJson(["history", "tree", "--path", dir]);
       const [firstVersion, secondVersion] = tree.versions.map(
         (version) => version.id,
       );
@@ -345,7 +345,7 @@ describe("CLI 历史导航", () => {
         writeParentIds: ["cli/op-1"],
       });
 
-      const tree = await runCliJson(["tree", "--daemon", "hnav-status"]);
+      const tree = await runCliJson(["history", "tree", "--daemon", "hnav-status"]);
       await runCliJson([
         "history", "preview", tree.versions[0].id, "--daemon", "hnav-status",
       ]);

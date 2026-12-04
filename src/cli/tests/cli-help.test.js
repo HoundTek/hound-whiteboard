@@ -198,7 +198,7 @@ describe("CLI 帮助", () => {
     const groupHelp = JSON.parse(groupOut);
     expect(groupHelp.schemaVersion).toBe(1);
     expect(groupHelp.subcommands.length).toBeGreaterThan(0);
-    expect(groupHelp.seeAlso).toContain("tree");
+    expect(groupHelp.seeAlso).toContain("history.tree");
   });
 
   test("未知帮助主题报错退出码 1", async () => {

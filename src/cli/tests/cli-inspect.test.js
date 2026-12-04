@@ -1,6 +1,6 @@
 /**
  * @file CLI 查询命令端到端测试
- * @description 以子进程驱动 CLI 验证查询类命令契约：create 持久化、ops 过滤、tree/graph 打印与错误退出。
+ * @description 以子进程驱动 CLI 验证查询类命令契约：create 持久化、ops 过滤、history tree/graph 打印与错误退出。
  * @author Zhou Chenyu
  */
 
@@ -80,13 +80,13 @@ describe("CLI 查询命令", () => {
     }
   });
 
-  test("tree 以缩进树打印 cursor、已撤销与视图外操作", async () => {
+  test("history tree 以缩进树打印 cursor、已撤销与视图外操作", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;
     try {
       await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
       daemon = await startTestDaemon("inspect-test", dir, { source: "cli" });
-      const { stdout: emptyOut } = await runCli(["tree", "--path", dir]);
+      const { stdout: emptyOut } = await runCli(["history", "tree", "--path", dir]);
       expect(emptyOut).toContain("（空树）");
 
       await runCli([
@@ -109,14 +109,14 @@ describe("CLI 查询命令", () => {
       ]);
       await runCli(["undo", "cli/op-2", "--daemon", "inspect-test"]);
 
-      const { stdout } = await runCli(["tree", "--path", dir]);
+      const { stdout } = await runCli(["history", "tree", "--path", dir]);
       expect(stdout).toContain("cli/op-1  add-object\n");
       expect(stdout).toContain("  cli/op-2  add-object  [已撤销]");
       expect(stdout).toContain("cli/op-3  undo  [视图, 写入]");
       expect(stdout).toContain("重做栈：cli/op-2");
 
       await runCli(["history", "fork", "cli/op-1", "--daemon", "inspect-test", "--json"]);
-      const { stdout: branchedOut } = await runCli(["tree", "--path", dir]);
+      const { stdout: branchedOut } = await runCli(["history", "tree", "--path", dir]);
       expect(branchedOut).toContain("cli/op-2  add-object  [组: main, 不在当前视图]");
       expect(branchedOut).not.toContain("cli/op-2  add-object  [已撤销]");
     } finally {
@@ -125,13 +125,13 @@ describe("CLI 查询命令", () => {
     }
   });
 
-  test("graph 以类 lazygit 字符图打印历史 DAG 与已撤销操作", async () => {
+  test("history graph 以类 lazygit 字符图打印历史 DAG 与已撤销操作", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemon = null;
     try {
       await runCli(["create", "--path", dir, "--chunk-width", "800", "--chunk-height", "600"]);
       daemon = await startTestDaemon("inspect-test", dir, { source: "cli" });
-      const { stdout: emptyOut } = await runCli(["graph", "--path", dir]);
+      const { stdout: emptyOut } = await runCli(["history", "graph", "--path", dir]);
       expect(emptyOut).toContain("（空树）");
 
       await runCli([
@@ -154,14 +154,14 @@ describe("CLI 查询命令", () => {
       ]);
       await runCli(["undo", "cli/op-2", "--daemon", "inspect-test"]);
 
-      const { stdout } = await runCli(["graph", "--path", dir]);
+      const { stdout } = await runCli(["history", "graph", "--path", dir]);
       expect(stdout).toContain("分组：main");
       expect(stdout).toContain("● cli/op-3  undo  cli  [组：main（头）, 成员：cli, 视图, 写入]");
       expect(stdout).toContain("○ cli/op-2  add-object  cli  [组：main, 已撤销]");
       expect(stdout).toContain("● cli/op-1  add-object  cli  [组：main]");
       expect(stdout).toContain("重做栈：cli/op-2");
 
-      const graph = await runCliJson(["graph", "--path", dir]);
+      const graph = await runCliJson(["history", "graph", "--path", dir]);
       expect(Array.isArray(graph.nodes)).toBe(true);
       expect(graph.nodes.map((n) => n.id)).toEqual(["cli/op-1", "cli/op-2", "cli/op-3"]);
 
@@ -177,7 +177,7 @@ describe("CLI 查询命令", () => {
         "--data",
         STROKE_DATA,
       ]);
-      const { stdout: detachedOut } = await runCli(["graph", "--path", dir]);
+      const { stdout: detachedOut } = await runCli(["history", "graph", "--path", dir]);
       expect(detachedOut).toContain(`[组：${detached.groupId}`);
       expect(detachedOut).not.toContain("未分组");
     } finally {
@@ -197,7 +197,7 @@ describe("CLI 查询命令", () => {
     }
   });
 
-  test("双流分片板上 ops 与 tree 输出跨流一致且重开不变", async () => {
+  test("双流分片板上 ops 与 history tree 输出跨流一致且重开不变", async () => {
     const { dir, cleanup } = tempBoardDir();
     let daemonA = null;
     let daemonB = null;
@@ -235,10 +235,10 @@ describe("CLI 查询命令", () => {
       const ops2 = await runCliJson(["ops", "--path", dir]);
       expect(ops2).toEqual(ops1);
 
-      const { stdout: tree1 } = await runCli(["tree", "--path", dir]);
+      const { stdout: tree1 } = await runCli(["history", "tree", "--path", dir]);
       expect(tree1).toContain("sa/op-1");
       expect(tree1).toContain("sb/op-1");
-      const { stdout: tree2 } = await runCli(["tree", "--path", dir]);
+      const { stdout: tree2 } = await runCli(["history", "tree", "--path", dir]);
       expect(tree2).toBe(tree1);
     } finally {
       if (daemonA) await daemonA.close();

@@ -58,7 +58,7 @@ describe("CLI 历史命令", () => {
       expect(infoText).toContain("分组：main");
       expect(infoText).toContain("JoinCursor：cli/op-2");
       expect(infoText).toContain("writeParentIds：cli/op-2");
-      const { stdout: treeText } = await runCli(["tree", "--path", dir]);
+      const { stdout: treeText } = await runCli(["history", "tree", "--path", dir]);
       expect(treeText).toContain("分组：main");
       expect(treeText).toContain("JoinCursor：cli/op-2");
       expect(treeText).toContain("writeParentIds：cli/op-2");

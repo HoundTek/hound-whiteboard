@@ -1,6 +1,6 @@
 /**
  * @file CLI 只读命令不落盘端到端测试
- * @description 验证 info/list/show/ops/tree 等读命令不重写板文件：以盘上内容为指纹种子的首 flush 全部跳过。
+ * @description 验证 info/list/show/ops/history tree 等读命令不重写板文件：以盘上内容为指纹种子的首 flush 全部跳过。
  * @author Zhou Chenyu
  */
 
@@ -68,7 +68,7 @@ describe("CLI 只读命令", () => {
       await runCli(["list", "--path", dir]);
       await runCli(["show", id.trim(), "--path", dir]);
       await runCli(["ops", "--path", dir]);
-      await runCli(["tree", "--path", dir]);
+      await runCli(["history", "tree", "--path", dir]);
 
       const after = await snapshotBoard(dir);
       expect(after).toEqual(before);

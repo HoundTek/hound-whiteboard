@@ -53,7 +53,8 @@ describe("CLI --json 输出契约", () => {
         ["list"],
         ["show", id],
         ["ops"],
-        ["tree"],
+        ["history", "tree"],
+        ["history", "graph"],
         ["choices"],
         ["add", "--type", "CircleObject", "--data", "{radius: 1}"],
         ["delete", "cli/2"],
@@ -126,10 +127,10 @@ describe("CLI --json 输出契约", () => {
     }
   });
 
-  test("tree --json 输出回溯树原始结构", async () => {
+  test("history tree --json 输出回溯树原始结构", async () => {
     const { dir, cleanup, daemon } = await BoardRunner.setup();
     try {
-      const { stdout } = await runCli(["tree", "--daemon", "output-test", "--json"]);
+      const { stdout } = await runCli(["history", "tree", "--daemon", "output-test", "--json"]);
       const tree = JSON.parse(stdout);
       expect(Array.isArray(tree.nodes)).toBe(true);
       expect(tree.nodes[0].id).toBe("cli/op-1");

@@ -103,7 +103,7 @@ export default {
       objectId: "对象 id（<来源>/<序号>）",
       objectIds: "一个或多个对象 id（<来源>/<序号>）",
       opId: "操作 id（见 info 的 chain）；省略时作用于本端最近操作",
-      versionId: "版本 id（见 tree 或 tree --json）",
+      versionId: "版本 id（见 history tree 或 history tree --json）",
       versionIds: "一个或多个版本 id",
       targetVersionId: "目标版本 id；省略时使用当前写入 frontier",
       groupId: "协作组 id（见 history groups）",
@@ -326,7 +326,7 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       summary: "打印板元数据、历史摘要与本地 cursor",
       usage: "info [--daemon <名> | --path <板目录>] [--json]",
       description:
-        "打印板配置、记录数、historyHash、groupId、当前 JoinCursor/writeParentIds 与对象/trash 计数。tree 中当前视图的活动操作 id 可作为 undo 的显式目标。",
+        "打印板配置、记录数、historyHash、groupId、当前 JoinCursor/writeParentIds 与对象/trash 计数。history tree 中当前视图的活动操作 id 可作为 undo 的显式目标。",
       examples: "hwb info --daemon board1\nhwb info --path ~/boards/a --json",
     },
     list: {
@@ -397,19 +397,19 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       },
       examples: "hwb ops --daemon board1 --limit 10\nhwb ops --path ~/boards/a --source cli",
     },
-    tree: {
+    historyTree: {
       summary: "以缩进树打印共享历史 DAG（分组、视图、写入起点与撤销状态）",
-      usage: "tree [--daemon <名> | --path <板目录>] [--json]",
+      usage: "history tree [--daemon <名> | --path <板目录>] [--json]",
       description:
         "当前 group 的真实 view/write frontier 分别标 [视图]/[写入]；异组节点标 [组: groupId]；不在当前视图的节点标 [不在当前视图]，只有当前视图内被 Undo 的白板操作标 [已撤销]。末尾打印可重做的 Undo。",
-      examples: "hwb tree --daemon board1",
+      examples: "hwb history tree --daemon board1",
     },
-    graph: {
+    historyGraph: {
       summary: "以类 lazygit 字符图打印共享历史 DAG（分支与合并结构）",
-      usage: "graph [--daemon <名> | --path <板目录>] [--json]",
+      usage: "history graph [--daemon <名> | --path <板目录>] [--json]",
       description:
-        "最新版本在顶部，左侧为分支结构，右侧为 id、类型、来源与状态标记。节点字形：● 参与当前投影，○ 未参与（已撤销），◆ 多父合并版本；视图/写入 frontier 标 [视图]/[写入]。末尾打印可重做的 Undo。",
-      examples: "hwb graph --daemon board1",
+        "最新版本在顶部，左侧为分支结构，右侧为 id、类型、来源与状态标记。节点字形：● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本；视图/写入 frontier 标 [视图]/[写入]。末尾打印可重做的 Undo。",
+      examples: "hwb history graph --daemon board1",
     },
     choices: {
       summary: "列出全部 choice buffer 及成员状态",
@@ -419,12 +419,12 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       examples: "hwb choices --daemon board1",
     },
     history: {
-      summary: "导航共享历史 DAG（预览 / 新建组 / 合并 / 恢复 / 分组 / 差异）",
+      summary: "导航共享历史 DAG（缩进树 / 字符图 / 预览 / 新建组 / 合并 / 恢复 / 分组 / 差异）",
       usage: "history <子命令> <参数...> [--daemon <名> | --path <板目录>]",
       description:
-        "在共享历史 DAG 上导航版本：preview 进入只读预览，back 退出预览，fork 从指定版本新建协作组并加入（--detach 建不迁移 follower 的独立组，也是离开当前组的入口），merge 显式合并版本，restore 在当前写入位置追加恢复基线，groups 列出协作组，join 沿确定性 successor 链跟随（--exact 精确定位指定组），status 查看当前组、head 与预览状态，diff 比较两个版本的对象差异。版本 id 见 tree 输出或 tree --json 的 versions。preview/back/join 是 owner 进程内的视图状态，需 --daemon 或持有板的 --path；自治文件会话退出即丢失。",
+        "在共享历史 DAG 上导航版本：tree 打印缩进历史，graph 打印类 lazygit 字符图，preview 进入只读预览，back 退出预览，fork 从指定版本新建协作组并加入（--detach 建不迁移 follower 的独立组，也是离开当前组的入口），merge 显式合并版本，restore 在当前写入位置追加恢复基线，groups 列出协作组，join 沿确定性 successor 链跟随（--exact 精确定位指定组），status 查看当前组、head 与预览状态，diff 比较两个版本的对象差异。版本 id 见 history tree 输出或 history tree --json 的 versions。preview/back/join 是 owner 进程内的视图状态，需 --daemon 或持有板的 --path；自治文件会话退出即丢失。",
       subcommands:
-        "preview（只读预览）/ back（退出预览）/ fork（新建协作组，--detach 建独立组，也是离开当前组的入口）/ merge（显式合并）/ restore（恢复基线）/ groups（列出分组）/ join（跟随组，--exact 精确定位）/ status（查看视图状态）/ diff（版本差异）；hwb help history <子命令> 查看细节",
+        "tree（缩进历史）/ graph（字符图）/ preview（只读预览）/ back（退出预览）/ fork（新建协作组，--detach 建独立组，也是离开当前组的入口）/ merge（显式合并）/ restore（恢复基线）/ groups（列出分组）/ join（跟随组，--exact 精确定位）/ status（查看视图状态）/ diff（版本差异）；hwb help history <子命令> 查看细节",
     },
     historyPreview: {
       summary: "进入指定历史版本的只读预览（owner 会话状态）",
@@ -753,7 +753,7 @@ hwb unchoose batch --apply --daemon board1`,
     unknownHistorySub:
       "未知 history 子命令：{sub}（支持 preview/back/fork/merge/restore/groups/join/status/diff）。",
     historyNeedVersion:
-      "history {sub} 需要版本 id（可用 tree --json 查看 versions）。",
+      "history {sub} 需要版本 id（可用 history tree --json 查看 versions）。",
     historyNeedGroup: "history {sub} 需要组 id（可用 history groups 查看）。",
     historyDiffNeedTarget:
       "当前写入 frontier 有多个父版本，history diff 需要显式指定目标版本。",

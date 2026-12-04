@@ -82,7 +82,7 @@ describe("CLI choice/modify 命令", () => {
       expect(opsAfterSingle.filter((r) => r.type === "modify-object")).toHaveLength(1);
 
       // 逻辑成员保留为独立版本节点，闭合记录标记本端 cursor
-      const { stdout: treeOut } = await runCli(["tree", "--path", dir]);
+      const { stdout: treeOut } = await runCli(["history", "tree", "--path", dir]);
       expect(treeOut).toContain("cli/op-3  choose-object");
       expect(treeOut).toContain("cli/op-4  modify-object");
       expect(treeOut).toContain("cli/op-5  unchoose-object");

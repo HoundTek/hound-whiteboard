@@ -113,7 +113,7 @@ trap 'yarn --silent cli daemon stop --name "$NAME" >/dev/null 2>&1; rm -rf "$ROO
 
 - `show` 的 data / position / transform；
 - `find --point` / `--rect` 的命中 id；
-- `ops` / `tree` 的记录与版本；
+- `ops` / `history tree` 的记录与版本；
 - `render` 的尺寸与图像；
 - `daemon restart` 后对象仍在；
 - `--path --autonomous` 的 id 前缀与锁释放。
@@ -125,7 +125,7 @@ trap 'yarn --silent cli daemon stop --name "$NAME" >/dev/null 2>&1; rm -rf "$ROO
 | CLI 参数 / 帮助 | `help --json <命令>` + 成功 / 失败各一次 |
 | add / 对象契约 | 四类对象各 add，`show` + `find`；必要时 `render` |
 | modify / choice / undo | choose → modify → unchoose；undo / redo |
-| history | tree → preview → current；fork / fork --detach / merge / restore |
+| history | history tree → history preview → current；fork / fork --detach / merge / restore |
 | daemon / owner | status → start → write → stop；`--path --autonomous` |
 | 持久化 / 导出 | add → daemon restart → list；export / import |
 | render | PNG / JPEG / WebP，检查尺寸 |
@@ -201,7 +201,7 @@ JSON
 - `list [--type <类型>] [--limit N] [--offset N] [--trash]`
 - `show <对象id...>`、`inspect --all`
 - `find --point x,y` / `find --rect x,y,w,h`
-- `stats`、`info`、`ops`、`tree`、`choices`
+- `stats`、`info`、`ops`、`history tree`、`history graph`、`choices`
 - `--json` 形状：`list` 为 `{objects,trash}`；`find` 为 `{ids}`；`show` 单对象为对象、多对象为数组；`add` 为 `{id}` / `{ids}`；`batch` 为 `{results}`。
 
 修改：
@@ -209,15 +209,15 @@ JSON
 - 单对象：`modify <id> --displacement dx,dy` 或 `--transform-delta a,b,c,d`；全量用 `--position` / `--transform` / `--property` / `--data`。
 - 多对象整体：`choose <ids...> --choice <name>` → `modify --choice <name> --displacement ...` → `unchoose <name> --apply`（或 `--discard`）。
 - 多成员 choice 只允许增量标志；全量标志只允许单成员 choice。
-- `undo [<op-id>]` / `redo`：默认只撤本端 source 最近的操作；撤其他 source 要显式传 `tree --json` 里的操作 id。daemon 写的 source 是 daemon 身份；自治写是 `cli-*`。
+- `undo [<op-id>]` / `redo`：默认只撤本端 source 最近的操作；撤其他 source 要显式传 `history tree --json` 里的操作 id。daemon 写的 source 是 daemon 身份；自治写是 `cli-*`。
 - `delete <ids...>` 移入 trash，可撤销。
 
 历史：
 
-- `tree --json` 的 `versions[]` 给出可用版本 id。
+- `history tree --json` 的 `versions[]` 给出可用版本 id；`history graph` 以字符图展示分支与合并。
 - `history preview <version>` 进入只读预览，写命令被拒；`history back` 退出。预览状态在 owner 进程内，自治文件会话退出即丢。
 - `history fork <version>` 新建协作组并加入（原组 follower 一起迁移）；`history fork [version] --detach` 建独立组；`history merge <versions...>` 显式合并；`history restore <version>` 追加恢复基线。以上都是写操作，无 owner 时需 `--autonomous` 或 daemon。
-- `history groups` / `history status` / `history diff <from> [to]` 只读；`history join [--exact]` 需要活 owner。离开当前组继续写入用 `history fork --detach`；只读浏览用 `history preview`。
+- `history tree` / `history graph` / `history groups` / `history status` / `history diff <from> [to]` 只读；`history join [--exact]` 需要活 owner。离开当前组继续写入用 `history fork --detach`；只读浏览用 `history preview`。
 - `--verbose` 仅影响 `--json`：额外输出 `viewCursor`、`branchId`、`branchRecordId` 等内部字段。
 - 预览中不能 merge，先 `history back`；多父 merge 要显式指定目标版本。
 

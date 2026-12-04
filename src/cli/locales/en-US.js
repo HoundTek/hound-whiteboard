@@ -103,7 +103,7 @@ export default {
       objectId: "Object id (<source>/<n>)",
       objectIds: "One or more object ids (<source>/<n>)",
       opId: "Operation id (see chain in info output); omit to target this side's latest operation",
-      versionId: "Version id (see tree or tree --json)",
+      versionId: "Version id (see history tree or history tree --json)",
       versionIds: "One or more version ids",
       targetVersionId: "Target version id; omit to use the current write frontier",
       groupId: "Follow group id (see history groups)",
@@ -330,7 +330,7 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       summary: "Print board metadata, history digest, and local cursors",
       usage: "info [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "Prints board config, record count, historyHash, groupId, the current JoinCursor/writeParentIds, and object/trash counts. Active operation ids in the current view printed by tree can be explicit undo targets.",
+        "Prints board config, record count, historyHash, groupId, the current JoinCursor/writeParentIds, and object/trash counts. Active operation ids in the current view printed by history tree can be explicit undo targets.",
       examples: "hwb info --daemon board1\nhwb info --path ~/boards/a --json",
     },
     list: {
@@ -401,19 +401,19 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       },
       examples: "hwb ops --daemon board1 --limit 10\nhwb ops --path ~/boards/a --source cli",
     },
-    tree: {
+    historyTree: {
       summary: "Print the shared history DAG (groups, view, write cursor and undo state)",
-      usage: "tree [--daemon <name> | --path <board-dir>] [--json]",
+      usage: "history tree [--daemon <name> | --path <board-dir>] [--json]",
       description:
         "The current group's real view/write frontier is marked [view]/[write]; nodes in other groups show [group: groupId]; nodes outside the current view show [not in current view]; only whiteboard operations undone inside the current view show [undone]. Redoable Undo records are printed at the end.",
-      examples: "hwb tree --daemon board1",
+      examples: "hwb history tree --daemon board1",
     },
-    graph: {
+    historyGraph: {
       summary: "Print the shared history DAG as a lazygit-like character graph (branches and merges)",
-      usage: "graph [--daemon <name> | --path <board-dir>] [--json]",
+      usage: "history graph [--daemon <name> | --path <board-dir>] [--json]",
       description:
-        "Newest version on top; the left side shows the branch structure, the right side shows id, type, source and status marks. Node glyphs: ● participates in the current projection, ○ does not (undone), ◆ multi-parent merge version; view/write frontier is marked [view]/[write]. Redoable Undo records are printed at the end.",
-      examples: "hwb graph --daemon board1",
+        "Newest version on top; the left side shows the branch structure, the right side shows id, type, source and status marks. Node glyphs: ● participates in the current projection or is a control record, ○ is a whiteboard operation undone inside the current view, ◆ multi-parent merge version; view/write frontier is marked [view]/[write]. Redoable Undo records are printed at the end.",
+      examples: "hwb history graph --daemon board1",
     },
     choices: {
       summary: "List all choice buffers with member status",
@@ -423,12 +423,12 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out board.jpg --format jpeg -
       examples: "hwb choices --daemon board1",
     },
     history: {
-      summary: "Navigate the shared history DAG (preview / new group / merge / restore / groups / diff)",
+      summary: "Navigate the shared history DAG (indented tree / character graph / preview / new group / merge / restore / groups / diff)",
       usage: "history <subcommand> <args...> [--daemon <name> | --path <board-dir>]",
       description:
-        "Navigates versions on the shared history DAG: preview enters a read-only preview, back leaves it, fork creates a new collaboration group from a version and joins it (--detach creates an independent group without migrating followers and is also the way to leave the current group), merge explicitly merges versions, restore appends a baseline at the current write position, groups lists collaboration groups, join follows a group along its deterministic successor chain (--exact pins the named group), status reports the current group, heads and preview state, and diff compares object state between versions. Version ids appear in tree output or in tree --json versions. preview/back/join are view state inside the owner process and need --daemon or a --path with a live owner; an autonomous file session loses the state on exit.",
+        "Navigates versions on the shared history DAG: tree prints the indented history, graph prints the lazygit-like character graph, preview enters a read-only preview, back leaves it, fork creates a new collaboration group from a version and joins it (--detach creates an independent group without migrating followers and is also the way to leave the current group), merge explicitly merges versions, restore appends a baseline at the current write position, groups lists collaboration groups, join follows a group along its deterministic successor chain (--exact pins the named group), status reports the current group, heads and preview state, and diff compares object state between versions. Version ids appear in history tree output or in history tree --json versions. preview/back/join are view state inside the owner process and need --daemon or a --path with a live owner; an autonomous file session loses the state on exit.",
       subcommands:
-        "preview (read-only preview) / back (leave preview) / fork (new collaboration group; --detach for an independent group, also the way to leave the current group) / merge (explicit merge) / restore (restore baseline) / groups (list groups) / join (follow a group; --exact pins it) / status (view state) / diff (version diff); use hwb help history <subcommand> for details",
+        "tree (indented history) / graph (character graph) / preview (read-only preview) / back (leave preview) / fork (new collaboration group; --detach for an independent group, also the way to leave the current group) / merge (explicit merge) / restore (restore baseline) / groups (list groups) / join (follow a group; --exact pins it) / status (view state) / diff (version diff); use hwb help history <subcommand> for details",
     },
     historyPreview: {
       summary: "Enter a read-only preview of a history version (owner session state)",
@@ -764,7 +764,7 @@ hwb unchoose batch --apply --daemon board1`,
     unknownHistorySub:
       "Unknown history subcommand: {sub} (supported: preview/back/fork/merge/restore/groups/join/status/diff).",
     historyNeedVersion:
-      "history {sub} requires a version id (see versions in tree --json).",
+      "history {sub} requires a version id (see versions in history tree --json).",
     historyNeedGroup:
       "history {sub} requires a group id (see history groups).",
     historyDiffNeedTarget:

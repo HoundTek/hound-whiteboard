@@ -8,7 +8,7 @@
 
 ## 定位
 
-CLI 是白板的**第二前端**：写命令（add/batch/delete/undo/redo/choose/unchoose/modify）经当前 owner 的 WebSocket RPC 执行（daemon owner 走 daemon RPC；GUI owner 走本地 owner RPC，请求携带 CLI source）；无 owner 时写命令需显式 `--autonomous`，以短生命周期 owner 身份直写自己的分片。读命令（info/list/show/inspect/find/stats/ops/tree/graph/choices）既可经 daemon 查询，也可 `--path` 直读板文件（零写盘）。`status` 是独立的本地状态总览，不打开板会话；`render` 离线读取板文件并输出图片。
+CLI 是白板的**第二前端**：写命令（add/batch/delete/undo/redo/choose/unchoose/modify）经当前 owner 的 WebSocket RPC 执行（daemon owner 走 daemon RPC；GUI owner 走本地 owner RPC，请求携带 CLI source）；无 owner 时写命令需显式 `--autonomous`，以短生命周期 owner 身份直写自己的分片。读命令（info/list/show/inspect/find/stats/ops/choices 与 history tree/graph）既可经 daemon 查询，也可 `--path` 直读板文件（零写盘）。`status` 是独立的本地状态总览，不打开板会话；`render` 离线读取板文件并输出图片。
 
 ## daemon 与注册表
 
@@ -60,7 +60,7 @@ GUI 退出后 proxy daemon 接管板目录，时序如下：
 ## 命令寻址
 
 - **写命令**（add/batch/delete/undo/redo/choose/unchoose/modify）：`--daemon <name>` 经 daemon RPC；`--path` 先探测当前 owner，daemon owner 同走 RPC，GUI owner 走本地 owner RPC（带 token 与 CLI source）；无 owner 时必须显式传 `--autonomous` 才以单写端离线方式直写自己的分片
-- **读命令**（info/list/show/inspect/find/stats/ops/tree/graph/choices）：`--daemon <name>` 经 daemon 查询，或 `--path <板目录>` 直读板文件（不接 daemon），二选一且互斥
+- **读命令**（info/list/show/inspect/find/stats/ops/choices 与 history tree/graph）：`--daemon <name>` 经 daemon 查询，或 `--path <板目录>` 直读板文件（不接 daemon），二选一且互斥
 - **status**：只读 board.json、owner claim 与注册表，不打开板会话；`--daemon` 与 `--path` 二选一
 - **create / export / import / render / completion / help --json**：离线或纯本地命令；render 用 `--path` 或 `--daemon` 定位板目录后只读板文件
 - `--daemon` 与 `--path` 同时给出时报错
@@ -71,7 +71,7 @@ GUI 退出后 proxy daemon 接管板目录，时序如下：
 - **--data**：`add` 的 `--data` 必传（StrokeObject 无默认数据）；传 JSON 字符串（shell 转义麻烦时）或以 `@` 开头传 JSON 文件路径，如 `--data @stroke.json`（PowerShell 中需加引号 `"@stroke.json"`；文件路径支持 `~` 展开），`--data -` 从 stdin 读取。宽松 JSON 解析兼容裸属性名、单引号与裸字符串值（PowerShell 吃掉内嵌双引号后的 `{color: #000}` 这类形态）；布尔/null/数字不受影响。
 - **--file**：`add --file` 读取对象数组或 `{objects:[...]}` 批量创建；`batch --file` 读取操作数组或 `{operations:[...]}`；`--file -` 从 stdin 读取。
 - **--property**：`add` 与 `modify` 的样式属性（颜色/线宽等，如 `--property '{color: #f00, width: 3}'`）；与 `--data`（几何数据，如 points）分开传入。
-- **undo 目标**：`undo [<操作id>]` 可显式指定撤销目标（`tree` 输出中当前视图仍 active 的操作 id，如 `dev-b57m/op-1`）；省略时各撤各的，只撤销本端最近操作。daemon 身份跨重启稳定（见下文"通用标志"的 `--source`），撤销非本端最近的操作仍需显式传操作 id。
+- **undo 目标**：`undo [<操作id>]` 可显式指定撤销目标（`history tree` 输出中当前视图仍 active 的操作 id，如 `dev-b57m/op-1`）；省略时各撤各的，只撤销本端最近操作。daemon 身份跨重启稳定（见下文"通用标志"的 `--source`），撤销非本端最近的操作仍需显式传操作 id。
 
 ```bash
 # 终端 1：建板并启动 daemon
@@ -117,8 +117,8 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `delete <对象id...> [--dry-run]`                                                                      | 删除对象（移入 trash，可撤销；写命令）                                                                                                                                   |
 | `undo [<操作id>]` / `redo`                                                                            | 撤销 / 重做一步（写命令）                                                                                                                                                |
 | `ops [--source 来源] [--type 类型] [--limit N]`                                                       | 打印操作记录明细；人类可读输出为 id/type/source/time/parentIds，`--json` 返回完整记录                                                                                 |
-| `tree`                                                                                                | 以缩进形式打印共享历史 DAG，标记当前 group 的真实 view/write frontier、异组归属、视图外节点与已撤销操作，并输出可重做栈                                                |
-| `graph`                                                                                               | 以类 lazygit 字符图打印共享历史 DAG（最新版本在顶部；● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本；节点标注所属组，组 frontier 头标 `（头）` 并列出组成员），并输出可重做栈 |
+| `history tree`                                                                                        | 以缩进形式打印共享历史 DAG，标记当前 group 的真实 view/write frontier、异组归属、视图外节点与已撤销操作，并输出可重做栈                                                |
+| `history graph`                                                                                       | 以类 lazygit 字符图打印共享历史 DAG（最新版本在顶部；● 参与当前投影或控制记录，○ 视图内被 Undo 的白板操作，◆ 多父合并版本；节点标注所属组，组 frontier 头标 `（头）` 并列出组成员），并输出可重做栈 |
 | `history preview <版本id>`                                                                            | 进入指定历史版本的只读预览（owner 会话状态；预览期间写命令被拒绝）                                                                                                       |
 | `history back`                                                                                        | 退出历史预览，返回当前写入视图                                                                                                                                           |
 | `history fork <版本id>`                                                                               | 从指定版本新建协作组并加入；原组 follower 一起迁移（写命令）                                                                                                             |
@@ -162,7 +162,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 
 ## 历史导航
 
-`history` 在共享历史 DAG 上导航版本，版本 id 取自 `tree` 输出或 `tree --json` 的 `versions`：
+`history` 在共享历史 DAG 上导航版本，版本 id 取自 `history tree` 输出或 `history tree --json` 的 `versions`：
 
 - **preview / back**：preview 用独立只读核心展示目标版本，不写日志、不改变当前组与写入 frontier；预览期间的写命令被拒绝。预览状态保存在 owner 进程内（`--daemon`，或 `--path` 指向持有板的 daemon/GUI owner），随后续读命令可查询预览视图；自治文件会话是短进程，预览状态退出即丢失，因此会直接报错。back 退出预览并恢复当前写入视图。
 - **fork**：写入一条 `branch-group` 控制记录并切换到新组，后续写入从目标版本继续，不会带上目标版本之后的无关操作。默认 `originGroupId` 为当前组，新组成为当前组的直接 successor，原组 follower 会一起迁到新组；`--detach` 时 `originGroupId` 为 null，新组不进入 successor 链，建立不迁移 follower 的独立组。successor 由 `originGroupId` 建立，与 branch 记录的版本 `parentIds` 无关。fork 前会闭合本端在途 mol。
@@ -174,8 +174,8 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 
 ```bash
 # 找到版本 id
-hwb tree --daemon board1
-hwb tree --daemon board1 --json | jq '.versions[].id'
+hwb history tree --daemon board1
+hwb history tree --daemon board1 --json | jq '.versions[].id'
 
 # 预览 → 查询 → 返回
 hwb history preview cli/op-1 --daemon board1
@@ -315,8 +315,8 @@ hwb render --path ~/boards/a --rect 0,0,1000,800 --out - > board.png
 
 所有命令支持 `--json` 标志，输出分两种模式：
 
-- **默认（人类可读）**：`create` 输出 `板已创建：<路径>`；`export`/`import` 输出 `已导出/已导入：<路径>`；`render` 输出 `已渲染：<文件>（宽×高，格式）`，`--out -` 时只输出图片字节；`daemon start/restart/stop/status/logs/stats/prune` 输出状态、日志或统计文本；`info` 输出板配置/记录数与 historyHash/本地 cursor/对象计数行；`list` 输出对象与 trash 行列表；`show` 输出 `id 类型` 标题加数据；`inspect` 每个对象一行状态摘要加详情 JSON；`find` 每行 `id 类型`；`stats` 输出对象/操作统计；`status` 输出板/owner/daemon 行；`ops` 每条记录一行；`tree` 输出缩进历史 DAG；`graph` 输出类 lazygit 字符图（最新版本在顶部）；`history` 子命令输出对应的 `history xxx ok（...）` 或差异行；`batch` 每个操作一行结果；`undo`/`redo`/`delete`/`choose`/`unchoose`/`modify` 输出 `xxx ok（...）` 文本；`add` 输出单行对象 id（批量时每行一个）。
-- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构（`list` 过滤后仍为 `{objects, trash}`，`show` 多对象输出数组），`find` 输出 `{"ids": [...]}`，`stats` 输出统计对象，`status` 输出 `{board, owner, daemon}`，`tree`/`graph` 输出共享历史 DAG 原始结构，`history preview` 输出 `{"versionId", "stateHash", "layerHash", "previewing": true}`，`history back` 输出 `{"previewing": false}`，`history fork` 输出 `{groupId, targetVersionId}`、`--verbose` 时加 `branchId`，`history merge/restore` 输出对应结果，`history groups` 输出 `[{groupId, originGroupId, headIds, current}]`、`--verbose` 时加 `branchRecordId`，`history join` 输出 `{groupId}`、`--verbose` 时加 `viewCursor`，`history status` 输出 `{"groupId", "previewing", "previewVersionId", "headIds", "writeParentIds"}`、`--verbose` 时加 `viewCursor`，`history diff` 输出 `{from, to, added, removed, changed}`，`daemon status/logs/stats/prune` 输出对应结构，`export`/`import` 输出 `{"out"|"root", ...}`，`render` 输出 `{out, format, width, height, worldRect, zoom}`（`--out -` 除外），`add` 单对象输出 `{"id": ...}`、批量输出 `{"ids": [...]}`，`add/delete/modify/batch` 的 `--dry-run` 输出 `{dryRun: true, ...}`，`batch` 输出 `{"results": [...]}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`，`help --json` 输出命令树。
+- **默认（人类可读）**：`create` 输出 `板已创建：<路径>`；`export`/`import` 输出 `已导出/已导入：<路径>`；`render` 输出 `已渲染：<文件>（宽×高，格式）`，`--out -` 时只输出图片字节；`daemon start/restart/stop/status/logs/stats/prune` 输出状态、日志或统计文本；`info` 输出板配置/记录数与 historyHash/本地 cursor/对象计数行；`list` 输出对象与 trash 行列表；`show` 输出 `id 类型` 标题加数据；`inspect` 每个对象一行状态摘要加详情 JSON；`find` 每行 `id 类型`；`stats` 输出对象/操作统计；`status` 输出板/owner/daemon 行；`ops` 每条记录一行；`history tree` 输出缩进历史 DAG；`history graph` 输出类 lazygit 字符图（最新版本在顶部）；`history` 子命令输出对应的 `history xxx ok（...）` 或差异行；`batch` 每个操作一行结果；`undo`/`redo`/`delete`/`choose`/`unchoose`/`modify` 输出 `xxx ok（...）` 文本；`add` 输出单行对象 id（批量时每行一个）。
+- **`--json`（纯 JSON）**：所有命令 stdout 只输出一个可整体 `JSON.parse` 的结构——`info`/`list`/`show`/`inspect`/`ops`/`choices` 输出查询面原始结构（`list` 过滤后仍为 `{objects, trash}`，`show` 多对象输出数组），`find` 输出 `{"ids": [...]}`，`stats` 输出统计对象，`status` 输出 `{board, owner, daemon}`，`history tree`/`history graph` 输出共享历史 DAG 原始结构，`history preview` 输出 `{"versionId", "stateHash", "layerHash", "previewing": true}`，`history back` 输出 `{"previewing": false}`，`history fork` 输出 `{groupId, targetVersionId}`、`--verbose` 时加 `branchId`，`history merge/restore` 输出对应结果，`history groups` 输出 `[{groupId, originGroupId, headIds, current}]`、`--verbose` 时加 `branchRecordId`，`history join` 输出 `{groupId}`、`--verbose` 时加 `viewCursor`，`history status` 输出 `{"groupId", "previewing", "previewVersionId", "headIds", "writeParentIds"}`、`--verbose` 时加 `viewCursor`，`history diff` 输出 `{from, to, added, removed, changed}`，`daemon status/logs/stats/prune` 输出对应结构，`export`/`import` 输出 `{"out"|"root", ...}`，`render` 输出 `{out, format, width, height, worldRect, zoom}`（`--out -` 除外），`add` 单对象输出 `{"id": ...}`、批量输出 `{"ids": [...]}`，`add/delete/modify/batch` 的 `--dry-run` 输出 `{dryRun: true, ...}`，`batch` 输出 `{"results": [...]}`，`undo`/`redo` 输出 `{"undone" 或 "redone" 布尔, "targetNodeId"}`，`delete` 输出 `{"deleted": [...]}`，`modify` 输出 `{"objectId" 或 "choice", "committed" 或 "pending"}`，`unchoose` 输出 `{"choice", "action", "dropped"}`，`help --json` 输出命令树。
 
 错误一律经 stderr 打印并以退出码 1 结束，不混入 stdout。
 

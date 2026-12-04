@@ -978,7 +978,7 @@ function formatHistoryTree(history) {
 }
 
 /**
- * tree 命令：以缩进树形式打印共享历史 DAG
+ * history tree 子命令：以缩进树形式打印共享历史 DAG
  * @param {Object} session - 板会话
  * @param {string[]} _args - 位置参数（未使用）
  * @param {Object} flags - 标志（json）
@@ -1008,7 +1008,7 @@ async function cmdTree(session, _args, flags) {
 }
 
 /**
- * graph 命令：以类 lazygit 字符图打印共享历史 DAG
+ * history graph 子命令：以类 lazygit 字符图打印共享历史 DAG
  * @param {Object} session - 板会话
  * @param {string[]} _args - 位置参数（未使用）
  * @param {Object} flags - 标志（json）
@@ -1435,15 +1435,21 @@ async function cmdHistoryDiff(session, args, flags) {
  * @returns {Promise<void>}
  *
  * @description
- * 子命令语义：preview 进入只读预览、back 退出预览、fork 从版本新建协作组并加入
- * （--detach 建不迁移 follower 的独立组）、merge 显式合并版本、restore 追加恢复基线、
- * groups 列出分组、join 沿 successor 链跟随（--exact 精确定位）、
- * status 查看当前视图状态、diff 比较两个版本的对象差异。版本 id 见 tree 输出与
- * tree --json 的 versions 字段。
+ * 子命令语义：tree 打印缩进历史 DAG、graph 打印类 lazygit 字符图、preview 进入只读预览、
+ * back 退出预览、fork 从版本新建协作组并加入（--detach 建不迁移 follower 的独立组）、
+ * merge 显式合并版本、restore 追加恢复基线、groups 列出分组、join 沿 successor 链跟随
+ * （--exact 精确定位）、status 查看当前视图状态、diff 比较两个版本的对象差异。
+ * 版本 id 见 history tree 输出与 history tree --json 的 versions 字段。
  */
 async function cmdHistory(session, args, flags) {
   const sub = args[0];
   switch (sub) {
+    case "tree":
+      await cmdTree(session, args.slice(1), flags);
+      return;
+    case "graph":
+      await cmdGraph(session, args.slice(1), flags);
+      return;
     case "preview":
       await cmdHistoryPreview(session, args, flags);
       return;
@@ -2242,8 +2248,6 @@ const COMMANDS = {
   undo: { run: cmdUndo },
   redo: { run: cmdRedo },
   ops: { run: cmdOps },
-  tree: { run: cmdTree },
-  graph: { run: cmdGraph },
   history: { run: cmdHistory },
   choose: { run: cmdChoose },
   choices: { run: cmdChoices },
@@ -2263,8 +2267,6 @@ const READ_COMMANDS = new Set([
   "find",
   "stats",
   "ops",
-  "tree",
-  "graph",
   "choices",
 ]);
 
@@ -2289,7 +2291,7 @@ const WRITE_COMMANDS = new Set([
  * history 只读子命令（零写盘，不需要 owner）
  * @type {Set<string>}
  */
-const HISTORY_READ_SUBS = new Set(["groups", "status", "diff"]);
+const HISTORY_READ_SUBS = new Set(["tree", "graph", "groups", "status", "diff"]);
 
 /**
  * history 需要活 owner 的视图子命令
