@@ -14,6 +14,10 @@ import {
   compareRecords,
   createAddObjectOperation,
   createBranchGroupOperation,
+  createCloseSupraOperation,
+  createRedoOperation,
+  createRestoreVersionOperation,
+  createUndoOperation,
 } from "../../../kernel/hit/operation.js";
 import { createRelayServer } from "../relay-server.js";
 import { createNetworkCoordinator } from "../network-coordinator.js";
@@ -96,6 +100,151 @@ async function withTimeout(promise, timeoutMs, label) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * 创建事件由测试手动驱动的 WebSocket 实现
+ * @returns {Object} 带静态 instances 列表的 WebSocket 类
+ */
+function createControlledWebSocketClass() {
+  return class ControlledWebSocket {
+    static instances = [];
+
+    /**
+     * @constructor
+     * @param {string} url - 连接地址
+     */
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.OPEN = 1;
+      this.CLOSED = 3;
+      this.listeners = new Map();
+      this.sent = [];
+      this.closed = false;
+      ControlledWebSocket.instances.push(this);
+    }
+
+    /**
+     * 注册事件监听器
+     * @param {string} type - 事件类型
+     * @param {Function} listener - 监听器
+     * @param {{once?: boolean}} [options={}] - 监听选项
+     * @returns {void}
+     */
+    addEventListener(type, listener, options = {}) {
+      const list = this.listeners.get(type) ?? [];
+      list.push({ listener, once: options?.once === true });
+      this.listeners.set(type, list);
+    }
+
+    /**
+     * 移除事件监听器
+     * @param {string} type - 事件类型
+     * @param {Function} listener - 监听器
+     * @returns {void}
+     */
+    removeEventListener(type, listener) {
+      const list = this.listeners.get(type);
+      if (list === undefined) return;
+      const next = list.filter((entry) => entry.listener !== listener);
+      if (next.length === 0) this.listeners.delete(type);
+      else this.listeners.set(type, next);
+    }
+
+    /**
+     * 记录发送消息
+     * @param {string} data - JSON 消息文本
+     * @returns {void}
+     */
+    send(data) {
+      this.sent.push(JSON.parse(String(data)));
+    }
+
+    /**
+     * 关闭套接字并派发 close 事件
+     * @returns {void}
+     */
+    close() {
+      if (this.readyState === 3) return;
+      this.emitClose();
+    }
+
+    /**
+     * 派发指定类型事件
+     * @param {string} type - 事件类型
+     * @param {Object} [event={}] - 事件对象
+     * @returns {void}
+     */
+    dispatch(type, event = {}) {
+      const list = [...(this.listeners.get(type) ?? [])];
+      for (const entry of list) {
+        if (entry.once) this.removeEventListener(type, entry.listener);
+        entry.listener(event);
+      }
+    }
+
+    /**
+     * 进入 open 状态并派发 open 事件
+     * @returns {void}
+     */
+    open() {
+      this.readyState = 1;
+      this.dispatch("open", {});
+    }
+
+    /**
+     * 派发一条服务端消息
+     * @param {Object} message - 消息体
+     * @returns {void}
+     */
+    emitMessage(message) {
+      this.dispatch("message", { data: JSON.stringify(message) });
+    }
+
+    /**
+     * 进入 closed 状态并派发 close 事件
+     * @returns {void}
+     */
+    emitClose() {
+      this.readyState = 3;
+      this.closed = true;
+      this.dispatch("close", {});
+    }
+
+    /**
+     * 派发 error 事件
+     * @returns {void}
+     */
+    emitError() {
+      this.dispatch("error", {});
+    }
+  };
+}
+
+/**
+ * 包装日志 append 订阅以观察取消订阅调用
+ * @param {BoardCore} boardCore - 白板核心
+ * @returns {{unsubscribes: Function[], restore: Function}} 观察句柄
+ */
+function installLogAppendUnsubscribeSpy(boardCore) {
+  const log = boardCore.operationLog;
+  const hadOwn = Object.prototype.hasOwnProperty.call(log, "onAppend");
+  const original = log.onAppend;
+  const unsubscribes = [];
+  log.onAppend = function (listener) {
+    const unsubscribe = original.call(this, listener);
+    const wrapped = jest.fn(() => unsubscribe());
+    unsubscribes.push(wrapped);
+    return wrapped;
+  };
+  return {
+    unsubscribes,
+    restore() {
+      if (hadOwn) log.onAppend = original;
+      else delete log.onAppend;
+    },
+  };
 }
 
 /**
@@ -2073,5 +2222,507 @@ describe("网络协调器", () => {
     ).toBe(false);
 
     await raw.close();
+  });
+
+  test("被拒绝目标使 UNDO、REDO、RESTORE_VERSION 与 parent 依赖级联隔离", async () => {
+    const receiver = createEnd("receiver");
+    const target = await createRemoteStrokeRecord("target", {
+      time: 1,
+      operationSetRoot: "bad-root",
+    });
+    const undo = createUndoOperation({
+      id: "undo/op-1",
+      source: "undo",
+      time: 2,
+      targetOperationIds: [target.id],
+    });
+    const redo = createRedoOperation({
+      id: "redo/op-1",
+      source: "redo",
+      time: 3,
+      targetUndoId: undo.id,
+    });
+    const restore = createRestoreVersionOperation({
+      id: "restore/op-1",
+      source: "restore",
+      time: 4,
+      targetVersionId: target.id,
+      snapshot: { objects: [], trash: [], chunkMetadataList: [] },
+    });
+    const parentedBase = await createRemoteStrokeRecord("parented", { time: 5 });
+    const parented = {
+      ...parentedBase,
+      parentId: target.id,
+      parentIds: [target.id],
+    };
+    const rejections = [];
+    const ingestor = createRemoteRecordIngestor({
+      boardCore: receiver.boardCore,
+      boardApi: receiver.api,
+      onReject: (error, record) => rejections.push({ error, record }),
+    });
+
+    try {
+      await expect(ingestor.ingest([undo, redo, restore, parented])).resolves.toEqual({
+        applied: 0,
+        pending: 4,
+        rejected: 0,
+      });
+
+      await expect(ingestor.ingest([target])).resolves.toEqual({
+        applied: 0,
+        pending: 0,
+        rejected: 5,
+      });
+      expect(ingestor.pendingCount).toBe(0);
+      expect(rejections.map(({ record }) => record.id).sort()).toEqual([
+        parented.id,
+        redo.id,
+        restore.id,
+        target.id,
+        undo.id,
+      ].sort());
+      const rejectionById = new Map(
+        rejections.map(({ error, record }) => [record.id, error]),
+      );
+      expect(rejectionById.get(target.id).message).toContain("操作集根不匹配");
+      expect(rejectionById.get(undo.id).message).toContain(target.id);
+      expect(rejectionById.get(redo.id).message).toContain(undo.id);
+      expect(rejectionById.get(restore.id).message).toContain(target.id);
+      expect(rejectionById.get(parented.id).message).toContain(target.id);
+      expect(receiver.boardCore.operationLog.size).toBe(0);
+    } finally {
+      ingestor.close();
+    }
+  });
+
+  test("被拒绝 close-supra 使 targetSupraId undo 级联隔离", async () => {
+    const receiver = createEnd("receiver");
+    const closeSupra = createCloseSupraOperation({
+      id: "closer/op-1",
+      source: "closer",
+      time: 1,
+      operationSetRoot: "bad-root",
+      supraId: "closer/supra-1",
+    });
+    const undo = createUndoOperation({
+      id: "undo/op-1",
+      source: "undo",
+      time: 2,
+      targetSupraId: "closer/supra-1",
+    });
+    const rejections = [];
+    const ingestor = createRemoteRecordIngestor({
+      boardCore: receiver.boardCore,
+      boardApi: receiver.api,
+      onReject: (error, record) => rejections.push({ error, record }),
+    });
+
+    try {
+      await expect(ingestor.ingest([undo])).resolves.toEqual({
+        applied: 0,
+        pending: 1,
+        rejected: 0,
+      });
+
+      await expect(ingestor.ingest([closeSupra])).resolves.toEqual({
+        applied: 0,
+        pending: 0,
+        rejected: 2,
+      });
+      const rejectionById = new Map(
+        rejections.map(({ error, record }) => [record.id, error]),
+      );
+      expect(rejectionById.get(closeSupra.id).message).toContain("操作集根不匹配");
+      expect(rejectionById.get(undo.id).message).toContain(closeSupra.id);
+      expect(receiver.boardCore.operationLog.size).toBe(0);
+    } finally {
+      ingestor.close();
+    }
+  });
+
+  test("close 中止在途 drain：不再应用后续分组也不触发 onApplied", async () => {
+    const receiver = createEnd("receiver");
+    const x = createEnd("x");
+    const y = createEnd("y");
+    await createStroke(x.api, "x/1");
+    await createStroke(y.api, "y/1");
+    const xOp = x.boardCore.operationLog.get("x/op-1");
+    const yOp = y.boardCore.operationLog.get("y/op-1");
+    let releaseApply = null;
+    const applyBlocked = new Promise((resolve) => {
+      releaseApply = resolve;
+    });
+    const applySpy = jest
+      .spyOn(receiver.api, "applyRemoteOperations")
+      .mockImplementation(async () => {
+        await applyBlocked;
+        return { applied: 0 };
+      });
+    const appliedRecords = [];
+    const ingestor = createRemoteRecordIngestor({
+      boardCore: receiver.boardCore,
+      boardApi: receiver.api,
+      onApplied: (records) => appliedRecords.push(...records),
+    });
+
+    try {
+      const ingesting = ingestor.ingest([xOp, yOp]);
+      await until(() => applySpy.mock.calls.length === 1, "开始应用首批记录");
+      ingestor.close();
+      releaseApply();
+      await ingesting;
+
+      expect(applySpy).toHaveBeenCalledTimes(1);
+      expect(appliedRecords).toEqual([]);
+      expect(ingestor.pendingCount).toBe(0);
+    } finally {
+      ingestor.close();
+      applySpy.mockRestore();
+    }
+  });
+
+  test("空 pending 的本地提交不触发全量日志扫描", async () => {
+    const receiver = createEnd("receiver");
+    const toJSONSpy = jest.spyOn(receiver.boardCore.operationLog, "toJSON");
+    const ingestor = createRemoteRecordIngestor({
+      boardCore: receiver.boardCore,
+      boardApi: receiver.api,
+    });
+
+    try {
+      await ingestor.ingest([]);
+      expect(toJSONSpy).not.toHaveBeenCalled();
+      const baseline = toJSONSpy.mock.calls.length;
+      await createStroke(receiver.api, "receiver/1");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(toJSONSpy.mock.calls.length).toBe(baseline);
+    } finally {
+      ingestor.close();
+      toJSONSpy.mockRestore();
+    }
+  });
+
+  test("协调器实例单次使用：断线或 close 后再次 connect 被拒绝", async () => {
+    const wsClass = createControlledWebSocketClass();
+    const end = createEnd("life");
+    const coordinator = createNetworkCoordinator({
+      boardCore: end.boardCore,
+      boardApi: end.api,
+      url: "ws://fake",
+      boardId: "board-1",
+      WebSocketImpl: wsClass,
+    });
+    try {
+      const connecting = coordinator.connect();
+      const socket = wsClass.instances[0];
+      socket.open();
+      expect(socket.sent).toEqual([
+        { type: "join", boardId: "board-1", source: "life" },
+      ]);
+      socket.emitMessage({ type: "joined", peers: [] });
+      await connecting;
+      expect(coordinator.state).toBe("joined");
+
+      socket.emitClose();
+      expect(coordinator.state).toBe("closed");
+      await expect(coordinator.connect()).rejects.toThrow("不可重连");
+
+      await coordinator.close();
+      await expect(coordinator.connect()).rejects.toThrow("不可重连");
+    } finally {
+      await coordinator.close();
+    }
+  });
+
+  test("connect 超时自动清理订阅并拒绝同实例重连", async () => {
+    const wsClass = createControlledWebSocketClass();
+    const end = createEnd("life");
+    const appendSpy = installLogAppendUnsubscribeSpy(end.boardCore);
+    const activityCount = end.boardCore.activityEventBus.listeners.get("activity")?.size ?? 0;
+    const historyViewCount =
+      end.boardCore.activityEventBus.listeners.get("history-view-changed")?.size ?? 0;
+    const coordinator = createNetworkCoordinator({
+      boardCore: end.boardCore,
+      boardApi: end.api,
+      url: "ws://fake",
+      boardId: "board-1",
+      connectTimeoutMs: 25,
+      WebSocketImpl: wsClass,
+    });
+
+    try {
+      await expect(coordinator.connect()).rejects.toThrow("中继连接超时");
+      expect(coordinator.state).toBe("closed");
+      expect(coordinator.pendingCount).toBe(0);
+      expect(appendSpy.unsubscribes).toHaveLength(2);
+      for (const unsubscribe of appendSpy.unsubscribes) {
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+      }
+      expect(end.boardCore.activityEventBus.listeners.get("activity")?.size ?? 0)
+        .toBe(activityCount);
+      expect(
+        end.boardCore.activityEventBus.listeners.get("history-view-changed")?.size ?? 0,
+      ).toBe(historyViewCount);
+      const socket = wsClass.instances[0];
+      expect(socket.closed).toBe(true);
+
+      socket.emitMessage({ type: "joined", peers: [] });
+      expect(coordinator.state).toBe("closed");
+      await expect(coordinator.connect()).rejects.toThrow("不可重连");
+    } finally {
+      appendSpy.restore();
+      await coordinator.close();
+    }
+  });
+
+  test("connect error 与构造失败自动清理并拒绝同实例重连", async () => {
+    const errorWsClass = createControlledWebSocketClass();
+    const errorEnd = createEnd("life");
+    const errorAppend = installLogAppendUnsubscribeSpy(errorEnd.boardCore);
+    const errorCoordinator = createNetworkCoordinator({
+      boardCore: errorEnd.boardCore,
+      boardApi: errorEnd.api,
+      url: "ws://fake",
+      boardId: "board-1",
+      connectTimeoutMs: 5000,
+      WebSocketImpl: errorWsClass,
+    });
+    try {
+      const connecting = errorCoordinator.connect();
+      errorWsClass.instances[0].emitError();
+      await expect(connecting).rejects.toThrow("中继连接失败");
+      expect(errorCoordinator.state).toBe("closed");
+      expect(errorAppend.unsubscribes).toHaveLength(2);
+      for (const unsubscribe of errorAppend.unsubscribes) {
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+      }
+      expect(errorEnd.boardCore.activityEventBus.listeners.get("activity")).toBeUndefined();
+      expect(
+        errorEnd.boardCore.activityEventBus.listeners.get("history-view-changed"),
+      ).toBeUndefined();
+    } finally {
+      errorAppend.restore();
+      await errorCoordinator.close();
+    }
+
+    class ThrowingWebSocket {
+      /**
+       * @constructor
+       */
+      constructor() {
+        throw new Error("套接字构造失败");
+      }
+    }
+    const throwEnd = createEnd("life");
+    const throwAppend = installLogAppendUnsubscribeSpy(throwEnd.boardCore);
+    const throwCoordinator = createNetworkCoordinator({
+      boardCore: throwEnd.boardCore,
+      boardApi: throwEnd.api,
+      url: "ws://fake",
+      boardId: "board-1",
+      WebSocketImpl: ThrowingWebSocket,
+    });
+    try {
+      await expect(throwCoordinator.connect()).rejects.toThrow("套接字构造失败");
+      expect(throwCoordinator.state).toBe("closed");
+      expect(throwAppend.unsubscribes).toHaveLength(2);
+      for (const unsubscribe of throwAppend.unsubscribes) {
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+      }
+      await expect(throwCoordinator.connect()).rejects.toThrow("不可重连");
+    } finally {
+      throwAppend.restore();
+      await throwCoordinator.close();
+    }
+  });
+
+  test("连接中 close 立即拒绝 connect Promise 并清理资源", async () => {
+    const wsClass = createControlledWebSocketClass();
+    const end = createEnd("life");
+    const appendSpy = installLogAppendUnsubscribeSpy(end.boardCore);
+    const coordinator = createNetworkCoordinator({
+      boardCore: end.boardCore,
+      boardApi: end.api,
+      url: "ws://fake",
+      boardId: "board-1",
+      connectTimeoutMs: 5000,
+      WebSocketImpl: wsClass,
+    });
+
+    try {
+      const connecting = coordinator.connect();
+      const rejection = expect(connecting).rejects.toThrow("协调器已关闭");
+      await withTimeout(coordinator.close(), 500, "连接中 close");
+      await withTimeout(rejection, 500, "connect 立即拒绝");
+      expect(coordinator.state).toBe("closed");
+      expect(wsClass.instances[0].closed).toBe(true);
+      expect(appendSpy.unsubscribes).toHaveLength(2);
+      for (const unsubscribe of appendSpy.unsubscribes) {
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      appendSpy.restore();
+      await coordinator.close();
+    }
+  });
+
+  test("连接中套接字关闭使 connect 立即拒绝并清理", async () => {
+    const wsClass = createControlledWebSocketClass();
+    const end = createEnd("life");
+    const coordinator = createNetworkCoordinator({
+      boardCore: end.boardCore,
+      boardApi: end.api,
+      url: "ws://fake",
+      boardId: "board-1",
+      connectTimeoutMs: 5000,
+      WebSocketImpl: wsClass,
+    });
+
+    try {
+      const connecting = coordinator.connect();
+      wsClass.instances[0].emitClose();
+      await expect(connecting).rejects.toThrow("中继连接已关闭");
+      expect(coordinator.state).toBe("closed");
+      expect(end.boardCore.activityEventBus.listeners.get("activity")).toBeUndefined();
+    } finally {
+      await coordinator.close();
+    }
+  });
+
+  test("close 后旧套接字迟到消息被忽略且不复活活动与摘要定时器", async () => {
+    const wsClass = createControlledWebSocketClass();
+    const end = createEnd("life");
+    let awarenessCount = 0;
+    const appendSpy = installLogAppendUnsubscribeSpy(end.boardCore);
+    const setIntervalSpy = jest.spyOn(globalThis, "setInterval");
+    const intervalCallsBefore = setIntervalSpy.mock.calls.length;
+    const coordinator = createNetworkCoordinator({
+      boardCore: end.boardCore,
+      boardApi: end.api,
+      url: "ws://fake",
+      boardId: "board-1",
+      digestIntervalMs: 10,
+      WebSocketImpl: wsClass,
+      onAwareness: () => {
+        awarenessCount += 1;
+      },
+    });
+    try {
+      const connecting = coordinator.connect();
+      const socket = wsClass.instances[0];
+      socket.open();
+      socket.emitMessage({ type: "joined", peers: [] });
+      await connecting;
+      expect(setIntervalSpy.mock.calls.length - intervalCallsBefore).toBe(1);
+
+      socket.emitMessage({ type: "joined", peers: [] });
+      expect(setIntervalSpy.mock.calls.length - intervalCallsBefore).toBe(1);
+
+      await coordinator.close();
+      expect(coordinator.state).toBe("closed");
+      const sentBefore = socket.sent.length;
+
+      socket.emitMessage({
+        type: "joined",
+        peers: [{ molId: "m1", source: "remote", groupId: "main", baseParentIds: [] }],
+      });
+      socket.emitMessage({
+        type: "aom",
+        source: "remote",
+        event: { kind: "choose", ids: ["ghost/1"] },
+      });
+      socket.emitMessage({
+        type: "awareness",
+        source: "remote",
+        data: { kind: "cursor", point: { x: 1, y: 2 } },
+      });
+      socket.emitClose();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(coordinator.state).toBe("closed");
+      expect(awarenessCount).toBe(0);
+      expect(end.api.queryRemoteChoices()).toEqual([]);
+      expect(socket.sent.length).toBe(sentBefore);
+      expect(appendSpy.unsubscribes.every((unsub) => unsub.mock.calls.length === 1))
+        .toBe(true);
+    } finally {
+      setIntervalSpy.mockRestore();
+      appendSpy.restore();
+      await coordinator.close();
+    }
+  });
+
+  test("peer-left 与 peer-joined 清除来源的未闭合分子预览状态", async () => {
+    const wsClass = createControlledWebSocketClass();
+    const end = createEnd("life");
+    const coordinator = createNetworkCoordinator({
+      boardCore: end.boardCore,
+      boardApi: end.api,
+      url: "ws://fake",
+      boardId: "board-1",
+      requestInitMinIntervalMs: 0,
+      WebSocketImpl: wsClass,
+    });
+    try {
+      const connecting = coordinator.connect();
+      const socket = wsClass.instances[0];
+      socket.open();
+      socket.emitMessage({ type: "joined", peers: [] });
+      await connecting;
+
+      socket.emitMessage({
+        type: "awareness",
+        source: "x",
+        data: {
+          kind: "mol-begin",
+          molId: "m1",
+          source: "x",
+          groupId: "main",
+          baseParentIds: [],
+          entries: [],
+        },
+      });
+      socket.emitMessage({ type: "peer-joined", source: "other" });
+      const beforeLeave = [...socket.sent]
+        .reverse()
+        .find((message) => message.type === "request-init");
+      expect(beforeLeave.openMols).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ source: "x", molId: "m1" }),
+        ]),
+      );
+
+      socket.emitMessage({ type: "peer-left", source: "x" });
+      socket.emitMessage({ type: "peer-joined", source: "other-2" });
+      const afterLeave = [...socket.sent]
+        .reverse()
+        .find((message) => message.type === "request-init");
+      expect(
+        afterLeave.openMols.some((mol) => mol.source === "x" && mol.molId === "m1"),
+      ).toBe(false);
+
+      socket.emitMessage({
+        type: "awareness",
+        source: "x",
+        data: {
+          kind: "mol-begin",
+          molId: "m2",
+          source: "x",
+          groupId: "main",
+          baseParentIds: [],
+          entries: [],
+        },
+      });
+      socket.emitMessage({ type: "peer-joined", source: "x" });
+      const afterRejoin = [...socket.sent]
+        .reverse()
+        .find((message) => message.type === "request-init");
+      expect(
+        afterRejoin.openMols.some((mol) => mol.source === "x" && mol.molId === "m2"),
+      ).toBe(false);
+    } finally {
+      await coordinator.close();
+    }
   });
 });

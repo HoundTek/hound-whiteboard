@@ -111,7 +111,8 @@ function semanticDependencies(record, log) {
  *
  * @description
  * 各通道共享同一权威日志水位；其他通道或本地提交推进日志时会再次整理 pending。
- * 确定非法或应用失败的记录会移出 pending 并上报，缺序号或缺依赖的合法记录继续等待。
+ * 确定非法或应用失败的记录会移出 pending 并上报，依赖已被隔离目标的记录级联隔离，
+ * 缺序号或缺依赖的合法记录继续等待。close 后停止后续分组与回调，已在途的应用调用不回滚。
  */
 function createRemoteRecordIngestor(options) {
   const { boardCore, boardApi, onReject, onApplied } = options;
@@ -124,8 +125,8 @@ function createRemoteRecordIngestor(options) {
   const pending = new Map();
 
   /**
-   * 已隔离记录及原因
-   * @type {Map<string, Error>}
+   * 已隔离记录、原因及记录元数据
+   * @type {Map<string, {error: Error, record: Object}>}
    */
   const rejected = new Map();
 
@@ -150,23 +151,92 @@ function createRemoteRecordIngestor(options) {
   const reject = (record, error) => {
     pending.delete(record.id);
     if (rejected.has(record.id)) return;
-    rejected.set(record.id, error);
+    rejected.set(record.id, { error, record });
     onReject?.(error, record);
   };
 
   /**
-   * 级联隔离目标版本已被拒绝的 branch-group
+   * 取记录必须等待的显式依赖 id 列表
+   * @param {Object} record - 操作记录
+   * @returns {string[]} 依赖 id 列表
+   */
+  const dependencyIdsOf = (record) => {
+    const ids = [
+      ...(record.parentIds ?? (record.parentId === null ? [] : [record.parentId])),
+    ];
+    switch (record.type) {
+      case OPERATION_TYPES.UNDO:
+        if (Array.isArray(record.payload.targetOperationIds)) {
+          ids.push(...record.payload.targetOperationIds);
+        }
+        if (typeof record.payload.targetNodeId === "string") {
+          ids.push(record.payload.targetNodeId);
+        }
+        break;
+      case OPERATION_TYPES.REDO:
+        if (typeof record.payload.targetUndoId === "string") {
+          ids.push(record.payload.targetUndoId);
+        }
+        break;
+      case OPERATION_TYPES.BRANCH_GROUP:
+      case OPERATION_TYPES.RESTORE_VERSION:
+        if (typeof record.payload.targetVersionId === "string") {
+          ids.push(record.payload.targetVersionId);
+        }
+        break;
+      default:
+        break;
+    }
+    return ids;
+  };
+
+  /**
+   * 查找指定超分子对应的已隔离 close-supra 记录 id
+   * @param {string} supraId - 超分子 id
+   * @returns {string|null} 已隔离 close-supra 记录的 id；不存在时为 null
+   */
+  const rejectedCloseSupraId = (supraId) => {
+    for (const [id, entry] of rejected) {
+      if (
+        entry.record.type === OPERATION_TYPES.CLOSE_SUPRA &&
+        entry.record.payload.supraId === supraId
+      ) {
+        return id;
+      }
+    }
+    return null;
+  };
+
+  /**
+   * 级联隔离仍等待已被拒绝依赖的记录，直到不再产生新的隔离
    * @returns {void}
    */
-  const rejectBranchesWithRejectedTarget = () => {
-    for (const record of [...pending.values()]) {
-      if (record.type !== OPERATION_TYPES.BRANCH_GROUP) continue;
-      const targetVersionId = record.payload.targetVersionId;
-      if (!rejected.has(targetVersionId)) continue;
-      reject(
-        record,
-        new Error(`branch-group 的目标版本已被隔离：${targetVersionId}`),
-      );
+  const cascadeRejectedDependencies = () => {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const record of [...pending.values()]) {
+        let blockedId = null;
+        for (const id of dependencyIdsOf(record)) {
+          if (id !== INITIAL_VERSION_ID && rejected.has(id)) {
+            blockedId = id;
+            break;
+          }
+        }
+        if (
+          blockedId === null &&
+          record.type === OPERATION_TYPES.UNDO &&
+          typeof record.payload.targetSupraId === "string"
+        ) {
+          blockedId = rejectedCloseSupraId(record.payload.targetSupraId);
+        }
+        if (blockedId === null) continue;
+        const error = record.type === OPERATION_TYPES.BRANCH_GROUP
+          ? new Error(`branch-group 的目标版本已被隔离：${blockedId}`)
+          : new Error(`依赖目标已被隔离：${blockedId}`);
+        reject(record, error);
+        changed = true;
+      }
     }
   };
 
@@ -215,10 +285,15 @@ function createRemoteRecordIngestor(options) {
     if (draining || closed) {
       return { applied, pending: pending.size, rejected: rejected.size };
     }
+    if (pending.size === 0) {
+      return { applied, pending: 0, rejected: rejected.size };
+    }
     draining = true;
     try {
       for (;;) {
-        rejectBranchesWithRejectedTarget();
+        if (closed) break;
+        cascadeRejectedDependencies();
+        if (closed) break;
         const nextSeq = new Map(
           [...maxSeqBySource(log.toJSON())].map(([source, n]) => [source, n + 1]),
         );
@@ -227,6 +302,7 @@ function createRemoteRecordIngestor(options) {
           .sort((a, b) => compareRecords(a[0], b[0]));
         if (applicable.length === 0) break;
         for (const group of applicable) {
+          if (closed) break;
           const fresh = group.filter((record) => !log.has(record.id));
           for (const record of group) {
             if (log.has(record.id)) pending.delete(record.id);
@@ -238,6 +314,7 @@ function createRemoteRecordIngestor(options) {
           } catch (error) {
             failure = error instanceof Error ? error : new Error(String(error));
           }
+          if (closed) break;
           const appliedRecords = [];
           for (const record of fresh) {
             if (log.has(record.id)) {
@@ -258,6 +335,7 @@ function createRemoteRecordIngestor(options) {
             }
           }
         }
+        if (closed) break;
       }
     } finally {
       draining = false;
@@ -267,7 +345,7 @@ function createRemoteRecordIngestor(options) {
 
   const unsubscribeAppend = log.onAppend(() => {
     queueMicrotask(() => {
-      if (!draining && !closed) {
+      if (!draining && !closed && pending.size > 0) {
         void drain().catch((error) => {
           console.error(
             `[remote-record-ingestor] 排空失败：${error?.message ?? error}`,
@@ -306,7 +384,7 @@ function createRemoteRecordIngestor(options) {
     drain,
 
     /**
-     * 停止日志订阅并清空待接入记录
+     * 停止日志订阅并清空待接入记录；在途排空不再进入后续分组或触发回调
      * @returns {void}
      */
     close() {

@@ -49,11 +49,12 @@ const REQUEST_INIT_TRAILING_GRACE_MS = 50;
  * @param {Function} [options.onAwareness] - awareness 消息回调（{source, data}；peer-left 时 data 为 {kind:"peer-left"}）
  * @param {Function} [options.onRecordsApplied] - 远端记录实际接入权威日志后的回调
  * @param {Function} [options.onHistoryViewChange] - 实际历史视图切换后的回调
- * @param {Function} [options.onDisconnect] - 非主动断开回调（宿主据此自动重连；主动 close 不触发）
+ * @param {Function} [options.onDisconnect] - 非主动断开回调（宿主据此自动重连；主动 close 不触发；重连须新建协调器实例）
  * @returns {Object} 协调器句柄
  *
  * @description
- * 本地 commit 与 AOM 活动即时广播；远程记录由共享接入器按序号与依赖预检接入，
+ * 每个协调器实例只服务一次连接会话：断线、连接失败或 close 后再调用 connect 会被拒绝，
+ * 宿主重连须重建实例。本地 commit 与 AOM 活动即时广播；远程记录由共享接入器按序号与依赖预检接入，
  * 乱序记录攒批经容忍窗整理；周期摘要驱动日志补洞与本地派生重建。
  * INIT 握手（request-init/respond-init）互换未闭合分子清单，对端缺失的在途分子
  * 经 awareness 重放 mol-begin/mol-amend 段（对账只依据 request-init 上的清单）。
@@ -115,24 +116,18 @@ function createNetworkCoordinator(options) {
     }
   };
 
-  const ingestor = createRemoteRecordIngestor({
-    boardCore,
-    boardApi,
-    onReject: (error, record) => {
-      console.warn(`[sync] 隔离无法接入的记录 ${record.id}：${error.message}`);
-    },
-    onApplied: (records) => {
-      for (const record of records) {
-        if (typeof record.molId === "string") closeRemoteMol(record.source, record.molId);
-      }
-      onRecordsApplied?.(records);
-    },
-  });
-
+  /** @type {ReturnType<typeof createRemoteRecordIngestor>|null} */
+  let ingestor = null;
   /** @type {WebSocket|null} */
   let ws = null;
   /** @type {"closed"|"connecting"|"joined"} */
   let state = "closed";
+  /** @type {boolean} 实例是否已使用或关闭（单次实例不可重连） */
+  let instanceUsed = false;
+  /** @type {{resolve: Function, reject: Function, settled: boolean, timer: ReturnType<typeof setTimeout>|null}|null} */
+  let pendingConnect = null;
+  /** @type {Promise<void>|null} */
+  let closePromise = null;
   /** @type {number} 已连续经过的容忍窗数 */
   let windowsElapsed = 0;
   /** @type {ReturnType<typeof setTimeout>|null} */
@@ -161,7 +156,20 @@ function createNetworkCoordinator(options) {
   let closedByUser = false;
 
   /**
-   * 清理全部订阅与定时器（断线与主动关闭共用）
+   * 删除指定来源的远端分子预览状态
+   * @param {string} source - 远端来源标识
+   * @returns {void}
+   */
+  const clearRemoteMolsForSource = (source) => {
+    for (const [key, molState] of remoteMolStates) {
+      if (molState.source === source) {
+        remoteMolStates.delete(key);
+      }
+    }
+  };
+
+  /**
+   * 清理全部订阅、定时器与会话内缓冲（断线与主动关闭共用）
    * @returns {void}
    */
   const cleanup = () => {
@@ -180,26 +188,79 @@ function createNetworkCoordinator(options) {
     requestInitQueued = false;
     queuedRequestInitLastSeen = undefined;
     lastRequestInitAt = -Infinity;
+    windowsElapsed = 0;
+    outbox.length = 0;
+    remoteMolStates.clear();
     unsubscribeAppend?.();
     unsubscribeAppend = null;
     unsubscribeActivity?.();
     unsubscribeActivity = null;
     unsubscribeHistoryView?.();
     unsubscribeHistoryView = null;
-    ingestor.close();
+    const currentIngestor = ingestor;
+    ingestor = null;
+    currentIngestor?.close();
+  };
+
+  /**
+   * 结算进行中的 connect Promise
+   * @param {"resolve"|"reject"} outcome - 结算方式
+   * @param {Error} [error] - reject 时的错误
+   * @returns {void}
+   */
+  const settlePendingConnect = (outcome, error) => {
+    const pending = pendingConnect;
+    if (pending === null || pending.settled) return;
+    pending.settled = true;
+    if (pending.timer !== null) {
+      clearTimeout(pending.timer);
+      pending.timer = null;
+    }
+    pendingConnect = null;
+    if (outcome === "resolve") {
+      pending.resolve();
+    } else {
+      pending.reject(error);
+    }
+  };
+
+  /**
+   * 连接阶段失败：清理会话资源、关闭套接字并拒绝 connect Promise
+   * @param {Error} error - 失败原因
+   * @returns {void}
+   */
+  const failConnect = (error) => {
+    const socket = ws;
+    ws = null;
+    state = "closed";
+    cleanup();
+    if (socket !== null) {
+      try {
+        socket.close();
+      } catch {
+        // 关闭失败不影响连接失败清理
+      }
+    }
+    settlePendingConnect("reject", error);
   };
 
   /**
    * 处理套接字断开：清理本地状态、清理远程选择登记、通知宿主（非主动关闭时）
+   * @param {WebSocket} socket - 触发断开事件的套接字
    * @returns {void}
    */
-  const onSocketClosed = () => {
+  const onSocketClosed = (socket) => {
+    if (socket !== ws) return;
     const wasJoined = state === "joined";
+    const wasConnecting = state === "connecting";
     state = "closed";
     ws = null;
     cleanup();
     if (wasJoined) {
       releaseRemoteChannel(boardCore, boardApi, activityChannel);
+    }
+    if (wasConnecting) {
+      settlePendingConnect("reject", new Error(`中继连接已关闭：${url}`));
     }
     if (wasJoined && !closedByUser) {
       onDisconnect?.();
@@ -249,15 +310,18 @@ function createNetworkCoordinator(options) {
    */
   const onWindowElapsed = async () => {
     windowTimer = null;
+    const currentIngestor = ingestor;
+    if (currentIngestor === null) return;
     try {
-      await ingestor.drain();
+      await currentIngestor.drain();
     } catch (error) {
       console.error(
         `[sync] 容忍窗排空失败：${error?.message ?? error}`,
       );
       return;
     }
-    if (ingestor.pendingCount === 0) {
+    if (ingestor !== currentIngestor) return;
+    if (currentIngestor.pendingCount === 0) {
       windowsElapsed = 0;
       return;
     }
@@ -274,7 +338,7 @@ function createNetworkCoordinator(options) {
    * @returns {void}
    */
   const scheduleWindow = () => {
-    if (ingestor.pendingCount === 0 || windowTimer !== null) return;
+    if (ingestor === null || ingestor.pendingCount === 0 || windowTimer !== null) return;
     windowTimer = setTimeout(onWindowElapsed, windowMs);
   };
 
@@ -284,19 +348,22 @@ function createNetworkCoordinator(options) {
    * @returns {Promise<void>}
    */
   const ingestRecords = async (records) => {
+    const currentIngestor = ingestor;
+    if (currentIngestor === null) return;
     for (const record of Array.isArray(records) ? records : []) {
       trackRemoteSource(boardCore, activityChannel, record?.source);
     }
     try {
-      await ingestor.ingest(records);
+      await currentIngestor.ingest(records);
     } catch (error) {
       console.error(
         `[sync] 接入远端记录失败：${error?.message ?? error}`,
       );
       return;
     }
+    if (ingestor !== currentIngestor) return;
     scheduleWindow();
-    if (ingestor.pendingCount === 0) {
+    if (currentIngestor.pendingCount === 0) {
       windowsElapsed = 0;
       if (windowTimer !== null) {
         clearTimeout(windowTimer);
@@ -642,24 +709,29 @@ function createNetworkCoordinator(options) {
    * @returns {void}
    */
   const handleMessage = (message) => {
+    if (state === "closed") return;
     switch (message.type) {
       case "joined":
+        if (state !== "connecting") return;
         state = "joined";
         if (Array.isArray(message.peers) && message.peers.length > 0) {
           sendRequestInit(localLastSeen());
           rebroadcastLocalActivity();
         }
+        if (digestTimer !== null) clearInterval(digestTimer);
         digestTimer = setInterval(() => {
           send({ type: "digest", digest: localDigest() });
         }, digestIntervalMs);
         return;
       case "peer-joined":
-        // 同 source 新会话不得继承旧连接残留的活动锁
+        // 同 source 新会话不得继承旧连接残留的活动锁与预览状态
+        clearRemoteMolsForSource(message.source);
         resetRemoteSource(boardCore, boardApi, message.source);
         sendRequestInit(localLastSeen());
         rebroadcastLocalActivity();
         return;
       case "peer-left":
+        clearRemoteMolsForSource(message.source);
         releaseRemoteSource(boardCore, boardApi, activityChannel, message.source);
         onAwareness?.({ source: message.source, data: { kind: "peer-left" } });
         return;
@@ -716,17 +788,25 @@ function createNetworkCoordinator(options) {
      * @type {number}
      */
     get pendingCount() {
-      return ingestor.pendingCount;
+      return ingestor?.pendingCount ?? 0;
     },
 
     /**
      * 连接并加入房间；joined 后兑现
      * @returns {Promise<void>}
+     *
+     * @description
+     * 一个协调器实例只允许一次连接会话；断线、连接失败或 close 后再调用会拒绝，
+     * 需要重新连接时由宿主创建新实例。连接失败会自动清理订阅、定时器与 ingestor。
      */
     connect() {
       if (state !== "closed") {
         return Promise.reject(new Error("协调器已连接"));
       }
+      if (instanceUsed) {
+        return Promise.reject(new Error("协调器实例不可重连，请创建新实例"));
+      }
+      instanceUsed = true;
       state = "connecting";
       unsubscribeAppend = log.onAppend((record) => {
         // 只广播本端产生的记录；远程应用的记录不回环
@@ -741,25 +821,42 @@ function createNetworkCoordinator(options) {
         "history-view-changed",
         resetHistoryView,
       );
+      ingestor = createRemoteRecordIngestor({
+        boardCore,
+        boardApi,
+        onReject: (error, record) => {
+          console.warn(`[sync] 隔离无法接入的记录 ${record.id}：${error.message}`);
+        },
+        onApplied: (records) => {
+          for (const record of records) {
+            if (typeof record.molId === "string") closeRemoteMol(record.source, record.molId);
+          }
+          onRecordsApplied?.(records);
+        },
+      });
 
       return new Promise((resolve, reject) => {
-        let settled = false;
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          // 对端无响应（如死地址无 RST 的挂起）：主动关套接字并按失败拒绝
-          try {
-            ws?.close();
-          } catch {
-            // 关闭失败不影响拒绝
-          }
-          reject(new Error(`中继连接超时：${url}`));
+        const pending = { resolve, reject, settled: false, timer: null };
+        pendingConnect = pending;
+        let socket;
+        try {
+          socket = new WebSocketImpl(url);
+        } catch (error) {
+          failConnect(error instanceof Error ? error : new Error(String(error)));
+          return;
+        }
+        ws = socket;
+        pending.timer = setTimeout(() => {
+          if (socket !== ws) return;
+          // 对端无响应（如死地址无 RST 的挂起）：清理会话并按超时拒绝
+          failConnect(new Error(`中继连接超时：${url}`));
         }, connectTimeoutMs);
-        ws = new WebSocketImpl(url);
-        ws.addEventListener("open", () => {
+        socket.addEventListener("open", () => {
+          if (socket !== ws) return;
           send({ type: "join", boardId, source });
         });
-        ws.addEventListener("message", (event) => {
+        socket.addEventListener("message", (event) => {
+          if (socket !== ws || state === "closed") return;
           let message;
           try {
             message = JSON.parse(String(event.data));
@@ -771,20 +868,17 @@ function createNetworkCoordinator(options) {
           }
           handleMessage(message);
           if (message.type === "joined") {
-            settled = true;
-            clearTimeout(timer);
-            resolve();
+            settlePendingConnect("resolve");
           }
         });
-        ws.addEventListener("error", () => {
-          if (state === "connecting" && !settled) {
-            settled = true;
-            clearTimeout(timer);
-            reject(new Error(`中继连接失败：${url}`));
+        socket.addEventListener("error", () => {
+          if (socket !== ws) return;
+          if (state === "connecting") {
+            failConnect(new Error(`中继连接失败：${url}`));
           }
         });
-        ws.addEventListener("close", () => {
-          onSocketClosed();
+        socket.addEventListener("close", () => {
+          onSocketClosed(socket);
         });
       });
     },
@@ -809,37 +903,43 @@ function createNetworkCoordinator(options) {
     },
 
     /**
-     * 断开连接并停止全部定时器与订阅
-     * @returns {Promise<void>}
+     * 断开连接并停止全部定时器与订阅；实例随后退役，不可再次 connect
+     * @returns {Promise<void>} 关闭完成
      */
-    async close() {
-      closedByUser = true;
-      releaseRemoteChannel(boardCore, boardApi, activityChannel);
-      cleanup();
-      const socket = ws;
-      ws = null;
-      state = "closed";
-      // readyState 3 = CLOSED；实例常量（socket.CLOSED）在 undici 上不存在，用数值
-      if (socket !== null && socket.readyState !== 3) {
-        await new Promise((resolve) => {
-          // undici 在连接失败的套接字上不发 close 事件：以短超时兜底
-          const timer = setTimeout(resolve, 100);
-          socket.addEventListener(
-            "close",
-            () => {
+    close() {
+      if (closePromise !== null) return closePromise;
+      closePromise = (async () => {
+        instanceUsed = true;
+        closedByUser = true;
+        releaseRemoteChannel(boardCore, boardApi, activityChannel);
+        const socket = ws;
+        ws = null;
+        state = "closed";
+        cleanup();
+        settlePendingConnect("reject", new Error("协调器已关闭"));
+        // readyState 3 = CLOSED；实例常量（socket.CLOSED）在 undici 上不存在，用数值
+        if (socket !== null && socket.readyState !== 3) {
+          await new Promise((resolve) => {
+            // undici 在连接失败的套接字上不发 close 事件：以短超时兜底
+            const timer = setTimeout(resolve, 100);
+            socket.addEventListener(
+              "close",
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true },
+            );
+            try {
+              socket.close();
+            } catch {
               clearTimeout(timer);
               resolve();
-            },
-            { once: true },
-          );
-          try {
-            socket.close();
-          } catch {
-            clearTimeout(timer);
-            resolve();
-          }
-        });
-      }
+            }
+          });
+        }
+      })();
+      return closePromise;
     },
   };
 }
