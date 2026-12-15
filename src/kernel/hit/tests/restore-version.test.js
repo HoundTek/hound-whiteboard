@@ -79,6 +79,29 @@ describe("restore-version", () => {
     expect(afterUndo.layerHash).not.toBe(restored.layerHash);
   });
 
+  test("早于 restore 的迟到远端 MODIFY 可回放且被恢复基线遮盖", async () => {
+    let tick = 0;
+    const now = () => ++tick;
+    const a = createEnd("a", now);
+    const b = createEnd("b", now);
+    await createStroke(a.api, "a/1");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await createStroke(b.api, "b/late");
+    await b.api.addActiveObjects(["b/late"]);
+    b.api.modifyObject("b/late", { position: { x: 300, y: 100 } });
+    await b.api.commitObjects(["b/late"]);
+    const baseIds = new Set(a.boardCore.operationLog.toJSON().map((record) => record.id));
+    const lateRecords = b.boardCore.operationLog.toJSON().filter((record) => !baseIds.has(record.id));
+    const addRecord = lateRecords.find((record) => record.type === "add-object");
+
+    await a.api.restoreVersion("a/op-1");
+    await a.api.applyRemoteOperations([addRecord]);
+    const rest = lateRecords.filter((record) => record !== addRecord);
+    await expect(a.api.applyRemoteOperations(rest)).resolves.toEqual({ applied: rest.length });
+    expect(a.boardCore.getObjectById("b/late")).toBeUndefined();
+    expect(a.boardCore.operationLog.has(rest.at(-1).id)).toBe(true);
+  });
+
   test("早于 restore 的迟到新增不会越过恢复基线", async () => {
     let tick = 0;
     const now = () => ++tick;

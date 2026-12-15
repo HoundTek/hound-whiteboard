@@ -186,6 +186,42 @@ describe("HistoryCursor", () => {
     }
   });
 
+  test("后继链乱序到达时迁移到链尾且与构造回放结果一致", () => {
+    const base = createRecord("main/op-1");
+    const first = createRecord("branch/op-1", {
+      type: "branch-group",
+      groupId: "first",
+      originGroupId: "main",
+      parentIds: [base.id],
+      time: 10,
+    });
+    const second = createRecord("branch/op-2", {
+      type: "branch-group",
+      groupId: "second",
+      originGroupId: "first",
+      parentIds: [base.id],
+      time: 11,
+    });
+    const third = createRecord("branch/op-3", {
+      type: "branch-group",
+      groupId: "third",
+      originGroupId: "second",
+      parentIds: [base.id],
+      time: 12,
+    });
+    const live = createContext([base]);
+    for (const record of [third, second, first]) append(live, record);
+    const replayed = createContext([base, first, second, third]);
+
+    expect(live.cursor.groupId).toBe("third");
+    expect(live.cursor.getWriteParentIds()).toEqual([third.id]);
+    expect(live.cursor.groupId).toBe(replayed.cursor.groupId);
+    expect(live.cursor.getWriteParentIds()).toEqual(replayed.cursor.getWriteParentIds());
+    expect(live.registry.getSuccessor("main").groupId).toBe("first");
+    expect(live.registry.getSuccessor("first").groupId).toBe("second");
+    expect(live.registry.getSuccessor("second").groupId).toBe("third");
+  });
+
   test("已有 successor 时收到非 successor 分支不改变当前组", () => {
     const base = createRecord("main/op-1");
     const successor = createRecord("branch/op-1", {

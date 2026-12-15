@@ -115,12 +115,9 @@ class FollowGroupRegistry {
 
     const state = this.#groups.get(groupId) ?? createGroupState(groupId);
     this.#groups.set(groupId, state);
-    if (record.type === "merge-version") {
-      state.headIds = [record.id];
-      return;
-    }
 
     const parentIds = new Set(record.parentIds ?? (record.parentId ? [record.parentId] : []));
+    // 普通记录与显式 merge 都只被其父版本收束：未被纳入的并发 head 继续保留；
     // 初始版本只占位空组 frontier：真实记录进组即退出，无父记录（历史数据）同样把它顶掉
     state.headIds = [...new Set([
       ...state.headIds.filter((headId) => !parentIds.has(headId) && headId !== INITIAL_VERSION_ID),

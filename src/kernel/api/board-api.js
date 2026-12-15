@@ -3792,12 +3792,13 @@ class BoardApi {
       }
     }
 
-    const hasTreeOperation = records.some(
+    const hasStateTransition = records.some(
       (record) =>
         record.type === OPERATION_TYPES.UNDO ||
-        record.type === OPERATION_TYPES.REDO,
+        record.type === OPERATION_TYPES.REDO ||
+        record.type === OPERATION_TYPES.RESTORE_VERSION,
     );
-    if (hasTreeOperation) return;
+    if (hasStateTransition) return;
 
     const addedObjectIds = new Set();
     for (const record of records) {
@@ -3813,6 +3814,8 @@ class BoardApi {
       // 非当前视图的记录只入共享日志、不物化，目标对象无需驻留
       if (!this.#affectsCurrentView(record)) continue;
       if (!boardCore.getObjectById(objectId) && !boardCore.trash.has(objectId)) {
+        // restore 基线或撤销可合法使目标对象缺席；投影会忽略作用于缺席对象的 MODIFY
+        if (this.#projection.getDerivedObject(objectId).location === "absent") continue;
         throw new Error(
           `远端回放前对象 ${objectId} 既非驻留也不在 trash（区块 ${String(
             record?.payload?.chunkId ?? "?",

@@ -160,6 +160,31 @@ describe("FollowGroupRegistry", () => {
     ]);
   });
 
+  test("显式 merge-version 保留未被纳入的并发 head 且与到达顺序无关", () => {
+    const base = createRecord("main/op-1");
+    const left = createRecord("a/op-2", { parentIds: [base.id], time: 2 });
+    const right = createRecord("b/op-2", { parentIds: [base.id], time: 3 });
+    const merge = createRecord("a/op-3", {
+      type: "merge-version",
+      parentIds: [left.id],
+      time: 4,
+    });
+
+    const rightFirst = createContext([base, left]);
+    append(rightFirst, right);
+    append(rightFirst, merge);
+    const mergeFirst = createContext([base, left]);
+    append(mergeFirst, merge);
+    append(mergeFirst, right);
+
+    const expected = [merge.id, right.id].sort();
+    expect(rightFirst.registry.getHeadIds("main")).toEqual(expected);
+    expect(mergeFirst.registry.getHeadIds("main")).toEqual(expected);
+    expect(createContext([base, left, right, merge]).registry.getHeadIds("main")).toEqual(expected);
+    expect(rightFirst.registry.getCursor("main").operationSet.ids())
+      .toEqual(expect.arrayContaining([base.id, left.id, right.id, merge.id]));
+  });
+
   test("branch-group 新组以 branch 记录为 head 且不推进 origin", () => {
     const base = createRecord("main/op-1");
     const next = createRecord("main/op-2", { parentIds: [base.id], time: 2 });

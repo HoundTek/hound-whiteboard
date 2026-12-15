@@ -119,16 +119,8 @@ class HistoryCursor {
    * @returns {void}
    */
   follow(groupId) {
-    let selectedGroupId = groupId;
-    const visited = new Set([selectedGroupId]);
-    while (true) {
-      const successor = this.#registry.getSuccessor(selectedGroupId);
-      if (successor === null || visited.has(successor.groupId)) break;
-      selectedGroupId = successor.groupId;
-      visited.add(selectedGroupId);
-    }
     this.#previewing = false;
-    this.#selectGroup(selectedGroupId);
+    this.#selectGroup(this.#resolveSuccessorTail(groupId));
   }
 
   /**
@@ -164,7 +156,7 @@ class HistoryCursor {
     if (originGroupId !== this.#groupId && currentGroup?.originGroupId !== originGroupId) return;
     const successor = this.#registry.getSuccessor(originGroupId);
     if (successor?.groupId === recordGroupId && recordGroupId !== this.#groupId) {
-      this.#selectGroup(recordGroupId);
+      this.#selectGroup(this.#resolveSuccessorTail(originGroupId));
     }
   }
 
@@ -211,6 +203,24 @@ class HistoryCursor {
         historyGraph: this.#historyGraph,
       });
     }
+  }
+
+  /**
+   * 沿直接 successor 链解析最终组
+   * @param {string} groupId - 起始组 id
+   * @returns {string} 链尾组 id；遇到环路时停在已访问组
+   * @private
+   */
+  #resolveSuccessorTail(groupId) {
+    let selectedGroupId = groupId;
+    const visited = new Set([selectedGroupId]);
+    while (true) {
+      const successor = this.#registry.getSuccessor(selectedGroupId);
+      if (successor === null || visited.has(successor.groupId)) break;
+      selectedGroupId = successor.groupId;
+      visited.add(selectedGroupId);
+    }
+    return selectedGroupId;
   }
 
   /**

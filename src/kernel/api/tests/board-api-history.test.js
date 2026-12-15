@@ -321,6 +321,36 @@ describe("历史版本预览、分支与恢复", () => {
     expect(a.boardCore.getObjectById("a/draft")).toBeDefined();
   });
 
+  test("mergeVersions 未纳入的并发 head 在对端互投后保留且两端摘要一致", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await createStroke(a.api, "a/left");
+    await createStroke(b.api, "b/right");
+    const left = a.boardCore.operationLog.toArray().at(-1);
+    const right = b.boardCore.operationLog.toArray().at(-1);
+
+    const merge = await a.api.mergeVersions([]);
+    expect(merge.parentIds).toEqual([left.id]);
+
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await a.api.applyRemoteOperations([right]);
+
+    const expectedParents = [merge.mergeId, right.id].sort();
+    expect(a.api.queryHistory().writeParentIds).toEqual(expectedParents);
+    expect(b.api.queryHistory().writeParentIds).toEqual(expectedParents);
+    expect(a.boardCore.getObjectById("a/left")).toBeDefined();
+    expect(a.boardCore.getObjectById("b/right")).toBeDefined();
+    expect(b.boardCore.getObjectById("a/left")).toBeDefined();
+    expect(b.boardCore.getObjectById("b/right")).toBeDefined();
+    expect(b.api.queryStateHash()).toBe(a.api.queryStateHash());
+    expect(b.api.queryDerivedStateHash()).toBe(a.api.queryDerivedStateHash());
+    expect(b.api.queryLayerHash()).toBe(a.api.queryLayerHash());
+    expect(b.api.queryDerivedLayerHash()).toBe(a.api.queryDerivedLayerHash());
+    expect(b.api.queryHistoryHash()).toBe(a.api.queryHistoryHash());
+  });
+
   test("createGroup 后异组记录不推进当前视图", async () => {
     const a = createEnd("a");
     const b = createEnd("b");

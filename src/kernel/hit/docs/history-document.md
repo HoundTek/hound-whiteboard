@@ -19,7 +19,7 @@ Follow Group 是一组可以共同追随同一协作视图的端。默认组为 
 - 普通记录从当前 head 删除其 parentIds，再加入自身。
 - 多父普通记录自然成为汇合点，不产生自动 merge-version。
 - `branch-group` 创建新组，branch 记录自身成为新组 head，origin 组 head 不前进。
-- 显式 `merge-version` 将所属组 head 归一为 merge id。
+- 显式 `merge-version` 与普通记录一样按 parentIds 收束 head：纳入的并发 head 被 merge id 取代，未被纳入的并发 head 继续保留，结果与到达顺序无关。
 
 group 可以包含多个并发 head，但对外的 view/write cursor 始终是一个逻辑 Join Cursor。
 
@@ -60,7 +60,7 @@ createGroup(V1)
 
 `FollowGroupRegistry.getSuccessor(groupId)` 只读取 `originGroupId === groupId` 的直接后继，并按 `compareRecords` 全序选择最大的一个。origin 相同且并发出现的多个 successor 按该顺序确定性选择，其他 successor 仍可独立 `refollow`。
 
-`follow(groupId)` 反复沿直接 successor 前进到链尾；`refollow(groupId)` 精确停在指定组，不重放既有 successor。新的 `branch-group` 记录到达时，当前组或其直接来源组仍可能按 successor 规则迁移，因此 `refollow` 是精确落点，不是永久 pin。
+`follow(groupId)` 反复沿直接 successor 前进到链尾；`refollow(groupId)` 精确停在指定组，不重放既有 successor。新的 `branch-group` 记录使当前组或其直接来源组的 successor 变化时，跟随者沿 successor 链迁移到链尾，结果与记录到达顺序无关，因此 `refollow` 是精确落点，不是永久 pin。
 
 ## Join Cursor
 
