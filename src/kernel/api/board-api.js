@@ -29,7 +29,7 @@ import {
   parseOperationId,
 } from "../hit/operation.js";
 import { HistoryGraph } from "../hit/history-graph.js";
-import { HistoryProjection } from "../hit/history-projection.js";
+import { HistoryProjection } from "../projection/history-projection.js";
 import { HistoryCursor } from "../hit/history-cursor.js";
 import { FollowGroupRegistry } from "../hit/follow-group-registry.js";
 import { PersistentOperationSet } from "../hit/operation-set.js";

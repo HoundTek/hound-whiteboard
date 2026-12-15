@@ -4,7 +4,7 @@ import { jest } from "@jest/globals";
 import { BoardCore } from "../../board/board-core.js";
 import { BoardApi } from "../../api/board-api.js";
 import { PersistentOperationSet } from "../operation-set.js";
-import { HistoryProjection } from "../history-projection.js";
+import { HistoryProjection } from "../../projection/history-projection.js";
 import { VersionCheckpointStore } from "../version-checkpoint-store.js";
 
 /**

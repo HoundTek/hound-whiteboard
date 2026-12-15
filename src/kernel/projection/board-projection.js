@@ -7,7 +7,7 @@
  */
 
 import { DerivedBoardProjection } from "./derived-board-projection.js";
-import { HistoryProjection } from "../hit/history-projection.js";
+import { HistoryProjection } from "./history-projection.js";
 import { MaterializedBoardProjection } from "./materialized-board-projection.js";
 import { collectRecordChunkIds } from "../api/undo-transition.js";
 import { CHUNK_LOAD_EVENTS } from "../chunk/chunk-loader.js";

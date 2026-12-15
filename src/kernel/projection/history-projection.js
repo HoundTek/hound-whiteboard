@@ -1,15 +1,15 @@
 /**
  * @file 历史版本投影
  * @description 以操作集和增量记录索引计算版本板面，合并时只重算受影响对象与区块。
- * @module kernel/hit/history-projection
+ * @module kernel/projection/history-projection
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */
 
-import { DerivedBoardProjection } from "../projection/derived-board-projection.js";
-import { PersistentOperationSet } from "./operation-set.js";
-import { getUndoTargetOperationIds, resolveOperationActivation } from "./operation-activation.js";
-import { OPERATION_TYPES, WHITEBOARD_OPERATION_TYPES, compareRecords } from "./operation.js";
+import { DerivedBoardProjection } from "./derived-board-projection.js";
+import { PersistentOperationSet } from "../hit/operation-set.js";
+import { getUndoTargetOperationIds, resolveOperationActivation } from "../hit/operation-activation.js";
+import { OPERATION_TYPES, WHITEBOARD_OPERATION_TYPES, compareRecords } from "../hit/operation.js";
 import { getSerializedObjectWorldRect } from "../objects/object-geometry.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { intersectsRanges } from "../range/index.js";

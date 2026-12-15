@@ -2,8 +2,8 @@
 
 import { BoardCore } from "../../board/board-core.js";
 import { BoardApi } from "../../api/board-api.js";
-import { OperationLog } from "../operation-log.js";
-import { PersistentOperationSet } from "../operation-set.js";
+import { OperationLog } from "../../hit/operation-log.js";
+import { PersistentOperationSet } from "../../hit/operation-set.js";
 import { HistoryProjection } from "../history-projection.js";
 import {
   createAddObjectOperation,
@@ -12,7 +12,7 @@ import {
   createDeleteObjectOperation,
   createRedoOperation,
   createUndoOperation,
-} from "../operation.js";
+} from "../../hit/operation.js";
 
 /**
  * 创建白板端

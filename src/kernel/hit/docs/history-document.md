@@ -108,17 +108,9 @@ Join Cursor 不是 OperationRecord，不占操作序号，也不作为真实 par
 
 Redo 在 active 表中表示是否实际生效，对象操作的 active 表示是否仍参与投影。冲突排序使用 `(time,source,seq)`，与到达顺序无关。
 
-## 版本投影与增量合并
+## 版本板面投影
 
-`HistoryProjection.project` 用于完整版本初始化。`projectChangedObjects` 以缓存投影为底座，只处理操作集差集：
-
-- 对象按直接操作和 Undo/Redo 语义目标建立事件索引。
-- 对象状态只重算直接关联对象，层序按几何候选与邻接依赖闭包扩展。
-- 多父 Join 和普通多父写入使用真实 parent 集合，不生成虚拟 merge 版本。
-- 跨越 restore 基线、撤销/重做使既有记录失活或需要重放旧层序记录时显式完整重建；普通追加保持增量。
-- 分析缓存按 operationSetRoot 校验，未变对象继续共享旧快照。
-
-`repairFrom` 校验检查点的 operationSetRoot。空尾部直接复制检查点投影，非空尾部走增量投影，不导出检查点完整操作集来重算激活状态。
+版本操作集到白板状态的投影由 `kernel/projection/history-projection.js` 的 `HistoryProjection` 负责；增量合并、restore 基线重建与检查点语义见[白板投影内核文档](../../projection/docs/projection-document.md#版本投影与增量合并)。
 
 ## preview 与 current
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { BoardCore } from "../../board/board-core.js";
-import { HistoryProjection } from "../../hit/history-projection.js";
+import { HistoryProjection } from "../../projection/history-projection.js";
 import { INITIAL_VERSION_ID } from "../../hit/operation.js";
 import { BoardApi } from "../board-api.js";
 

@@ -8,7 +8,7 @@
 
 | 目录            | 主要职责                | 说明                                                                  |
 | --------------- | ----------------------- | --------------------------------------------------------------------- |
-| `kernel/`       | 内核层（零 canvas/DOM） | 对象模型、range、BoardCore、chunk、AOM、hit、api、store               |
+| `kernel/`       | 内核层（零 canvas/DOM） | 对象模型、range、BoardCore、chunk、AOM、hit、projection、api、store  |
 | `renderers/`    | 渲染插件                | canvas 渲染器、绘制策略注册表                                         |
 | `host/`         | 组合根与通道            | core-worker、bridges（RPC、IO 转发）、sync（协作同步）              |
 | `io/`           | 安全文件操作            | 路径 DSL 与权限策略、driver 三实现、PersistenceAdapter 实现、对外 api |
@@ -25,7 +25,7 @@
 
 ```mermaid
 flowchart BT
-    kernel["kernel/（纯逻辑：对象、range、hit、store、api）"]
+    kernel["kernel/（纯逻辑：对象、range、hit、projection、store、api）"]
     renderers["renderers/（canvas 渲染插件）"]
     host["host/（组合根：core-worker、bridges、sync）"]
     ui["ui/（UI 线程：Board、Viewport、DevicesDAG）"]
@@ -166,7 +166,7 @@ flowchart BT
 
 ### `kernel/hit/`
 
-`hit` 是完整的操作历史模块。OperationLog 保存权威记录，HitCommitter 统一提交，HistoryGraph 派生版本 DAG，HistoryCursor 与 FollowGroupRegistry 管理本地视图，HistoryProjection 计算版本板面。
+`hit` 是操作历史模块。OperationLog 保存权威记录，HitCommitter 统一提交，HistoryGraph 派生版本 DAG，HistoryCursor 与 FollowGroupRegistry 管理本地视图。
 
 - `operation.js`：对象分子、Undo/Redo、恢复版本与闭合超分子记录的载荷、校验和 id 构造
 - `operation-log.js`：append-only 操作日志（序号连续与时间单调把关、追加事件订阅、序列化往返）
@@ -174,7 +174,6 @@ flowchart BT
 - `operation-set.js` / `version-node.js`：不可变持久化操作集合与版本节点；`sourceWatermark` 仅用于日志同步，版本投影由操作集合决定。
 - `history-graph.js`：共享操作 DAG，普通版本继承父集合，合并版本求多父集合并集。
 - `operation-activation.js`：按目标事件流求值 Undo/Redo，聚合撤销直接展开 supraId 成员。
-- `history-projection.js`：以操作集计算纯数据板面；增量合并只处理对象及其层序依赖闭包。
 - `join-cursor.js`：由真实 frontier 派生单逻辑游标，多父 Join 不占日志记录。
 - `follow-group-registry.js`：按 groupId 维护真实 head frontier、branch successor 与组游标。
 - `history-cursor.js` / `version-checkpoint-store.js`：本端 group/view/write cursor 与可淘汰的版本检查点。
@@ -183,6 +182,7 @@ flowchart BT
 
 ### `kernel/projection/`
 
+- `history-projection.js`：以操作集计算版本纯数据板面；增量合并只处理对象及其层序依赖闭包。
 - `derived-board-projection.js` / `derived-layer-projection.js`：以纯序列化快照正放、逆放活动记录，维护应然对象、trash、覆盖索引与静态图。
 - `materialized-board-projection.js`：从 BoardCore 捕获实际物化对象与静态图摘要，合法未驻留内容保留逻辑叶子。
 - `board-projection.js`：接收当前 JoinCursor.operationSet，按应然投影的影响范围协调物化索引与微任务重捕，提供局部分歧定位；不同 group 不做跨组修复。

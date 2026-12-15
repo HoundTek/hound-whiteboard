@@ -18,6 +18,7 @@ OperationLog
 
 ## 组成
 
+- `HistoryProjection`：按操作集与增量记录索引计算版本板面，输出 `DerivedBoardProjection`。
 - `DerivedBoardProjection`：以纯序列化数据维护对象、trash、restore 基线和层序效果，不构造 BoardCore、AOM 或 BasicObject。
 - `DerivedLayerProjection`：按快照几何维护静态图、层位边与层序哈希，覆盖区块从区块图推导。
 - `MaterializedBoardProjection`：从 BoardCore 捕获实际对象、trash 与静态图摘要，合法未驻留内容保留逻辑叶子。
@@ -31,10 +32,21 @@ OperationLog
 - `PersistentMap` 以同样方式保存对象和 trash 快照，`set/delete` 只复制搜索路径。
 - `PersistentDirectedGraph` 共享正反向邻接映射，边写入只复制搜索路径与变化邻接集合。
 - `HashTrie.clone()` 使用写入时复制，后续修改只复制对应八层路径。
-- `HistoryProjection` 按操作追加建立对象/区块索引，只处理 `incomingSet.difference(baseSet)` 返回的新记录。
 - `DerivedLayerProjection` 以 `SnapshotSpatialIndex` 查询几何候选，层序依赖沿实际邻接闭包扩展。
 
 普通多父写入通过真实 parentIds 汇合，Join Cursor 不生成虚拟 merge id，也不产生自动 merge-version。Undo/Redo 的迟到目标通过目标 id 和 supraId 的反向等待索引唤醒，只重算关联对象与区块。
+
+## 版本投影与增量合并
+
+`HistoryProjection` 位于本目录，依赖 `hit` 的操作日志、操作集与激活语义；`project` 用于完整版本初始化，`projectChangedObjects` 以缓存投影为底座，只处理操作集差集：
+
+- 对象按直接操作和 Undo/Redo 语义目标建立事件索引。
+- 对象状态只重算直接关联对象，层序按几何候选与邻接依赖闭包扩展。
+- 多父 Join 和普通多父写入使用真实 parent 集合，不生成虚拟 merge 版本。
+- 跨越 restore 基线、撤销/重做使既有记录失活或需要重放旧层序记录时显式完整重建；普通追加保持增量。
+- 分析缓存按 operationSetRoot 校验，未变对象继续共享旧快照。
+
+`repairFrom` 校验检查点的 operationSetRoot。空尾部直接复制检查点投影，非空尾部走增量投影，不导出检查点完整操作集来重算激活状态。
 
 ## 对象与 trash 口径
 

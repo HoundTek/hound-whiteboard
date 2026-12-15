@@ -6,7 +6,7 @@
  */
 
 import { BoardCore } from "../src/kernel/board/board-core.js";
-import { HistoryProjection } from "../src/kernel/hit/history-projection.js";
+import { HistoryProjection } from "../src/kernel/projection/history-projection.js";
 import { PersistentOperationSet } from "../src/kernel/hit/operation-set.js";
 import { VersionCheckpointStore } from "../src/kernel/hit/version-checkpoint-store.js";
 import { createJoinCursor } from "../src/kernel/hit/join-cursor.js";

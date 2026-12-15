@@ -106,7 +106,7 @@ UI Kit 另由 [HoundTek/hound-react-ui-kit](https://github.com/HoundTek/hound-re
 │   │   ├── board/               # Board 权威状态（BoardCore 静态图 / AOM / render-hooks 缝）
 │   │   ├── hit/                 # 操作记录、只增日志、提交边界、共享操作 DAG 与本地历史 cursor
 │   │   ├── store/               # 会话存储（per-source 日志流与 meta 分片、写权仲裁落盘、恢复）
-│   │   ├── projection/          # 应然/物化投影、增量摘要与局部自愈
+│   │   ├── projection/          # 版本/应然/物化投影、增量摘要与局部自愈
 │   │   ├── api/                 # BoardApi 契约面
 │   │   ├── utils/               # 内核工具（id 池、图、数学）
 │   │   └── types/               # 类型定义
