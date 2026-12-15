@@ -33,7 +33,7 @@
 
 Worker 在转发给 UI overlay 之前按同一条规则过滤 begin/amend，mol-amend 中含多个 mol 时逐个过滤，结束与中止消息仍用于清理。UI overlay 与 Worker 渲染预览共享同一个视图边界。
 
-预览按 `(source,molId)` 隔离。正式记录经 ingestor 的 `onApplied` 通知 CoreWorker，按相同复合键归位对应预览，其他 mol 不受影响。即使 append 后监听器抛错，实际已入日志的记录也会归位；回调异常与接入结果隔离。成员离开（`peer-left`）或同 source 新会话接管（`peer-joined`）时清除该来源的远程分子预览水位与 Worker 渲染预览，避免残留状态抑制后续 `mol-begin` 重放。
+预览按 `(source,molId)` 隔离。正式记录经 ingestor 的 `onApplied` 通知 CoreWorker，按相同复合键归位对应预览，其他 mol 不受影响。即使 append 后监听器抛错，实际已入日志的记录也会归位；回调异常与接入结果隔离。成员离开（`peer-left`）或同 source 新会话接管（`peer-joined` 触发 `peer-reset` awareness）时清除该来源的远程分子预览水位与 Worker 渲染预览，避免残留状态抑制后续 `mol-begin` 重放。
 
 ## 远端 → 本地
 
@@ -41,7 +41,7 @@ Worker 在转发给 UI overlay 之前按同一条规则过滤 begin/amend，mol-
 
 - 按 source 的连续序号和各通道共享的权威日志水位接入，不持有可能过期的私有水位。
 - 依赖包括 parentIds、Undo/Redo 目标和 restore/branch 的 targetVersionId。
-- 暂缺依赖继续等待；目标已被拒绝时级联拒绝（覆盖 parentIds、UNDO/REDO 目标、RESTORE_VERSION/BRANCH_GROUP 目标及被拒绝 close-supra 对应的 targetSupraId），不写日志，不永久 pending。
+- 暂缺依赖继续等待；目标已被拒绝时级联拒绝（覆盖 parentIds、同源前序序号、UNDO/REDO 目标、RESTORE_VERSION/BRANCH_GROUP 目标及被拒绝 close-supra 对应的 targetSupraId），不写日志，不永久 pending。
 - 错误 operationSetRoot 在写日志前由暂存 HistoryGraph 预检，同批父版本可先验证再落地。
 - 非当前视图的记录（异组）只入共享日志、不物化：MODIFY 目标不要求已驻留，refollow/merge 后由投影从日志还原。同组 MODIFY 目标被 restore 基线或撤销合法遮盖而缺席时同样允许入日志，投影忽略该效果。
 - `onApplied` 只通知实际新写入日志的记录，成功与异常路径保持一致；`close()` 后不再进入后续分组或触发 `onApplied`/`onReject`，已在途的 `applyRemoteOperations` 写入不回滚。

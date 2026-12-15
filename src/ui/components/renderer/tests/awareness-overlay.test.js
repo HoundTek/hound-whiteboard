@@ -600,6 +600,71 @@ describe("AwarenessOverlay", () => {
     overlay.stop();
   });
 
+  test("peer-reset 清除来源的光标、框选与分子预览", async () => {
+    const boardApi = createMockBoardApi();
+    const viewport = createMockViewport();
+    const overlay = new AwarenessOverlay({ boardApi, viewport });
+    overlay.start();
+    await overlay.refresh();
+    const provider = viewport.registerUiOverlayProvider.mock.calls[0][0];
+
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "cursor",
+      source: "dev-b",
+      data: { kind: "cursor", point: { x: 30, y: 40 } },
+    });
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "selection-region",
+      source: "dev-b",
+      data: {
+        kind: "selection-region",
+        worldRect: { left: 1, top: 2, width: 30, height: 40 },
+      },
+    });
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-begin",
+      source: "dev-b",
+      data: {
+        kind: "mol-begin",
+        molId: "dev-b/mol-reset",
+        entries: [
+          {
+            objectId: "b/reset",
+            before: null,
+            create: {
+              type: "CircleObject",
+              id: "b/reset",
+              position: { x: 50, y: 50 },
+              property: {},
+              data: { radius: 10 },
+            },
+          },
+        ],
+      },
+    });
+    expect(provider().some((entry) =>
+      entry.source.startsWith("awareness-cursor:") ||
+      entry.source.startsWith("awareness-selection-region:") ||
+      entry.objectId === "b/reset"
+    )).toBe(true);
+
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "peer-reset",
+      source: "dev-b",
+    });
+
+    expect(provider().some((entry) =>
+      entry.source.startsWith("awareness-cursor:") ||
+      entry.source.startsWith("awareness-selection-region:") ||
+      entry.objectId === "b/reset"
+    )).toBe(false);
+    overlay.stop();
+  });
+
   test("远程框选矩形：更新、清空、peer-left 与超时清除", async () => {
     jest.useFakeTimers();
     try {

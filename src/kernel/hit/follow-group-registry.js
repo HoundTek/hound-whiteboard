@@ -146,13 +146,23 @@ class FollowGroupRegistry {
   }
 
   /**
+   * 校验 follow group 存在
+   * @param {string} groupId - 组 id
+   * @returns {void}
+   * @throws {Error} 组不存在时抛出
+   */
+  assertKnownGroup(groupId) {
+    if (!this.#groups.has(groupId)) throw new Error(`未知 follow group：${groupId}`);
+  }
+
+  /**
    * 派生组的当前汇合写入游标
    * @param {string} groupId - 组 id
    * @returns {import("./join-cursor.js").JoinCursor} 汇合写入游标
    * @throws {Error} 组不存在时抛出
    */
   getCursor(groupId) {
-    if (!this.#groups.has(groupId)) throw new Error(`未知 follow group：${groupId}`);
+    this.assertKnownGroup(groupId);
     return createJoinCursor({
       groupId,
       parentIds: this.getHeadIds(groupId),

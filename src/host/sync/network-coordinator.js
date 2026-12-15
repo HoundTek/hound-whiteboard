@@ -46,7 +46,7 @@ const REQUEST_INIT_TRAILING_GRACE_MS = 50;
  * @param {number} [options.requestInitMinIntervalMs=1000] - request-init 最小发送间隔，与 relay 默认限流一致
  * @param {number} [options.connectTimeoutMs=3000] - 连接超时（毫秒）；地址无响应（无 error 事件的挂起）时按超时拒绝
  * @param {Function} [options.WebSocketImpl] - WebSocket 实现（默认全局实现）
- * @param {Function} [options.onAwareness] - awareness 消息回调（{source, data}；peer-left 时 data 为 {kind:"peer-left"}）
+ * @param {Function} [options.onAwareness] - awareness 消息回调（{source, data}；peer-left / peer-reset 时 data 为对应 kind）
  * @param {Function} [options.onRecordsApplied] - 远端记录实际接入权威日志后的回调
  * @param {Function} [options.onHistoryViewChange] - 实际历史视图切换后的回调
  * @param {Function} [options.onDisconnect] - 非主动断开回调（宿主据此自动重连；主动 close 不触发；重连须新建协调器实例）
@@ -727,6 +727,7 @@ function createNetworkCoordinator(options) {
         // 同 source 新会话不得继承旧连接残留的活动锁与预览状态
         clearRemoteMolsForSource(message.source);
         resetRemoteSource(boardCore, boardApi, message.source);
+        onAwareness?.({ source: message.source, data: { kind: "peer-reset" } });
         sendRequestInit(localLastSeen());
         rebroadcastLocalActivity();
         return;

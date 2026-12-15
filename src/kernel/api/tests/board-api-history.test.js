@@ -184,6 +184,162 @@ describe("历史版本预览、分支与恢复", () => {
     expect(boardCore.getObjectById("a/2")).toBeDefined();
   });
 
+  test("restore 先闭合修改型在途 mol 再追加基线", async () => {
+    const { boardCore, api } = createEnd();
+    await createStroke(api, "a/1");
+    await createStroke(api, "a/2");
+    await api.addActiveObjects(["a/2"]);
+    const molId = api.beginMol(["a/2"]);
+    api.amendMol(molId, { "a/2": { position: { x: 300, y: 100 } } });
+
+    const result = await api.restoreVersion("a/op-1");
+
+    expect(api.queryOpenMols()).toEqual([]);
+    const records = boardCore.operationLog.toArray();
+    const restore = boardCore.operationLog.get(result.restoreId);
+    const molRecordIndex = records.findIndex((record) => record.molId === molId);
+    expect(molRecordIndex).toBeGreaterThan(-1);
+    expect(molRecordIndex).toBeLessThan(records.indexOf(restore));
+    expect(restore.parentIds).toEqual([records[molRecordIndex].id]);
+    expect(boardCore.getObjectById("a/2")).toBeUndefined();
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+  });
+
+  test("restore 先闭合创建型在途 mol 再追加基线", async () => {
+    const { boardCore, api } = createEnd();
+    await createStroke(api, "a/1");
+    api.createObject("StrokeObject", {
+      id: "a/draft",
+      position: { x: 0, y: 0 },
+      property: { width: 2 },
+      data: { points: [{ x: 0, y: 0 }] },
+    });
+    const molId = api.beginMol(["a/draft"], { create: true });
+    api.amendMol(molId, { "a/draft": { position: { x: 20, y: 20 } } });
+
+    const result = await api.restoreVersion("a/op-1");
+
+    expect(api.queryOpenMols()).toEqual([]);
+    expect(boardCore.getObjectById("a/draft")).toBeUndefined();
+    const records = boardCore.operationLog.toArray();
+    const draftRecord = records.find(
+      (record) => record.type === "add-object" && record.payload?.objectId === "a/draft",
+    );
+    expect(draftRecord).toBeDefined();
+    const restore = boardCore.operationLog.get(result.restoreId);
+    expect(records.indexOf(draftRecord)).toBeLessThan(records.indexOf(restore));
+    expect(restore.parentIds).toEqual([draftRecord.id]);
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+  });
+
+  test("restore 目标版本不存在时不退出预览也不闭合在途 mol", async () => {
+    const { boardCore, api } = createEnd();
+    await createStroke(api, "a/1");
+    await api.addActiveObjects(["a/1"]);
+    const molId = api.beginMol(["a/1"]);
+    api.amendMol(molId, { "a/1": { position: { x: 200, y: 100 } } });
+    await api.previewVersion("a/op-1");
+    const logSize = boardCore.operationLog.size;
+
+    await expect(api.restoreVersion("missing/op-1")).rejects.toThrow();
+
+    expect(api.queryHistory().previewing).toBe(true);
+    expect(api.queryOpenMols().map((mol) => mol.molId)).toEqual([molId]);
+    expect(boardCore.operationLog.size).toBe(logSize);
+  });
+
+  test("未知 follow group 在退出预览或闭合 mol 前被拒绝", async () => {
+    const { boardCore, api } = createEnd();
+    await createStroke(api, "a/1");
+    await api.previewVersion("a/op-1");
+
+    await expect(api.followGroup("missing")).rejects.toThrow("未知 follow group");
+
+    expect(api.queryHistory().previewing).toBe(true);
+    expect(api.queryHistory().viewCursor.key).toBe("a/op-1");
+
+    await api.returnToCurrent();
+    await api.addActiveObjects(["a/1"]);
+    const molId = api.beginMol(["a/1"]);
+    api.amendMol(molId, { "a/1": { position: { x: 200, y: 100 } } });
+    const logSize = boardCore.operationLog.size;
+
+    await expect(api.refollowGroup("missing")).rejects.toThrow("未知 follow group");
+
+    expect(api.queryOpenMols().map((mol) => mol.molId)).toEqual([molId]);
+    expect(boardCore.operationLog.size).toBe(logSize);
+  });
+
+  test("远端 branch 自动迁移时中止修改型在途 mol", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/1");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await a.api.addActiveObjects(["a/1"]);
+    const molId = a.api.beginMol(["a/1"]);
+    a.api.amendMol(molId, { "a/1": { position: { x: 200, y: 100 } } });
+    const amendEvents = [];
+    a.boardCore.activityEventBus.on("amend", (event) => amendEvents.push(event));
+    const branch = await b.api.branchFromVersion("a/op-1");
+    const branchRecord = b.boardCore.operationLog.get(branch.branchId);
+
+    await a.api.applyRemoteOperations([branchRecord]);
+
+    expect(a.api.queryHistory().groupId).toBe(branch.groupId);
+    expect(a.api.queryOpenMols()).toEqual([]);
+    expect(a.api.amendMol(molId, { "a/1": { position: { x: 250, y: 100 } } })).toBe(false);
+    expect(a.api.endMol(molId)).toBe(false);
+    expect(a.boardCore.operationLog.toArray().some((record) => record.molId === molId)).toBe(false);
+    expect(a.boardCore.getObjectById("a/1").serialize().position).toEqual({ x: 100, y: 100 });
+    expect(amendEvents.find((event) =>
+      event.kind === "abort-mol" && event.molId === molId,
+    )).toMatchObject({
+      kind: "abort-mol",
+      molId,
+      source: "a",
+      groupId: "main",
+    });
+  });
+
+  test("远端 branch 自动迁移时中止创建型在途 mol", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/1");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    a.api.createObject("StrokeObject", {
+      id: "a/draft",
+      position: { x: 0, y: 0 },
+      property: { width: 2 },
+      data: { points: [{ x: 0, y: 0 }] },
+    });
+    const molId = a.api.beginMol(["a/draft"], { create: true });
+    a.api.amendMol(molId, { "a/draft": { position: { x: 20, y: 20 } } });
+    const amendEvents = [];
+    a.boardCore.activityEventBus.on("amend", (event) => amendEvents.push(event));
+    const branch = await b.api.branchFromVersion("a/op-1");
+    const branchRecord = b.boardCore.operationLog.get(branch.branchId);
+
+    await a.api.applyRemoteOperations([branchRecord]);
+
+    expect(a.api.queryOpenMols()).toEqual([]);
+    expect(a.boardCore.getObjectById("a/draft")).toBeUndefined();
+    expect(
+      a.boardCore.operationLog.toArray().some(
+        (record) => record.type === "add-object" && record.payload?.objectId === "a/draft",
+      ),
+    ).toBe(false);
+    expect(amendEvents.find((event) =>
+      event.kind === "abort-mol" && event.molId === molId,
+    )).toMatchObject({
+      kind: "abort-mol",
+      molId,
+      source: "a",
+      groupId: "main",
+    });
+  });
+
   test("默认 main 的 undo/redo 与 queryHistory 新游标字段保持可用", async () => {
     const { boardCore, api } = createEnd();
     const empty = api.queryHistory();

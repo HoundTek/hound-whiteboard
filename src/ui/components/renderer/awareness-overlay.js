@@ -277,6 +277,7 @@ class AwarenessOverlay {
         void this.refresh();
         return;
       case "peer-left":
+      case "peer-reset":
         this.#dropRemoteCursor(message.source);
         this.#dropSelectionRegion(message.source);
         this.#dropSourcePreviews(message.source);

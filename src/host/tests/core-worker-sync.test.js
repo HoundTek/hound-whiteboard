@@ -535,6 +535,86 @@ describe("CoreWorker 同步接线", () => {
     }
   });
 
+  test("同 source 新会话接管清除旧预览并允许同 key mol-begin 重新生效", async () => {
+    const restoreCanvas = installNoopOffscreenCanvas();
+    const previewSpy = jest.spyOn(ViewportRenderer.prototype, "setPreviewPosition");
+    const clearPreviewSpy = jest.spyOn(ViewportRenderer.prototype, "clearPreviewPosition");
+    const host = new FakeWorkerHost();
+    try {
+      server = createRelayServer({ port: 0 });
+      await server.ready;
+      const runtime = new CoreWorkerRuntime(host);
+      runtime.start();
+
+      await rpc(host, "createBoard", {
+        width: 800,
+        height: 600,
+        source: "worker",
+        syncUrl: `ws://127.0.0.1:${server.port}`,
+        boardId: "test-room",
+      });
+      await rpc(host, "createViewport", {
+        options: { viewportId: "v1", width: 800, height: 600 },
+      });
+
+      const peer = await connectPeer("peer", server.port);
+      peers = [peer];
+      await createPeerStroke(peer, "peer/1");
+      await until(
+        () =>
+          rpc(host, "queryObjects", { ids: ["peer/1"] }).then(
+            (r) => r?.some?.((item) => item?.id === "peer/1") === true,
+          ),
+        "worker 看到 peer/1",
+      );
+
+      const molBegin = {
+        kind: "mol-begin",
+        molId: "peer/mol-1",
+        groupId: "main",
+        baseParentIds: ["peer/op-1"],
+        entries: [
+          { objectId: "peer/1", before: { position: { x: 10, y: 10 } } },
+        ],
+      };
+      peer.coordinator.sendAwareness(molBegin);
+      await until(
+        () =>
+          previewSpy.mock.calls.some(
+            ([id, position]) => id === "peer/1" && position.x === 10,
+          ),
+        "旧会话预览坐标应用到渲染器",
+      );
+
+      // 同 source 新连接接管：relay 不发 peer-left，只广播 peer-joined
+      const peer2 = await connectPeer("peer", server.port);
+      peers = [peer, peer2];
+      await until(
+        () => clearPreviewSpy.mock.calls.some(([id]) => id === "peer/1"),
+        "peer-reset 清除旧渲染预览",
+      );
+
+      peer2.coordinator.sendAwareness({
+        ...molBegin,
+        entries: [
+          { objectId: "peer/1", before: { position: { x: 80, y: 0 } } },
+        ],
+      });
+      await until(
+        () =>
+          previewSpy.mock.calls.some(
+            ([id, position]) => id === "peer/1" && position.x === 80,
+          ),
+        "同 source 新会话同 key mol-begin 重新生效",
+      );
+    } finally {
+      await rpc(host, "destroyBoard").catch(() => {});
+      previewSpy.mockRestore();
+      clearPreviewSpy.mockRestore();
+      restoreCanvas();
+    }
+  });
+
   test("相同 molId 的不同来源预览独立保存并分别归位", async () => {
     const restoreCanvas = installNoopOffscreenCanvas();
     const previewSpy = jest.spyOn(ViewportRenderer.prototype, "setPreviewPosition");

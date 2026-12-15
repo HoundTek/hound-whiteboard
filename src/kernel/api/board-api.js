@@ -331,6 +331,7 @@ class BoardApi {
       const operationSet = this.#historyCursor.getOperationSet();
       const groupChanged = previousGroupId !== this.#historyCursor.groupId;
       if (groupChanged) {
+        this.#abortOpenMols();
         const snapshot = this.#historyProjection.project(operationSet).snapshot();
         this.#materializeSnapshot(snapshot, operationSet);
       } else if (previousOperationSet.rootHash !== operationSet.rootHash) {
@@ -454,6 +455,16 @@ class BoardApi {
    */
   #closeOpenMols() {
     for (const molId of [...this.#mols.keys()]) this.endMol(molId);
+  }
+
+  /**
+   * 中止本端全部在途增量式分子
+   * @description 用于远端记录触发的历史群组迁移，丢弃无法跨群组延续的未提交手势。
+   * @returns {void}
+   * @private
+   */
+  #abortOpenMols() {
+    for (const molId of [...this.#mols.keys()]) this.#abortMolInternal(molId);
   }
 
   /**
@@ -896,6 +907,17 @@ class BoardApi {
    */
   abortMol(molId) {
     this.#assertWriteAllowed();
+    return this.#abortMolInternal(molId);
+  }
+
+  /**
+   * 中止增量式分子的内部实现
+   * @description 不做写权限守卫，供公开 abortMol 与远端群组迁移清理共用。
+   * @param {string} molId - 分子 id
+   * @returns {boolean} 分子是否曾在进行中
+   * @private
+   */
+  #abortMolInternal(molId) {
     const mol = this.#mols.get(molId);
     if (mol === undefined) {
       return false;
@@ -909,7 +931,7 @@ class BoardApi {
         // 创建型中止：暂存对象随分子一并移除（尚未物化，无需记录）
         boardCore.activeObjectManager.discard(new Set([obj]));
         boardCore.objectLoaded.delete(objectId);
-      this.#pendingObjectCreations.delete(objectId);
+        this.#pendingObjectCreations.delete(objectId);
         boardCore.unsetObjectCoverChunks(objectId);
         boardCore.markObjectRemoved(objectId);
         continue;
@@ -2123,6 +2145,7 @@ class BoardApi {
    * @returns {Promise<{groupId: string, viewCursor: Object}>} 当前组与展示游标
    */
   async followGroup(groupId) {
+    this.#followGroupRegistry.assertKnownGroup(groupId);
     this.#previewBoardCore = null;
     this.#closeOpenMols();
     this.#historyCursor.follow(groupId);
@@ -2140,6 +2163,7 @@ class BoardApi {
    * @returns {Promise<{groupId: string, viewCursor: Object}>} 目标组与展示游标
    */
   async refollowGroup(groupId) {
+    this.#followGroupRegistry.assertKnownGroup(groupId);
     this.#previewBoardCore = null;
     this.#closeOpenMols();
     this.#historyCursor.refollow(groupId);
@@ -2158,13 +2182,14 @@ class BoardApi {
    */
   async restoreVersion(versionId) {
     const snapshot = this.#snapshotOf(versionId);
+    this.#previewBoardCore = null;
+    this.#closeOpenMols();
     const restore = this.#boardCore.hitCommitter.commitRestore({
       targetVersionId: versionId,
       snapshot,
     });
-    this.#previewBoardCore = null;
     this.#historyCursor.returnToCurrent();
-    this.#materializeSnapshot(snapshot);
+    this.#materializeSnapshot(snapshot, this.#historyCursor.getOperationSet());
     this.#emitHistoryViewChanged();
     return { restoreId: restore.id, targetVersionId: versionId };
   }

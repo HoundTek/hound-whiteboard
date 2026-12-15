@@ -8,6 +8,7 @@
 import {
   OPERATION_TYPES,
   compareRecords,
+  makeOperationId,
   parseOperationId,
   validateOperation,
   INITIAL_VERSION_ID,
@@ -223,6 +224,15 @@ function createRemoteRecordIngestor(options) {
             break;
           }
         }
+        if (blockedId === null) {
+          const parsed = parseOperationId(record.id);
+          if (parsed !== null && parsed.n > 1) {
+            const predecessorId = makeOperationId(parsed.source, parsed.n - 1);
+            if (rejected.has(predecessorId) && !log.has(predecessorId)) {
+              blockedId = predecessorId;
+            }
+          }
+        }
         if (
           blockedId === null &&
           record.type === OPERATION_TYPES.UNDO &&
@@ -231,7 +241,8 @@ function createRemoteRecordIngestor(options) {
           blockedId = rejectedCloseSupraId(record.payload.targetSupraId);
         }
         if (blockedId === null) continue;
-        const error = record.type === OPERATION_TYPES.BRANCH_GROUP
+        const error = record.type === OPERATION_TYPES.BRANCH_GROUP &&
+          blockedId === record.payload.targetVersionId
           ? new Error(`branch-group 的目标版本已被隔离：${blockedId}`)
           : new Error(`依赖目标已被隔离：${blockedId}`);
         reject(record, error);

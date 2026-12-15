@@ -95,7 +95,7 @@ Join Cursor 不是 OperationRecord，不占操作序号，也不作为真实 par
 
 `mergeVersions(versionIds)` 将当前 writeParentIds 与显式版本合并为一条真实 `merge-version`。merge 不改变当前 group，也不自动 refollow。普通并发写入和 Join 不产生这种记录。
 
-`restoreVersion(versionId)` 在当前写入位置追加恢复基线。它保留全部原始操作；早于 restore 的迟到操作可能被基线遮盖，晚于 restore 的操作继续生效。restore 与 branch 的视图选择是不同概念。
+`restoreVersion(versionId)` 先校验目标版本并闭合本端在途 mol，再在当前写入位置追加恢复基线。它保留全部原始操作；早于 restore 的迟到操作可能被基线遮盖，晚于 restore 的操作继续生效。restore 与 branch 的视图选择是不同概念。
 
 ## Undo/Redo 激活语义
 

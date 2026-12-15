@@ -2296,6 +2296,62 @@ describe("网络协调器", () => {
     }
   });
 
+  test("同源前序记录被隔离后级联隔离无 parentIds 依赖的后续记录", async () => {
+    const receiver = createEnd("receiver");
+    const addOp = (n, time, operationSetRoot = null) => createAddObjectOperation({
+      id: `x/op-${n}`,
+      source: "x",
+      time,
+      parentIds: ["@init"],
+      parentId: "@init",
+      operationSetRoot,
+      sourceWatermark: { x: n },
+      chunkId: "1",
+      objectId: `x/${n}`,
+      data: {
+        type: "StrokeObject",
+        id: `x/${n}`,
+        position: { x: 0, y: 0 },
+        transform: { a: 1, b: 0, c: 0, d: 1 },
+        property: { width: 2 },
+        data: { points: [{ x: 0, y: 0 }, { x: 1, y: 0 }] },
+      },
+    });
+    const bad = addOp(1, 1, "bad-root");
+    const later = addOp(2, 2);
+    const later2 = addOp(3, 3);
+    const rejections = [];
+    const ingestor = createRemoteRecordIngestor({
+      boardCore: receiver.boardCore,
+      boardApi: receiver.api,
+      onReject: (error, record) => rejections.push({ error, record }),
+    });
+
+    try {
+      await expect(ingestor.ingest([later, later2])).resolves.toEqual({
+        applied: 0,
+        pending: 2,
+        rejected: 0,
+      });
+
+      await expect(ingestor.ingest([bad])).resolves.toEqual({
+        applied: 0,
+        pending: 0,
+        rejected: 3,
+      });
+      expect(ingestor.pendingCount).toBe(0);
+      const rejectionById = new Map(
+        rejections.map(({ error, record }) => [record.id, error]),
+      );
+      expect(rejectionById.get(bad.id).message).toContain("操作集根不匹配");
+      expect(rejectionById.get(later.id).message).toContain(bad.id);
+      expect(rejectionById.get(later2.id).message).toContain(later.id);
+      expect(receiver.boardCore.operationLog.size).toBe(0);
+    } finally {
+      ingestor.close();
+    }
+  });
+
   test("被拒绝 close-supra 使 targetSupraId undo 级联隔离", async () => {
     const receiver = createEnd("receiver");
     const closeSupra = createCloseSupraOperation({
@@ -2649,6 +2705,41 @@ describe("网络协调器", () => {
     } finally {
       setIntervalSpy.mockRestore();
       appendSpy.restore();
+      await coordinator.close();
+    }
+  });
+
+  test("peer-joined 以 peer-reset awareness 通知宿主清理旧会话状态", async () => {
+    const wsClass = createControlledWebSocketClass();
+    const end = createEnd("life");
+    const awarenesses = [];
+    const coordinator = createNetworkCoordinator({
+      boardCore: end.boardCore,
+      boardApi: end.api,
+      url: "ws://fake",
+      boardId: "board-1",
+      requestInitMinIntervalMs: 0,
+      WebSocketImpl: wsClass,
+      onAwareness: (message) => awarenesses.push(message),
+    });
+    try {
+      const connecting = coordinator.connect();
+      const socket = wsClass.instances[0];
+      socket.open();
+      socket.emitMessage({ type: "joined", peers: [] });
+      await connecting;
+
+      socket.emitMessage({ type: "peer-joined", source: "x" });
+      expect(awarenesses).toEqual([
+        { source: "x", data: { kind: "peer-reset" } },
+      ]);
+
+      socket.emitMessage({ type: "peer-left", source: "x" });
+      expect(awarenesses.at(-1)).toEqual({
+        source: "x",
+        data: { kind: "peer-left" },
+      });
+    } finally {
       await coordinator.close();
     }
   });

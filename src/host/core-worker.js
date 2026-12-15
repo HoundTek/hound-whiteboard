@@ -841,7 +841,10 @@ class CoreWorkerRuntime {
           data?.kind === "cursor" &&
           !canShowCursor(this.#boardApi?.queryViewDigest().groupId, data.groupId)
         ) return;
-        if (data?.kind === "peer-left" && this.#clearMolPreviewsForSource(source)) {
+        if (
+          (data?.kind === "peer-left" || data?.kind === "peer-reset") &&
+          this.#clearMolPreviewsForSource(source)
+        ) {
           this.#requestStaticRender();
         }
         const isMol =
