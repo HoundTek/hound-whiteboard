@@ -14,11 +14,14 @@ import { jest } from "@jest/globals";
 const coordinatorInstances = [];
 
 jest.unstable_mockModule("../sync/network-coordinator.js", () => ({
-  createNetworkCoordinator: () => {
+  createNetworkCoordinator: (options = {}) => {
     const instance = {
       closed: false,
       awarenessSent: [],
       _resolveConnect: null,
+      _disconnect() {
+        options.onDisconnect?.();
+      },
       connect() {
         return new Promise((resolve) => {
           instance._resolveConnect = resolve;
@@ -234,5 +237,39 @@ describe("调试重连", () => {
     host.emit({ type: "awareness-send", data: { kind: "cursor" } });
     await until(() => newOne.awarenessSent.length === 1, "awareness 送达新协调器");
     expect(oldOne.awarenessSent).toHaveLength(0);
+  });
+
+  test("自动重连定时器挂起时调试重连不会残留额外连接", async () => {
+    const host = new FakeWorkerHost();
+    const runtime = new CoreWorkerRuntime(host);
+    runtime.start();
+
+    const base = coordinatorInstances.length;
+    const createBoardPromise = rpc(host, "createBoard", {
+      width: 800,
+      height: 600,
+      source: "worker",
+      syncUrl: "ws://127.0.0.1:1",
+      boardId: "race-room",
+    });
+    await until(() => coordinatorInstances.length === base + 1, "协调器已创建");
+    const oldOne = coordinatorInstances[base];
+    oldOne._resolveConnect();
+    await createBoardPromise;
+
+    oldOne._disconnect();
+    host.emit({ type: "debug-request", query: "reconnect" });
+    await until(
+      () => coordinatorInstances.length === base + 2,
+      "调试重连创建新协调器",
+    );
+    const newOne = coordinatorInstances[base + 1];
+    newOne._resolveConnect();
+    await until(() => oldOne.closed === true, "旧协调器已关闭");
+
+    await new Promise((resolve) => setTimeout(resolve, 3200));
+    expect(coordinatorInstances.length).toBe(base + 2);
+    expect(newOne.closed).toBe(false);
+    await rpc(host, "destroyBoard", {});
   });
 });

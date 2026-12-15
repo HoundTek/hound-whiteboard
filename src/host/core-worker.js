@@ -785,6 +785,10 @@ class CoreWorkerRuntime {
    */
   async #connectCoordinator() {
     if (this.#boardCore === null || this.#syncUrl === null) return;
+    if (this.#coordinatorRetryTimer !== null) {
+      clearTimeout(this.#coordinatorRetryTimer);
+      this.#coordinatorRetryTimer = null;
+    }
     await this.#connectSyncChannel({
       url: this.#syncUrl,
       boardId: this.#syncBoardId,
@@ -837,6 +841,9 @@ class CoreWorkerRuntime {
           data?.kind === "cursor" &&
           !canShowCursor(this.#boardApi?.queryViewDigest().groupId, data.groupId)
         ) return;
+        if (data?.kind === "peer-left" && this.#clearMolPreviewsForSource(source)) {
+          this.#requestStaticRender();
+        }
         const isMol =
           data?.kind === "mol-begin" ||
           data?.kind === "mol-amend" ||
@@ -1139,6 +1146,35 @@ class CoreWorkerRuntime {
     this.#molPreviewTimers.clear();
     this.#molPreviews.clear();
     this.#molPreviewStates.clear();
+  }
+
+  /**
+   * 清除指定来源的分子预览、状态与超时定时器
+   * @param {string} source - 远端来源标识
+   * @returns {boolean} 是否有预览或状态被清除
+   */
+  #clearMolPreviewsForSource(source) {
+    if (typeof source !== "string") return false;
+    const prefix = `[${JSON.stringify(source)},`;
+    let changed = false;
+    for (const key of [...this.#molPreviewStates.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.#molPreviewStates.delete(key);
+        changed = true;
+      }
+    }
+    for (const key of [...this.#molPreviews.keys()]) {
+      if (key.startsWith(prefix) && this.#dropMolPreview(key)) {
+        changed = true;
+      }
+    }
+    for (const key of [...this.#molPreviewTimers.keys()]) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(this.#molPreviewTimers.get(key));
+        this.#molPreviewTimers.delete(key);
+      }
+    }
+    return changed;
   }
 
   /**
@@ -1693,6 +1729,10 @@ class CoreWorkerRuntime {
     if (this.#coordinator === null) {
       this.#log.info("调试重连：当前无同步通道（离线/单机）");
       return;
+    }
+    if (this.#coordinatorRetryTimer !== null) {
+      clearTimeout(this.#coordinatorRetryTimer);
+      this.#coordinatorRetryTimer = null;
     }
     await this.#coordinator.close().catch(() => {});
     this.#coordinator = null;
