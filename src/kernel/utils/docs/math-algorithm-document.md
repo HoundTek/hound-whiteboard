@@ -40,8 +40,9 @@
 
 - 双指版本假定主要变换由旋转、等比缩放和平移组成。
 - 三指版本通过协方差矩阵和 SVD 估算旋转，再计算整体缩放和平移。
-- 两个接口都返回 `{ mat, vec }`，其中 `mat` 表示线性部分，`vec` 表示对 `originCenter` 补偿后的平移量。
-- 点 `p` 的映射为 `mat·(p − originCenter) + originCenter + vec`，`originCenter` 是变换中心；两个接口在该式上的补偿口径不同，[todo] 需按实现分别确认。
+- 两个接口都返回 `{ mat, vec }`，其中 `mat` 表示线性部分，`vec` 是对 `originCenter` 补偿后的平移量。
+- 点 `p` 的映射为 `mat·(p − originCenter) + originCenter + vec`，`originCenter` 是变换中心。
+- 两个接口的实现都满足上述映射公式：双指版本以点 1 为参照，`vec = t1 − mat·(o1 − originCenter) − originCenter`，代入后等价于 `mat·(p − o1) + t1`；三指版本以质心为参照，`vec = tCentroid − mat·oCentroid − originCenter`，代入后等价于 `mat·(p − oCentroid) + tCentroid`。两者的补偿口径一致，差异只在参照点的选取。
 
 ## 在仓库中的典型用途
 
