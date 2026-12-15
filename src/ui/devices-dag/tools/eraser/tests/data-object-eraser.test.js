@@ -151,11 +151,13 @@ describe("DataObjectEraserTool", () => {
     expect(original.data.points).toEqual([
       { x: 0, y: 100 },
       { x: 10, y: 100 },
+      { x: 18, y: 100 },
     ]);
 
     const split = boardCore.getObjectById("test/core/1");
     expect(split).toBeDefined();
     expect(split.data.points).toEqual([
+      { x: 22, y: 100 },
       { x: 30, y: 100 },
       { x: 40, y: 100 },
     ]);

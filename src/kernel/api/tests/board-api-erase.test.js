@@ -64,7 +64,7 @@ describe("BoardApi.eraseData", () => {
     createStaticStroke(api, "s1");
 
     const result = await api.eraseData({
-      points: [new Vector(5, 95), new Vector(5, 105)],
+      points: [new Vector(-5, 100), new Vector(8, 100)],
       radius: 1,
       source: "test",
     });
@@ -116,6 +116,56 @@ describe("BoardApi.eraseData", () => {
     expect(boardCore.getObjectById("s1").data.points).toHaveLength(9);
   });
 
+  test("擦除中途失败时回滚活体修改并保持日志不变", async () => {
+    const boardCore = createBoardCore();
+    const api = new BoardApi(boardCore);
+    await createStaticStroke(api, "s1");
+    const applySpy = jest
+      .spyOn(boardCore.activeObjectManager, "apply")
+      .mockRejectedValueOnce(new Error("模拟应用失败"));
+
+    await expect(
+      api.eraseData({
+        points: [new Vector(20, 95), new Vector(20, 105)],
+        radius: 1,
+        source: "test",
+      }),
+    ).rejects.toThrow("模拟应用失败");
+    applySpy.mockRestore();
+
+    expect(boardCore.operationLog.size).toBe(1);
+    expect(boardCore.getObjectById("s1").data.points).toEqual(horizontalPoints());
+    expect(boardCore.getObjectById("test/core/1")).toBeUndefined();
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+  });
+
+  test("跨区块擦短时原对象退出不再覆盖区块的静态图", async () => {
+    const boardCore = createBoardCore();
+    const api = new BoardApi(boardCore);
+    const points = [];
+    for (let x = 0; x <= 1200; x += 25) points.push({ x, y: 100 });
+    api.createObject("StrokeObject", {
+      id: "s1",
+      position: { x: 0, y: 0 },
+      property: { width: 2 },
+      data: { points },
+    });
+    await api.commitObjects(["s1"]);
+    const graph2 = boardCore.getChunkById(2)?.objectManager?.staticGraph;
+    expect(graph2?.hasNode("s1")).toBe(true);
+
+    await api.eraseData({
+      points: [new Vector(400, 80), new Vector(400, 120)],
+      radius: 5,
+      source: "test",
+    });
+
+    expect(boardCore.getObjectCoverChunks("s1")?.has(2)).toBe(false);
+    expect(graph2?.hasNode("s1")).toBe(false);
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+  });
+
   test("一笔擦成两笔时原对象保留首段，其余段以 Core 来源 id 分裂新建", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
@@ -135,11 +185,13 @@ describe("BoardApi.eraseData", () => {
     expect(original.data.points).toEqual([
       { x: 0, y: 100 },
       { x: 10, y: 100 },
+      { x: 18, y: 100 },
     ]);
 
     const split = boardCore.getObjectById("test/core/1");
     expect(split).toBeDefined();
     expect(split.data.points).toEqual([
+      { x: 22, y: 100 },
       { x: 30, y: 100 },
       { x: 40, y: 100 },
     ]);
@@ -173,6 +225,7 @@ describe("BoardApi.eraseData", () => {
     expect(split.position).toEqual(new Vector(200, 200));
     expect(split.transform).toEqual(new Matrix(2, 0, 0, 2));
     expect(split.data.points).toEqual([
+      { x: 21, y: 0 },
       { x: 30, y: 0 },
       { x: 40, y: 0 },
     ]);
@@ -221,12 +274,12 @@ describe("BoardApi.eraseData", () => {
     createStaticStroke(api, "s1");
 
     await api.eraseData({
-      points: [new Vector(5, 95), new Vector(5, 105)],
+      points: [new Vector(-5, 100), new Vector(8, 100)],
       radius: 1,
       source: "test",
     });
     const second = await api.eraseData({
-      points: [new Vector(35, 95), new Vector(35, 105)],
+      points: [new Vector(22, 100), new Vector(45, 100)],
       radius: 1,
       source: "test",
     });
@@ -236,7 +289,6 @@ describe("BoardApi.eraseData", () => {
     expect(obj.data.points).toEqual([
       { x: 10, y: 100 },
       { x: 20, y: 100 },
-      { x: 30, y: 100 },
     ]);
   });
 
@@ -335,16 +387,24 @@ describe("BoardApi.eraseData", () => {
       false,
     );
 
-    // 轨迹同时覆盖 A 与 B 的交点：A 被排除，B 被整笔擦除
+    // 轨迹同时覆盖 A 与 B 的交点：A 被排除，B 只擦掉胶囊覆盖的中间段
     const result = await api.eraseData({
       points: [new Vector(20, 100)],
       radius: 1,
       source: "test",
     });
 
-    expect(result.deleted).toEqual(["B"]);
-    expect(result.modified).toEqual([]);
-    expect(boardCore.getObjectById("B")).toBeUndefined();
+    expect(result.deleted).toEqual([]);
+    expect(result.modified).toEqual(["B"]);
+    expect(result.created).toEqual(["test/core/1"]);
+    expect(boardCore.getObjectById("B").data.points).toEqual([
+      { x: 20, y: 90 },
+      { x: 20, y: 98 },
+    ]);
+    expect(boardCore.getObjectById("test/core/1").data.points).toEqual([
+      { x: 20, y: 102 },
+      { x: 20, y: 110 },
+    ]);
     expect(boardCore.getObjectById("A").data.points).toEqual(
       horizontalPoints(),
     );
@@ -468,10 +528,8 @@ describe("分裂段的层级关系重建", () => {
 
     const result = await api.eraseData({
       points: [
-        { x: 15, y: 95 },
-        { x: 15, y: 105 },
-        { x: 25, y: 105 },
-        { x: 25, y: 95 },
+        { x: 15, y: 100 },
+        { x: 25, y: 100 },
       ],
       radius: 1,
       source: "test",
@@ -493,19 +551,23 @@ describe("分裂段的层级关系重建", () => {
     await createStatic(api, "s2", [{ x: 35, y: 90 }, { x: 35, y: 110 }]);
     expect(hasStaticEdge(boardCore, "s1", "s2")).toBe(true);
 
-    // 只擦掉右端（x≥28 一段），s1 缩短但不分裂
+    // 只擦掉右端（x≥26 一段），s1 缩短但不分裂
     const result = await api.eraseData({
       points: [
-        { x: 28, y: 95 },
-        { x: 28, y: 105 },
-        { x: 42, y: 105 },
-        { x: 42, y: 95 },
+        { x: 28, y: 100 },
+        { x: 42, y: 100 },
       ],
       radius: 1,
       source: "test",
     });
-    expect(result.created).toHaveLength(0);
-    expect(result.modified).toEqual(["s1"]);
+    expect(result.deleted).toEqual([]);
+    expect(result.modified).toEqual(["s1", "s2"]);
+    expect(boardCore.getObjectById("s1").data.points).toEqual([
+      { x: 0, y: 100 },
+      { x: 10, y: 100 },
+      { x: 20, y: 100 },
+      { x: 26, y: 100 },
+    ]);
     expect(hasStaticEdge(boardCore, "s1", "s2")).toBe(false);
   });
 

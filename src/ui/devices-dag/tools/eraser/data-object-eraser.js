@@ -134,7 +134,9 @@ class DataObjectEraserTool extends ObjectEraserTool {
     );
     this.#lastErase = result;
     if (result && typeof result.catch === "function") {
-      result.catch(() => {});
+      result.catch((error) => {
+        console.error("[Eraser] Failed to erase data:", error);
+      });
     }
   }
 }

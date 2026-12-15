@@ -242,13 +242,38 @@ describe("hit commit 边界", () => {
     ]);
   });
 
+  test("增量创建分子定稿并提交后物化与应然摘要一致", async () => {
+    const boardCore = createBoardCore();
+    const api = new BoardApi(boardCore);
+    api.createObject("StrokeObject", {
+      id: "s1",
+      position: { x: 100, y: 100 },
+      property: { width: 2 },
+      data: { points: [] },
+    });
+    const molId = api.beginMol(["s1"], { create: true });
+    api.amendMol(molId, {
+      s1: {
+        append: {
+          key: "points",
+          items: [{ x: 0, y: 0 }, { x: 30, y: 10 }],
+        },
+      },
+    });
+    api.endMol(molId);
+    await api.commitObjects(["s1"]);
+
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+  });
+
   test("一笔擦短：修改分子携切割前后快照，且携带内部超分子 supraId", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
 
     await api.eraseData({
-      points: [new Vector(5, 95), new Vector(5, 105)],
+      points: [new Vector(-5, 100), new Vector(8, 100)],
       radius: 1,
       source: "test",
     });
@@ -268,7 +293,7 @@ describe("hit commit 边界", () => {
     await createStaticStroke(api, "s1");
 
     await api.eraseData({
-      points: [new Vector(15, 95), new Vector(15, 105), new Vector(25, 105), new Vector(25, 95)],
+      points: [new Vector(15, 100), new Vector(25, 100)],
       radius: 1,
       source: "test",
     });
@@ -421,10 +446,8 @@ describe("撤销", () => {
 
     await api.eraseData({
       points: [
-        new Vector(15, 95),
-        new Vector(15, 105),
-        new Vector(25, 105),
-        new Vector(25, 95),
+        new Vector(15, 100),
+        new Vector(25, 100),
       ],
       radius: 1,
       source: "test",
@@ -552,10 +575,8 @@ describe("重做", () => {
     await createStaticStroke(api, "s1");
     await api.eraseData({
       points: [
-        new Vector(15, 95),
-        new Vector(15, 105),
-        new Vector(25, 105),
-        new Vector(25, 95),
+        new Vector(15, 100),
+        new Vector(25, 100),
       ],
       radius: 1,
       source: "test",
@@ -566,8 +587,16 @@ describe("重做", () => {
 
     expect(api.redo().redone).toBe(true);
     expect(boardCore.getObjectById(splitId)).toBeDefined();
-    expect(boardCore.getObjectById("s1").data.points).toHaveLength(2);
-    expect(boardCore.getObjectById(splitId).data.points).toHaveLength(2);
+    expect(boardCore.getObjectById("s1").data.points).toEqual([
+      { x: 0, y: 100 },
+      { x: 10, y: 100 },
+      { x: 13, y: 100 },
+    ]);
+    expect(boardCore.getObjectById(splitId).data.points).toEqual([
+      { x: 27, y: 100 },
+      { x: 30, y: 100 },
+      { x: 40, y: 100 },
+    ]);
   });
 
   test("无可重做时返回 redone false", async () => {

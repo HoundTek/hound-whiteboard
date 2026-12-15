@@ -1154,8 +1154,14 @@ class BoardApi {
     const correctedChunks = new Set();
     // 世界包围矩形
     const rectOf = (id) => getObjectWorldRect(boardCore.getObjectById(id));
+    const originCoveredChunks = boardCore.getObjectCoverChunks(originId) ?? new Set();
     for (const { chunk, graph, out, in: incoming } of zSnapshot.chunks) {
       let dirty = false;
+      // 回缩后不再覆盖该区块的原对象退出静态图，避免残留幽灵节点被写入层位边记录
+      if (!originCoveredChunks.has(chunk.id) && graph.hasNode(originId)) {
+        graph.deleteNode(originId);
+        dirty = true;
+      }
       // apply 为分裂段默认写入的「置顶」边先清空
       for (const splitId of splitIds) {
         if (graph.hasNode(splitId)) {
@@ -1330,6 +1336,7 @@ class BoardApi {
       const previousWorldRects = new Map();
       const splitRebuilds = [];
       const modifiedInfos = [];
+      const plans = [];
       for (const objectId of candidateIds) {
         const obj = boardCore.getObjectById(objectId);
         if (!obj) continue;
@@ -1342,119 +1349,154 @@ class BoardApi {
         ) {
           continue;
         }
-
         const runs = obj.eraseData(points, radius);
         if (runs == null) continue;
-
-        if (runs.length === 0) {
-          result.deleted.push(objectId);
-          continue;
-        }
-
-        const zSnapshot = this.#captureZRelations(objectId);
-
-        // 切割前快照旧世界范围：输出层按脏区增量更新，
-        // 被擦区域与回缩残端的旧像素要靠旧范围失效才能清理
-        const previousWorldRect = getObjectWorldRect(obj);
-        if (previousWorldRect) {
-          previousWorldRects.set(objectId, previousWorldRect);
-        }
-
-        const beforeErase = obj.serialize();
-        // 内核复合操作通道：擦除回写是切割效果的原子表达，非用户更改，不经活动对象准入
-        this.#applyObjectPatch(obj, { data: { points: runs[0] } });
-        // 记录延迟到层位边重建完毕后统一物化：modify 携带前后层位边，分裂段 add 携带重建后的实际边
-        modifiedInfos.push({ objectId, beforeErase, zSnapshot });
-        result.modified.push(objectId);
-        modifiedStaticObjects.push(obj);
-
-        if (runs.length > 1) {
-          const serialized = obj.serialize();
-          const splitIds = [];
-          for (let i = 1; i < runs.length; i++) {
-            const newObjectId = boardCore.allocateObjectId(source);
-            this.createObject(serialized.type, {
-              id: newObjectId,
-              position: serialized.position,
-              transform: serialized.transform,
-              property: serialized.property,
-              data: { ...serialized.data, points: runs[i] },
-            });
-            splitIds.push(newObjectId);
-            result.created.push(newObjectId);
+        plans.push({ objectId, obj, runs });
+      }
+      const logSizeBefore = boardCore.operationLog.size;
+      const createdIds = [];
+      const appliedModifyInfos = [];
+      try {
+        for (const { objectId, obj, runs } of plans) {
+          if (runs.length === 0) {
+            result.deleted.push(objectId);
+            continue;
           }
-          splitRebuilds.push({ originId: objectId, splitIds, zSnapshot });
-        } else {
-          splitRebuilds.push({ originId: objectId, splitIds: [], zSnapshot });
+          const zSnapshot = this.#captureZRelations(objectId);
+          const previousWorldRect = getObjectWorldRect(obj);
+          if (previousWorldRect) {
+            previousWorldRects.set(objectId, previousWorldRect);
+          }
+          const beforeErase = obj.serialize();
+          // 内核复合操作通道：擦除回写是切割效果的原子表达，非用户更改，不经活动对象准入
+          this.#applyObjectPatch(obj, { data: { points: runs[0] } });
+          // 记录延迟到层位边重建完毕后统一物化：modify 携带前后层位边，分裂段 add 携带重建后的实际边
+          modifiedInfos.push({ objectId, beforeErase, zSnapshot });
+          appliedModifyInfos.push({ objectId, beforeErase });
+          result.modified.push(objectId);
+          modifiedStaticObjects.push(obj);
+
+          if (runs.length > 1) {
+            const serialized = obj.serialize();
+            const splitIds = [];
+            for (let i = 1; i < runs.length; i++) {
+              let newObjectId = boardCore.allocateObjectId(source);
+              while (
+                boardCore.isObjectKnown(newObjectId) ||
+                boardCore.trash.has(newObjectId)
+              ) {
+                newObjectId = boardCore.allocateObjectId(source);
+              }
+              this.createObject(serialized.type, {
+                id: newObjectId,
+                position: serialized.position,
+                transform: serialized.transform,
+                property: serialized.property,
+                data: { ...serialized.data, points: runs[i] },
+              });
+              splitIds.push(newObjectId);
+              createdIds.push(newObjectId);
+              result.created.push(newObjectId);
+            }
+            splitRebuilds.push({ originId: objectId, splitIds, zSnapshot });
+          } else {
+            splitRebuilds.push({ originId: objectId, splitIds: [], zSnapshot });
+          }
         }
-      }
 
-      if (result.deleted.length > 0) {
-        this.deleteObjects(result.deleted, { supraKey });
-      }
-      if (result.created.length > 0) {
-        // 分裂段直接提交静态图（不经 commitObjects）：层位边待分裂重建后才确定，
-        // 记录统一在重建后物化，携带重建后的实际边
-        const splitObjects = result.created
-          .map((id) => boardCore.getObjectById(id))
-          .filter(Boolean);
-        await boardCore.activeObjectManager.apply(new Set(splitObjects));
-      }
-
-      const correctedChunks = new Set();
-      for (const { originId, splitIds, zSnapshot } of splitRebuilds) {
-        for (const chunk of this.#rebuildZRelationsAfterSplit(originId, splitIds, zSnapshot)) {
-          correctedChunks.add(chunk);
+        if (result.created.length > 0) {
+          // 分裂段直接提交静态图（不经 commitObjects）：层位边待分裂重建后才确定，
+          // 记录统一在重建后物化，携带重建后的实际边
+          const splitObjects = result.created
+            .map((id) => boardCore.getObjectById(id))
+            .filter(Boolean);
+          await boardCore.activeObjectManager.apply(new Set(splitObjects));
         }
-      }
 
-      // 层位边重建完毕，统一物化记录：擦除回写（modify，携带前后层位边）+
-      // 分裂段（add，携带提交后的实际层位边），重放/远端凭记录边精确应用
-      const committer = boardCore.hitCommitter;
-      for (const { objectId, beforeErase, zSnapshot } of modifiedInfos) {
-        const obj = boardCore.getObjectById(objectId);
-        if (!obj) continue;
-        committer.commitModify({
-          chunkId: this.#resolveObjectChunkId(objectId),
-          objectId,
-          properties: ["data"],
-          before: beforeErase,
-          after: obj.serialize(),
-          chunks: {
-            before: zSnapshot.chunks.map((entry) => ({
-              chunkId: String(entry.chunk.id),
-              below: [...entry.in],
-              above: [...entry.out],
-            })),
-            after: this.#captureLayerEdges(objectId),
-          },
-          supraKey,
+        const correctedChunks = new Set();
+        for (const { originId, splitIds, zSnapshot } of splitRebuilds) {
+          for (const chunk of this.#rebuildZRelationsAfterSplit(originId, splitIds, zSnapshot)) {
+            correctedChunks.add(chunk);
+          }
+        }
+
+        if (result.deleted.length > 0) {
+          this.deleteObjects(result.deleted, { supraKey });
+        }
+
+        // 层位边重建完毕，统一物化记录：擦除回写（modify，携带前后层位边）+
+        // 分裂段（add，携带提交后的实际层位边），重放/远端凭记录边精确应用
+        const committer = boardCore.hitCommitter;
+        for (const { objectId, beforeErase, zSnapshot } of modifiedInfos) {
+          const obj = boardCore.getObjectById(objectId);
+          if (!obj) continue;
+          committer.commitModify({
+            chunkId: this.#resolveObjectChunkId(objectId),
+            objectId,
+            properties: ["data"],
+            before: beforeErase,
+            after: obj.serialize(),
+            chunks: {
+              before: zSnapshot.chunks.map((entry) => ({
+                chunkId: String(entry.chunk.id),
+                below: [...entry.in],
+                above: [...entry.out],
+              })),
+              after: this.#captureLayerEdges(objectId),
+            },
+            supraKey,
+          });
+        }
+        for (const splitId of result.created) {
+          const obj = boardCore.getObjectById(splitId);
+          if (!obj) continue;
+          committer.commitAdd({
+            chunkId: this.#resolveObjectChunkId(splitId),
+            objectId: splitId,
+            data: obj.serialize(),
+            chunks: this.#captureLayerEdges(splitId),
+            supraKey,
+          });
+          this.#pendingObjectCreations.delete(splitId);
+        }
+
+        this.refreshMaterializedProjection({
+          objectIds: [...new Set([...result.modified, ...result.created, ...result.deleted])],
+          chunkIds: [...boardCore.chunkLoaded.keys()],
         });
-      }
-      for (const splitId of result.created) {
-        const obj = boardCore.getObjectById(splitId);
-        if (!obj) continue;
-        committer.commitAdd({
-          chunkId: this.#resolveObjectChunkId(splitId),
-          objectId: splitId,
-          data: obj.serialize(),
-          chunks: this.#captureLayerEdges(splitId),
-          supraKey,
-        });
-        this.#pendingObjectCreations.delete(splitId);
-      }
 
-      if (correctedChunks.size > 0) {
-        boardCore.aomRenderHooks.requestStaticRender([...correctedChunks]);
+        if (correctedChunks.size > 0) {
+          boardCore.aomRenderHooks.requestStaticRender([...correctedChunks]);
+        }
+        if (modifiedStaticObjects.length > 0) {
+          boardCore.aomRenderHooks.requestStaticRenderForObjects(
+            modifiedStaticObjects,
+            [],
+            previousWorldRects,
+          );
+        }
+      } catch (error) {
+        if (boardCore.operationLog.size === logSizeBefore) {
+          for (const objectId of [...createdIds].reverse()) {
+            const created = boardCore.getObjectById(objectId);
+            if (created && boardCore.activeObjectManager.has(objectId)) {
+              boardCore.activeObjectManager.discard(new Set([created]));
+            }
+            this.#removeObjectEffect(objectId, new Set());
+          }
+          for (const { objectId, beforeErase } of appliedModifyInfos) {
+            const obj = boardCore.getObjectById(objectId);
+            if (!obj) continue;
+            this.#applyObjectPatch(obj, {
+              position: beforeErase.position,
+              transform: beforeErase.transform,
+              property: beforeErase.property,
+              data: beforeErase.data,
+            });
+          }
+        }
+        throw error;
       }
-      if (modifiedStaticObjects.length > 0) {
-        boardCore.aomRenderHooks.requestStaticRenderForObjects(
-          modifiedStaticObjects,
-          [],
-          previousWorldRects,
-        );
-      }
-
     } finally {
       release?.();
     }
@@ -1508,7 +1550,12 @@ class BoardApi {
         .filter((obj) => wasStatic.get(obj.id))
         .map((obj) => [obj.id, this.#chooseSnapshots.get(obj.id)]),
     );
+    const touchedChunks = new Set();
+    for (const obj of committable) this.#collectObjectChunks(obj, touchedChunks);
     await boardCore.activeObjectManager.apply(new Set(committable));
+    for (const obj of committable) {
+      this.#collectObjectChunks(obj, touchedChunks);
+    }
 
     const committer = boardCore.hitCommitter;
     const internalKey =
@@ -1566,6 +1613,10 @@ class BoardApi {
         committer.endSupra(internalKey);
       }
     }
+    this.refreshMaterializedProjection({
+      objectIds: committable.map((obj) => obj.id),
+      chunkIds: [...touchedChunks].map((chunk) => chunk.id),
+    });
     this.#emitActivity(
       "commit",
       committable.map((obj) => obj.id),
@@ -2750,12 +2801,13 @@ class BoardApi {
         return changed;
       }
       if (live) {
+        const previousCoverChunks = new Set(boardCore.getObjectCoverChunks(id) ?? []);
         this.#collectObjectChunks(live, affectedChunks);
         live.property = { ...expected.data.property };
         live.data = {};
         this.#applyObjectPatch(live, expected.data);
         this.#collectObjectChunks(live, affectedChunks);
-        this.#syncObjectChunkMembership(live, affectedChunks);
+        this.#syncObjectChunkMembership(live, affectedChunks, previousCoverChunks);
         if (boardCore.activeObjectManager.isActive(id) && this.#chooseSnapshots.has(id)) {
           this.#chooseSnapshots.set(id, cloneSnapshot(expected.data));
         }
@@ -3235,6 +3287,7 @@ class BoardApi {
    * 同步对象的区块归属（远端修改/逆放跨区块移动时调用）
    * @param {import("../objects/basic-obj.js").BasicObject} obj - 对象实例（补丁已应用）
    * @param {Set<import("../chunk/chunk.js").Chunk>} affectedChunks - 受影响区块集合（输出参数）
+   * @param {Set<number>} [previousCoverChunks] - 补丁前的覆盖区块集合（缺省读当前覆盖索引）
    * @returns {void}
    * @private
    *
@@ -3243,7 +3296,7 @@ class BoardApi {
    * 退出不再覆盖的区块、加入新覆盖的区块（below 取相交节点，与增加对象效果同款）。
    * AOM 成员的归属由 AOM 自己管理，不在此同步。
    */
-  #syncObjectChunkMembership(obj, affectedChunks) {
+  #syncObjectChunkMembership(obj, affectedChunks, previousCoverChunks = null) {
     const boardCore = this.#boardCore;
     if (boardCore.width <= 0 || boardCore.height <= 0) return;
     if (boardCore.activeObjectManager.has(obj.id)) return;
@@ -3255,7 +3308,7 @@ class BoardApi {
       boardCore.height,
     );
     if (next.size === 0) return;
-    const prev = boardCore.getObjectCoverChunks(obj.id) ?? new Set();
+    const prev = previousCoverChunks ?? boardCore.getObjectCoverChunks(obj.id) ?? new Set();
     for (const chunkId of prev) {
       if (next.has(chunkId)) continue;
       const chunk = boardCore.getChunkById(chunkId);

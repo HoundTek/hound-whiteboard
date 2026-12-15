@@ -54,6 +54,34 @@ describe("对象 id 计数兜底", () => {
     expect(boardCore.getObjectIdCounters().demo).toBe(5);
   });
 
+
+  test("启动时按日志中的分裂对象 id 推高 Core 分配器，重开不再撞号", () => {
+    const records = [
+      addRecord(1, "demo/1", null),
+      addRecord(2, "demo/core/3", "demo/op-1"),
+    ];
+    const boardCore = new BoardCore({
+      width: 800,
+      height: 600,
+      source: "demo",
+      hitRecords: records,
+    });
+
+    expect(boardCore.allocateObjectId("demo")).toBe("demo/core/4");
+  });
+
+  test("空来源分裂对象 id 同样推高 Core 分配器", () => {
+    const records = [addRecord(1, "core/2", null)];
+    const boardCore = new BoardCore({
+      width: 800,
+      height: 600,
+      source: "demo",
+      hitRecords: records,
+    });
+
+    expect(boardCore.allocateObjectId("")).toBe("core/3");
+  });
+
   test("注册对象实例推高落后计数", () => {
     const boardCore = new BoardCore({
       width: 800,

@@ -1146,7 +1146,8 @@ class BoardCore {
   /**
    * 从对象 id 提取来源前缀与序号并单调推进计数
    * @description id 形态为 `{source}/{n}` 或 `{source}/core/{n}`，取最后一个斜杠前作为前缀。
-   * 供日志恢复、对象注册等路径兜底：计数不得低于板上已有对象的序号。
+   * 供日志恢复、对象注册等路径兜底：计数不得低于板上已有对象的序号；
+   * `{source}/core/{n}` 同步推进 Core 分裂 id 分配器，避免重开后分配出重复 id。
    * @param {*} objectId - 对象 id
    * @returns {void}
    * @private
@@ -1158,6 +1159,32 @@ class BoardCore {
     const seq = Number(objectId.slice(slash + 1));
     if (!Number.isInteger(seq) || seq <= 0) return;
     this.reportObjectIdCounter(objectId.slice(0, slash), seq);
+    this.#observeCoreIdSequence(objectId, seq);
+  }
+
+  /**
+   * 从分裂对象 id 推进 Core 侧对象 id 分配器
+   * @param {string} objectId - 对象 id
+   * @param {number} seq - 已占用的最大序号
+   * @returns {void}
+   * @private
+   */
+  #observeCoreIdSequence(objectId, seq) {
+    let source;
+    if (objectId.startsWith("core/")) {
+      source = "";
+    } else {
+      const marker = "/core/";
+      const index = objectId.lastIndexOf(marker);
+      if (index <= 0) return;
+      source = objectId.slice(0, index);
+    }
+    let allocator = this.#idAllocatorTable.get(source);
+    if (allocator === undefined) {
+      allocator = new IncrementalIdPool(source ? `${source}/core` : "core");
+      this.#idAllocatorTable.set(source, allocator);
+    }
+    allocator.ensureAbove(seq);
   }
 
   /**

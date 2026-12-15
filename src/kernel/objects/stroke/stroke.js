@@ -11,8 +11,6 @@ import {
   PathRange,
   RectangleRange,
   pointToPolylineDistance,
-  pointToSegmentDistance,
-  segmentSegmentDistance,
 } from "../../range/index.js";
 import { BasicObject } from "../basic-obj.js";
 
@@ -104,6 +102,186 @@ function calculatePointBounds(points) {
 
   if (minX === Infinity) return new RectangleRange(0, 0, 0, 0);
   return new RectangleRange(minX, minY, maxX - minX, maxY - minY);
+}
+
+/**
+ * 几何区间计算浮点误差容忍值
+ * @type {number}
+ */
+const ERASE_GEOMETRY_EPSILON = 1e-9;
+
+/**
+ * 计算线段参数区间与圆盘的交集
+ * @param {{x: number, y: number}} start - 线段起点
+ * @param {{x: number, y: number}} delta - 线段向量
+ * @param {{x: number, y: number}} center - 圆盘圆心
+ * @param {number} radius - 圆盘半径
+ * @returns {?[number, number]} 落在圆盘内的参数区间；无交集时为 null
+ */
+function segmentDiskInterval(start, delta, center, radius) {
+  const a = delta.x * delta.x + delta.y * delta.y;
+  const fx = start.x - center.x;
+  const fy = start.y - center.y;
+  const c = fx * fx + fy * fy - radius * radius;
+  if (a <= ERASE_GEOMETRY_EPSILON) {
+    return c <= ERASE_GEOMETRY_EPSILON ? [0, 1] : null;
+  }
+  const b = 2 * (fx * delta.x + fy * delta.y);
+  const discriminant = b * b - 4 * a * c;
+  if (discriminant < 0) return null;
+  const root = Math.sqrt(Math.max(0, discriminant));
+  const lo = Math.max(0, (-b - root) / (2 * a));
+  const hi = Math.min(1, (-b + root) / (2 * a));
+  if (hi < lo - ERASE_GEOMETRY_EPSILON) return null;
+  return [lo, hi];
+}
+
+/**
+ * 计算线段参数区间内线性量落在指定带内的部分
+ * @param {number} value0 - 参数 0 处的取值
+ * @param {number} value1 - 参数 1 处的取值
+ * @param {number} low - 允许下界
+ * @param {number} high - 允许上界
+ * @returns {?[number, number]} 满足条件的参数区间；无交集时为 null
+ */
+function linearBandInterval(value0, value1, low, high) {
+  if (Math.abs(value1) <= ERASE_GEOMETRY_EPSILON) {
+    return value0 >= low - ERASE_GEOMETRY_EPSILON &&
+      value0 <= high + ERASE_GEOMETRY_EPSILON
+      ? [0, 1]
+      : null;
+  }
+  const first = (low - value0) / value1;
+  const second = (high - value0) / value1;
+  const lo = Math.max(0, Math.min(first, second));
+  const hi = Math.min(1, Math.max(first, second));
+  if (hi < lo - ERASE_GEOMETRY_EPSILON) return null;
+  return [lo, hi];
+}
+
+/**
+ * 计算两段线段的参数交叠区间
+ * @param {?[number, number]} left - 第一段参数区间
+ * @param {?[number, number]} right - 第二段参数区间
+ * @returns {?[number, number]} 交叠后的参数区间；无交集时为 null
+ */
+function intersectIntervals(left, right) {
+  if (left === null || right === null) return null;
+  const lo = Math.max(left[0], right[0]);
+  const hi = Math.min(left[1], right[1]);
+  if (hi < lo - ERASE_GEOMETRY_EPSILON) return null;
+  return [lo, hi];
+}
+
+/**
+ * 计算线段参数区间与 trail 胶囊形的交叠区间
+ * @param {{x: number, y: number}} start - 线段起点
+ * @param {{x: number, y: number}} delta - 线段向量
+ * @param {Array<{x: number, y: number}>} trailPoints - 橡皮轨迹点列
+ * @param {number} radius - 橡皮阈值（世界单位）
+ * @returns {Array<[number, number]>} 合并后的参数区间列表
+ */
+function segmentEraseIntervals(start, delta, trailPoints, radius) {
+  const intervals = [];
+  if (trailPoints.length === 1) {
+    const interval = segmentDiskInterval(start, delta, trailPoints[0], radius);
+    if (interval !== null) intervals.push(interval);
+    return intervals;
+  }
+  for (let i = 1; i < trailPoints.length; i += 1) {
+    const trailStart = trailPoints[i - 1];
+    const trailEnd = trailPoints[i];
+    const startDisk = segmentDiskInterval(start, delta, trailStart, radius);
+    if (startDisk !== null) intervals.push(startDisk);
+    const endDisk = segmentDiskInterval(start, delta, trailEnd, radius);
+    if (endDisk !== null) intervals.push(endDisk);
+    const nx = trailEnd.x - trailStart.x;
+    const ny = trailEnd.y - trailStart.y;
+    const trailLengthSq = nx * nx + ny * ny;
+    if (trailLengthSq <= ERASE_GEOMETRY_EPSILON) continue;
+    const trailLength = Math.sqrt(trailLengthSq);
+    const dx = start.x - trailStart.x;
+    const dy = start.y - trailStart.y;
+    const projectionInterval = linearBandInterval(
+      dx * nx + dy * ny,
+      delta.x * nx + delta.y * ny,
+      0,
+      trailLengthSq,
+    );
+    const cross0 = nx * dy - ny * dx;
+    const cross1 = nx * delta.y - ny * delta.x;
+    const limit = radius * trailLength;
+    const perpendicularInterval = linearBandInterval(
+      cross0,
+      cross1,
+      -limit,
+      limit,
+    );
+    const stripInterval = intersectIntervals(
+      projectionInterval,
+      perpendicularInterval,
+    );
+    if (stripInterval !== null) intervals.push(stripInterval);
+  }
+  return mergeIntervals(intervals);
+}
+
+/**
+ * 合并参数区间列表
+ * @param {Array<[number, number]>} intervals - 原始区间列表
+ * @returns {Array<[number, number]>} 合并重叠或相接后的区间列表
+ */
+function mergeIntervals(intervals) {
+  const sorted = intervals
+    .filter(
+      (interval) =>
+        interval[1] - interval[0] > ERASE_GEOMETRY_EPSILON,
+    )
+    .map((interval) => [
+      Math.max(0, interval[0]),
+      Math.min(1, interval[1]),
+    ])
+    .sort((left, right) => left[0] - right[0]);
+  const merged = [];
+  for (const interval of sorted) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && interval[0] <= last[1] + ERASE_GEOMETRY_EPSILON) {
+      last[1] = Math.max(last[1], interval[1]);
+    } else {
+      merged.push(interval);
+    }
+  }
+  return merged;
+}
+
+/**
+ * 取单位区间中未被擦除区间覆盖的部分
+ * @param {Array<[number, number]>} erased - 已擦除参数区间列表
+ * @returns {Array<[number, number]>} 保留参数区间列表
+ */
+function survivingIntervals(erased) {
+  const surviving = [];
+  let cursor = 0;
+  for (const [lo, hi] of erased) {
+    if (lo > cursor + ERASE_GEOMETRY_EPSILON) surviving.push([cursor, lo]);
+    cursor = Math.max(cursor, hi);
+  }
+  if (cursor < 1 - ERASE_GEOMETRY_EPSILON) surviving.push([cursor, 1]);
+  return surviving;
+}
+
+/**
+ * 在两点之间线性插值
+ * @param {{x: number, y: number}} start - 起点
+ * @param {{x: number, y: number}} end - 终点
+ * @param {number} t - 插值参数
+ * @returns {{x: number, y: number}} 插值点
+ */
+function interpolatePoint(start, end, t) {
+  return {
+    x: start.x + (end.x - start.x) * t,
+    y: start.y + (end.y - start.y) * t,
+  };
 }
 
 /**
@@ -218,11 +396,10 @@ class StrokeObject extends BasicObject {
 
   /**
    * 按橡皮轨迹擦除笔画点段
-   * @description
-   * 逐线段判定笔画是否与轨迹相交，阈值 = 橡皮半径 + 笔画世界宽度的一半
+   * @description 按胶囊形擦除区域精确裁剪每条线段：阈值 = 橡皮半径 + 笔画世界宽度的一半
    * （宽度随 transform 缩放，按 sqrt(|det|) 折算到世界坐标）。
-   * 被擦线段移除后，极大连续未擦线段链聚合为剩余点段返回；
-   * 返回值为 data.points 的局部坐标切片，可直接写回。
+   * 仅移除线段真正落入擦除区域的部分，切割边界以插值点写入；
+   * 保留的极大连续未擦线段链聚合为剩余点段返回，未移动的原顶点直接复用原对象。
    * @override
    * @param {Array<{x: number, y: number}>} trailPoints - 橡皮轨迹点列（世界坐标）
    * @param {number} radius - 橡皮半径（世界单位）
@@ -245,8 +422,8 @@ class StrokeObject extends BasicObject {
     const scale = Math.sqrt(Math.abs(this.transform.det()));
     const threshold = radius + (this.property.width * scale) / 2;
 
-    // 逐点变换到世界坐标，与 data.points 保持索引对应：
-    // 橡皮擦按相邻点线段判定并直接写回 data.points，点列不得增删
+    // 逐点变换到世界坐标，与 data.points 保持索引对应；
+    // 裁剪边界按同一线性参数映射回局部坐标写回
     const worldPoints = localPoints.map((point) => {
       const transformed = Vector.mulMatrix(this.transform, point);
       return new Vector(
@@ -261,59 +438,74 @@ class StrokeObject extends BasicObject {
         : null;
     }
 
-    const isSegmentErased = (start, end) => {
-      if (trailPoints.length === 1) {
-        return (
-          pointToSegmentDistance(trailPoints[0], start, end) <= threshold
-        );
+    const runs = [];
+    let currentRun = null;
+    let hasErased = false;
+    for (let i = 0; i < pointCount - 1; i += 1) {
+      const worldStart = worldPoints[i];
+      const worldEnd = worldPoints[i + 1];
+      const delta = {
+        x: worldEnd.x - worldStart.x,
+        y: worldEnd.y - worldStart.y,
+      };
+      const erased = segmentEraseIntervals(
+        worldStart,
+        delta,
+        trailPoints,
+        threshold,
+      );
+      if (erased.length === 0) {
+        const start = localPoints[i];
+        const end = localPoints[i + 1];
+        if (currentRun !== null) {
+          currentRun.push(end);
+        } else {
+          currentRun = [start, end];
+        }
+        continue;
       }
-      for (let i = 1; i < trailPoints.length; i++) {
-        if (
-          segmentSegmentDistance(
-            start,
-            end,
-            trailPoints[i - 1],
-            trailPoints[i],
-          ) <= threshold
-        ) {
-          return true;
+      hasErased = true;
+      const surviving = survivingIntervals(erased);
+      if (surviving.length === 0) {
+        if (currentRun !== null) {
+          runs.push(currentRun);
+          currentRun = null;
+        }
+        continue;
+      }
+      for (const [startT, endT] of surviving) {
+        const start =
+          startT <= ERASE_GEOMETRY_EPSILON
+            ? localPoints[i]
+            : interpolatePoint(localPoints[i], localPoints[i + 1], startT);
+        const end =
+          endT >= 1 - ERASE_GEOMETRY_EPSILON
+            ? localPoints[i + 1]
+            : interpolatePoint(localPoints[i], localPoints[i + 1], endT);
+        if (startT <= ERASE_GEOMETRY_EPSILON && currentRun !== null) {
+          if (currentRun[currentRun.length - 1] !== start) {
+            currentRun.push(start);
+          }
+          currentRun.push(end);
+        } else {
+          if (currentRun !== null) {
+            runs.push(currentRun);
+          }
+          currentRun = [start, end];
+        }
+        if (endT < 1 - ERASE_GEOMETRY_EPSILON) {
+          runs.push(currentRun);
+          currentRun = null;
         }
       }
-      return false;
-    };
-
-    const segmentCount = pointCount - 1;
-    const erasedSegments = new Array(segmentCount).fill(false);
-    let hasErased = false;
-    for (let i = 0; i < segmentCount; i++) {
-      if (isSegmentErased(worldPoints[i], worldPoints[i + 1])) {
-        erasedSegments[i] = true;
-        hasErased = true;
-      }
     }
+    if (currentRun !== null) runs.push(currentRun);
 
     if (!hasErased) {
       return null;
     }
-
-    // 孤立点（相邻线段全被擦）不属于任何链，自然被丢弃
-    const runs = [];
-    let runStart = -1;
-    for (let i = 0; i < segmentCount; i++) {
-      if (!erasedSegments[i]) {
-        if (runStart === -1) runStart = i;
-      } else if (runStart !== -1) {
-        runs.push(localPoints.slice(runStart, i + 1));
-        runStart = -1;
-      }
-    }
-    if (runStart !== -1) {
-      runs.push(localPoints.slice(runStart, segmentCount + 1));
-    }
-
     return runs;
   }
-
   getRange() {
     return this.getWorldPathRange();
   }
