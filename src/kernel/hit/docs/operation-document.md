@@ -45,7 +45,7 @@ flowchart LR
 - `unchoose-object`：记录退出选择及提交边；discard 型额外携带 `restore`。
 - `restore-version`：在当前写入位置追加完整纯数据基线，包含 `targetVersionId` 与对象、trash、静态图快照。
 
-对象修改采用全量快照的记录级 LWW，不做属性级 OT 合并。层位边按记录应用；记录之外的相交对象按先后关系缝合，反向主张由操作全序后者覆盖。
+对象修改采用全量快照的记录级 LWW，不做属性级 OT 合并。层位边按记录应用；记录之外的相交对象按先后关系缝合，反向主张由操作全序后者覆盖。层位边 chunks 统一经 `normalizeLayerEdgeChunks` 归一化后再写入记录与投影。
 
 ### 历史控制操作
 

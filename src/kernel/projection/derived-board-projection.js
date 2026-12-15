@@ -17,29 +17,7 @@ import { canonicalJson } from "../utils/canonical-json.js";
 import { DerivedLayerProjection } from "./derived-layer-projection.js";
 import { PersistentDirectedGraph } from "../utils/persistent-directed-graph.js";
 import { PersistentMap } from "../utils/persistent-map.js";
-
-/**
- * 将快照补丁合并到纯数据快照
- * @param {Object} snapshot - 原快照
- * @param {Object} patch - 快照补丁
- * @returns {Object} 新快照
- * @private
- */
-function patchSnapshot(snapshot, patch) {
-  const next = { ...snapshot };
-  if (patch.position != null) next.position = { ...patch.position };
-  if (patch.transform != null) next.transform = { ...patch.transform };
-  if (patch.property != null) next.property = { ...snapshot.property, ...patch.property };
-  if (patch.data != null) next.data = { ...snapshot.data, ...patch.data };
-  if (typeof patch.append?.key === "string") {
-    const key = patch.append.key;
-    next.data = {
-      ...next.data,
-      [key]: [...(next.data[key] ?? []), ...(patch.append.items ?? [])],
-    };
-  }
-  return next;
-}
+import { applySnapshotPatch } from "../objects/object-patch.js";
 
 /**
  * 白板应然投影
@@ -436,7 +414,7 @@ class DerivedBoardProjection {
         if (this.#objects.has(payload.objectId)) {
           this.#objects = this.#objects.set(
             payload.objectId,
-            patchSnapshot(this.#objects.get(payload.objectId), payload.after),
+            applySnapshotPatch(this.#objects.get(payload.objectId), payload.after),
           );
           this.#syncObject(payload.objectId);
         } else if (this.#trash.has(payload.objectId)) {
@@ -465,7 +443,7 @@ class DerivedBoardProjection {
         if (record.discard === true && payload.restore !== undefined && this.#objects.has(payload.objectId)) {
           this.#objects = this.#objects.set(
             payload.objectId,
-            patchSnapshot(this.#objects.get(payload.objectId), payload.restore),
+            applySnapshotPatch(this.#objects.get(payload.objectId), payload.restore),
           );
           this.#syncObject(payload.objectId);
         }
@@ -492,7 +470,7 @@ class DerivedBoardProjection {
         if (this.#objects.has(payload.objectId)) {
           this.#objects = this.#objects.set(
             payload.objectId,
-            patchSnapshot(this.#objects.get(payload.objectId), payload.before),
+            applySnapshotPatch(this.#objects.get(payload.objectId), payload.before),
           );
           this.#syncObject(payload.objectId);
         } else if (this.#trash.has(payload.objectId)) {

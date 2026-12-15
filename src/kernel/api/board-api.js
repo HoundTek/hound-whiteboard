@@ -11,6 +11,10 @@
 
 import { deserialize } from "../objects/object-deserializer.js";
 import {
+  applyObjectPatchOperations,
+  diffObjectPatchFields,
+} from "../objects/object-patch.js";
+import {
   ObjectValidationError,
   validateObjectProps,
 } from "../objects/object-validation.js";
@@ -595,9 +599,7 @@ class BoardApi {
    * @private
    */
   #diffProperties(before, after) {
-    return ["position", "transform", "property", "data"].filter(
-      (key) => JSON.stringify(before?.[key]) !== JSON.stringify(after?.[key]),
-    );
+    return diffObjectPatchFields(before, after);
   }
 
   /**
@@ -673,23 +675,25 @@ class BoardApi {
    */
   #applyObjectPatch(obj, patch) {
     const boardCore = this.#boardCore;
-    if (patch.position != null) {
-      obj.position = new Vector(patch.position.x, patch.position.y);
-    }
-    if (patch.transform != null) {
-      const { a, b, c, d } = patch.transform;
-      obj.setTransform(new Matrix(a, b, c, d));
-    }
-    if (patch.property != null) {
-      obj.setProperty(patch.property);
-    }
-    if (patch.data != null) {
-      obj.setData(patch.data);
-    }
-    if (typeof patch.append?.key === "string") {
-      // 列表增量追加（创建手势逐点追点走 amend 的载体）
-      obj.appendListItem(patch.append.key, ...(patch.append.items ?? []));
-    }
+    applyObjectPatchOperations(patch, {
+      setPosition(position) {
+        obj.position = new Vector(position.x, position.y);
+      },
+      setTransform(transform) {
+        const { a, b, c, d } = transform;
+        obj.setTransform(new Matrix(a, b, c, d));
+      },
+      mergeProperty(property) {
+        obj.setProperty(property);
+      },
+      mergeData(data) {
+        obj.setData(data);
+      },
+      appendList(key, items) {
+        // 列表增量追加（创建手势逐点追点走 amend 的载体）
+        obj.appendListItem(key, ...items);
+      },
+    });
     this.#syncObjectCoverChunks(obj);
     boardCore.aomRenderHooks.requestActiveRender([obj]);
   }

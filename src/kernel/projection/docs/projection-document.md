@@ -46,7 +46,7 @@ OperationLog
 
 ## 层序口径
 
-层序投影复用记录边覆盖、记录外相交缝合与删除恢复规则。choose 正放是提取；需要在几何变化后重放其历史边时，使用与撤销 choose 相同的基线恢复路径。unchoose 按提交边写回。
+层序投影复用记录边覆盖、记录外相交缝合与删除恢复规则；记录边重写与缝合核心由 `kernel/board/layer-edges.js` 共享提供，层位边 chunks 归一化由 `hit/operation.js` 的 `normalizeLayerEdgeChunks` 统一提供。choose 正放是提取；需要在几何变化后重放其历史边时，使用与撤销 choose 相同的基线恢复路径。unchoose 按提交边写回。
 
 `layerHash` / `derivedLayerHash` 的叶子包含排序后的静态图节点与有向边，空图不形成叶子。层序分歧独立于对象 `stateHash` 发现，可以只修一条错误边而不重写对象数据。
 
