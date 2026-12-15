@@ -25,7 +25,7 @@ describe("ActiveObjectManager/basic", () => {
   });
 
   describe("活动层刷新", () => {
-    test("add 与 discard 应通过 renderHooks 触发刷新", () => {
+    test("add 只触发活动层刷新，discard 触发活动与静态层刷新", () => {
       const requestActiveRender = jest.fn();
       const requestStaticRenderForObjects = jest.fn();
       const renderHooks = {
@@ -42,7 +42,7 @@ describe("ActiveObjectManager/basic", () => {
       aom.add(new Set([stroke]));
       expect(requestActiveRender).toHaveBeenCalledTimes(1);
       expect(requestActiveRender).toHaveBeenNthCalledWith(1, [stroke]);
-      expect(requestStaticRenderForObjects).toHaveBeenCalledTimes(1);
+      expect(requestStaticRenderForObjects).not.toHaveBeenCalled();
 
       // discard again: 第二次 flush 和 live render
       requestActiveRender.mockClear();

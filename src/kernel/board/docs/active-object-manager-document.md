@@ -206,9 +206,6 @@ AOM 当前通过 `renderHooks` 发起渲染请求：
 2. 创建新的顶层活动层
 3. 调用 `requestActiveRender()`
 
-> [!NOTE]
-> 当前实现在此步骤也调用了 `requestStaticRenderForObjects()`，但由于对象此前从未进入静态图，base 层无对应像素需要隐藏，该调用是多余的。[todo] 移除。
-
 ### `pickup(startFrom)`
 
 （`choose` 的内置步骤，不在 AOM 公开接口列表中）

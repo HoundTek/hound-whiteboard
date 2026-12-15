@@ -1249,7 +1249,6 @@ class ActiveObjectManager {
     }
 
     this.insertLayerToTop(newLayer);
-    this.requestStaticRenderForObjects(newObjectEntries);
     this.requestActiveRender(newObjectEntries);
     return newLayer;
   }
