@@ -94,6 +94,32 @@ describe("HistoryGraph", () => {
     expect(right.historyHash).toBe(left.historyHash);
   });
 
+  test("同 id 不同父列表与操作集根均被拒绝且不污染图", () => {
+    const graph = new HistoryGraph();
+    const base = { id: "a/op-1", parentIds: [], sourceWatermark: { a: 1 } };
+    graph.addVersion(base);
+    const other = { id: "x/op-1", parentIds: [], sourceWatermark: { x: 1 } };
+    graph.addVersion(other);
+
+    expect(() => graph.applyRecord({
+      id: "a/op-1",
+      parentIds: ["x/op-1"],
+      operationSetRoot: null,
+    })).toThrow("父列表冲突");
+    expect(() => graph.applyRecord({
+      id: "a/op-1",
+      parentIds: [],
+      operationSetRoot: "bad-root",
+    })).toThrow("操作集根不匹配");
+    expect(graph.getVersion("a/op-1").parentIds).toEqual([]);
+    expect(graph.historyHash).toBe((() => {
+      const expected = new HistoryGraph();
+      expected.addVersion(base);
+      expected.addVersion(other);
+      return expected.historyHash;
+    })());
+  });
+
   test("父版本缺失时拒绝落地", () => {
     const graph = new HistoryGraph();
     expect(() => graph.addVersion({

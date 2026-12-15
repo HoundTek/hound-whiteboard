@@ -2,8 +2,17 @@
 
 import { BoardCore } from "../../board/board-core.js";
 import { BoardApi } from "../../api/board-api.js";
+import { OperationLog } from "../operation-log.js";
 import { PersistentOperationSet } from "../operation-set.js";
 import { HistoryProjection } from "../history-projection.js";
+import {
+  createAddObjectOperation,
+  createBranchGroupOperation,
+  createChooseObjectOperation,
+  createDeleteObjectOperation,
+  createRedoOperation,
+  createUndoOperation,
+} from "../operation.js";
 
 /**
  * 创建白板端
@@ -86,6 +95,159 @@ describe("HistoryProjection", () => {
     expect(changed.getObject("a/2").data.position.x).toBe(250);
     expect(changed.getObject("a/1").data).toBe(baseProjection.getObject("a/1").data);
     expect(changed.getObject("a/3").data).toBe(baseProjection.getObject("a/3").data);
+  });
+
+  test("日志预先加载后增量投影会为新增视图记录补建索引", () => {
+    const log = new OperationLog();
+    const makeData = (id) => ({
+      type: "StrokeObject",
+      id,
+      position: { x: 0, y: 0 },
+      transform: { a: 1, b: 0, c: 0, d: 1 },
+      property: { width: 2 },
+      data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+    });
+    const add = (id, source, time, parentIds, objectId, groupId = "main") =>
+      createAddObjectOperation({
+        id,
+        source,
+        time,
+        parentIds,
+        parentId: parentIds[0] ?? null,
+        groupId,
+        chunkId: "1",
+        objectId,
+        data: makeData(objectId),
+      });
+    const records = [
+      add("a/op-1", "a", 1, [], "a/1"),
+      add("b/op-1", "b", 2, ["a/op-1"], "b/1"),
+      createBranchGroupOperation({
+        id: "a/op-2",
+        source: "a",
+        time: 3,
+        parentIds: ["a/op-1"],
+        parentId: "a/op-1",
+        groupId: "group:a/op-2",
+        originGroupId: "main",
+        targetVersionId: "a/op-1",
+      }),
+      add("a/op-3", "a", 4, ["a/op-2"], "a/2", "group:a/op-2"),
+    ];
+    for (const record of records) {
+      expect(log.append(record)).toEqual([]);
+    }
+    let featureSet = new PersistentOperationSet();
+    for (const id of ["a/op-1", "a/op-2", "a/op-3"]) {
+      featureSet = featureSet.add(id);
+    }
+    const incoming = featureSet.add("b/op-1");
+    const history = new HistoryProjection({ log, width: 800, height: 600 });
+    history.project(featureSet);
+
+    const changed = history.projectChangedObjects({ operationSet: featureSet }, incoming);
+    const full = new HistoryProjection({ log, width: 800, height: 600 }).project(incoming);
+
+    expect(changed.stateHash).toBe(full.stateHash);
+    expect(changed.layerHash).toBe(full.layerHash);
+    expect(changed.getObject("b/1").location).toBe("objects");
+  });
+
+  test("Redo 洗刷判定使用 Undo 与 Redo 之间的完整工作时间线", () => {
+    const log = new OperationLog();
+    const makeData = (id, x = 0) => ({
+      type: "StrokeObject",
+      id,
+      position: { x, y: 0 },
+      transform: { a: 1, b: 0, c: 0, d: 1 },
+      property: { width: 2 },
+      data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+    });
+    const records = [
+      createAddObjectOperation({
+        id: "a/op-1", source: "a", time: 1, parentIds: [], parentId: null,
+        chunkId: "1", objectId: "a/1", data: makeData("a/1"),
+      }),
+      createUndoOperation({
+        id: "a/op-2", source: "a", time: 2, parentIds: ["a/op-1"], parentId: "a/op-1",
+        targetOperationIds: ["a/op-1"],
+      }),
+      createAddObjectOperation({
+        id: "a/op-3", source: "a", time: 3, parentIds: ["a/op-2"], parentId: "a/op-2",
+        chunkId: "1", objectId: "a/2", data: makeData("a/2"),
+      }),
+      createRedoOperation({
+        id: "a/op-4", source: "a", time: 4, parentIds: ["a/op-3"], parentId: "a/op-3",
+        targetUndoId: "a/op-2",
+      }),
+      createAddObjectOperation({
+        id: "a/op-5", source: "a", time: 5, parentIds: ["a/op-4"], parentId: "a/op-4",
+        chunkId: "1", objectId: "a/3", data: makeData("a/3"),
+      }),
+      createChooseObjectOperation({
+        id: "b/op-1", source: "b", time: 6, parentIds: ["a/op-5"], parentId: "a/op-5",
+        chunkId: "1", objectId: "a/1",
+      }),
+    ];
+    for (const record of records) {
+      expect(log.append(record)).toEqual([]);
+    }
+    let baseSet = new PersistentOperationSet();
+    for (const record of records.slice(0, 5)) baseSet = baseSet.add(record.id);
+    const incoming = baseSet.add(records[5].id);
+    const history = new HistoryProjection({ log, width: 800, height: 600 });
+    history.project(baseSet);
+
+    const changed = history.projectChangedObjects({ operationSet: baseSet }, incoming);
+    const full = new HistoryProjection({ log, width: 800, height: 600 }).project(incoming);
+
+    expect(changed.stateHash).toBe(full.stateHash);
+    expect(changed.layerHash).toBe(full.layerHash);
+    expect(changed.getObject("a/1").location).toBe("absent");
+  });
+
+  test("撤销删除时增量层序与全量重建一致", () => {
+    const log = new OperationLog();
+    const makeData = (id) => ({
+      type: "StrokeObject",
+      id,
+      position: { x: 0, y: 0 },
+      transform: { a: 1, b: 0, c: 0, d: 1 },
+      property: { width: 2 },
+      data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+    });
+    const records = [
+      createAddObjectOperation({
+        id: "a/op-1", source: "a", time: 1, parentIds: [], parentId: null,
+        chunkId: "1", objectId: "a/1", data: makeData("a/1"),
+      }),
+      createAddObjectOperation({
+        id: "a/op-2", source: "a", time: 2, parentIds: ["a/op-1"], parentId: "a/op-1",
+        chunkId: "1", objectId: "a/2", data: makeData("a/2"),
+      }),
+      createDeleteObjectOperation({
+        id: "a/op-3", source: "a", time: 3, parentIds: ["a/op-2"], parentId: "a/op-2",
+        chunkId: "1", objectId: "a/1", data: makeData("a/1"), chunks: [],
+      }),
+      createUndoOperation({
+        id: "a/op-4", source: "a", time: 4, parentIds: ["a/op-3"], parentId: "a/op-3",
+        targetOperationIds: ["a/op-3"],
+      }),
+    ];
+    for (const record of records) {
+      expect(log.append(record)).toEqual([]);
+    }
+    let baseSet = new PersistentOperationSet();
+    for (const record of records.slice(0, 3)) baseSet = baseSet.add(record.id);
+    const incoming = baseSet.add(records[3].id);
+    const history = new HistoryProjection({ log, width: 800, height: 600 });
+    history.project(baseSet);
+
+    const changed = history.projectChangedObjects({ operationSet: baseSet }, incoming);
+    const full = new HistoryProjection({ log, width: 800, height: 600 }).project(incoming);
+
+    expect(changed.stateHash).toBe(full.stateHash);
+    expect(changed.layerHash).toBe(full.layerHash);
   });
 
   test("Redo 与同源工作洗刷均按完整操作集求值", async () => {

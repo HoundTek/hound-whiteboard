@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { BoardCore } from "../../board/board-core.js";
+import { HistoryProjection } from "../../hit/history-projection.js";
 import { INITIAL_VERSION_ID } from "../../hit/operation.js";
 import { BoardApi } from "../board-api.js";
 
@@ -505,6 +506,39 @@ describe("历史版本预览、分支与恢复", () => {
     expect(b.api.queryLayerHash()).toBe(a.api.queryLayerHash());
     expect(b.api.queryDerivedLayerHash()).toBe(a.api.queryDerivedLayerHash());
     expect(b.api.queryHistoryHash()).toBe(a.api.queryHistoryHash());
+  });
+
+  test("冷加载含异组记录后 merge 增量投影包含完整异组对象", async () => {
+    const a = createEnd("a");
+    const b = createEnd("b");
+    await createStroke(a.api, "a/base");
+    await a.api.createGroup();
+    await createStroke(a.api, "a/feature");
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await createStroke(b.api, "b/main");
+
+    const reopenedCore = new BoardCore({
+      width: 800,
+      height: 600,
+      source: "reopen",
+      hitRecords: b.boardCore.operationLog.toJSON(),
+    });
+    const api = new BoardApi(reopenedCore);
+    const merge = await api.mergeVersions(["a/op-3"]);
+
+    expect(merge.parentIds).toEqual(["a/op-3", "b/op-1"]);
+    expect(reopenedCore.getObjectById("a/base")).toBeDefined();
+    expect(reopenedCore.getObjectById("a/feature")).toBeDefined();
+    expect(reopenedCore.getObjectById("b/main")).toBeDefined();
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+    const full = new HistoryProjection({
+      log: reopenedCore.operationLog,
+      width: 800,
+      height: 600,
+    }).project(reopenedCore.historyGraph.getOperationSet(merge.mergeId));
+    expect(api.queryDerivedStateHash()).toBe(full.stateHash);
+    expect(api.queryDerivedLayerHash()).toBe(full.layerHash);
   });
 
   test("createGroup 后异组记录不推进当前视图", async () => {

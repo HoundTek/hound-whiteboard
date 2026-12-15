@@ -88,7 +88,7 @@ class HistoryProjection {
 
   /**
    * operationSetRoot 到投影分析的缓存
-   * @type {Map<string, {projection: DerivedBoardProjection, latestWorkBySource: Map<string, Object>}>}
+   * @type {Map<string, {projection: DerivedBoardProjection, workBySource: Map<string, Object[]>}>}
    * @private
    */
   #analysisCache = new Map();
@@ -128,22 +128,26 @@ class HistoryProjection {
   projectChangedObjects(baseVersion, incomingSet, { onLayerObjects } = {}) {
     const reindexedIds = new Set(this.#pendingReindexedIds);
     this.#pendingReindexedIds.clear();
+    for (const id of this.#ensureIndexed(incomingSet)) reindexedIds.add(id);
     const baseSet = baseVersion.operationSet;
     const baseAnalysis = this.#analysisFor(baseSet);
-    const latestWorkBySource = new Map(baseAnalysis.latestWorkBySource);
+    const workBySource = new Map(
+      [...baseAnalysis.workBySource].map(([source, works]) => [source, [...works]]),
+    );
     const objectIds = new Set();
     const incomingRecords = [];
     for (const id of incomingSet.difference(baseSet)) {
       const record = this.#log.get(id);
       if (!record) continue;
       incomingRecords.push(record);
-      this.#collectObjectsForWork(latestWorkBySource, record);
+      this.#collectObjectsForWork(workBySource, record);
       for (const objectId of this.#objectIdsForRecord(record)) objectIds.add(objectId);
     }
     for (const id of reindexedIds) {
       const record = this.#log.get(id);
       if (!record) continue;
       incomingRecords.push(record);
+      this.#collectObjectsForWork(workBySource, record);
       for (const objectId of this.#objectIdsForRecord(record)) objectIds.add(objectId);
     }
     const crossesRestoreBaseline = baseAnalysis.latestRestore !== null && incomingRecords
@@ -161,22 +165,26 @@ class HistoryProjection {
       objectIds,
       baseSet,
       incomingSet,
-      baseAnalysis.latestWorkBySource,
-      latestWorkBySource,
+      baseAnalysis.workBySource,
+      workBySource,
     );
-    if ([...layerTransition.removed, ...layerTransition.added, ...layerTransition.remaining]
-      .some((record) => record.type === OPERATION_TYPES.RESTORE_VERSION)) {
+    if (
+      [...layerTransition.removed, ...layerTransition.added, ...layerTransition.remaining]
+        .some((record) => record.type === OPERATION_TYPES.RESTORE_VERSION) ||
+      layerTransition.removed.length > 0 ||
+      layerTransition.remaining.length > 0
+    ) {
       return this.#analysisFor(incomingSet).projection;
     }
     const result = baseAnalysis.projection.clone();
     for (const objectId of stateObjectIds) {
-      result.replaceObject(objectId, this.#analysisForObject(objectId, incomingSet, latestWorkBySource));
+      result.replaceObject(objectId, this.#analysisForObject(objectId, incomingSet, workBySource));
     }
     result.applyLayerTransition(layerTransition);
     const spatialIndex = result.getSpatialIndex();
     this.#cacheAnalysis(incomingSet.rootHash, {
       projection: result,
-      latestWorkBySource,
+      workBySource,
       spatialIndex,
       latestRestore: baseAnalysis.latestRestore,
     });
@@ -248,12 +256,12 @@ class HistoryProjection {
    * @param {Set<string>} objectIds - 受影响对象 id
    * @param {PersistentOperationSet} baseSet - 基准操作集合
    * @param {PersistentOperationSet} incomingSet - 合并操作集合
-   * @param {Map<string, Object>} baseWorkBySource - 基准来源工作索引
-   * @param {Map<string, Object>} latestWorkBySource - 合并非源工作索引
+   * @param {Map<string, Object[]>} baseWorkBySource - 基准来源工作记录索引
+   * @param {Map<string, Object[]>} workBySource - 合并来源工作记录索引
    * @returns {{removed: Object[], added: Object[], remaining: Object[], baseLocations: Map<string, "objects"|"trash"|"absent">}} 层序过渡与基准对象位置
    * @private
    */
-  #layerTransitionsForObjects(objectIds, baseSet, incomingSet, baseWorkBySource, latestWorkBySource) {
+  #layerTransitionsForObjects(objectIds, baseSet, incomingSet, baseWorkBySource, workBySource) {
     const removed = [];
     const added = [];
     const remaining = [];
@@ -266,7 +274,7 @@ class HistoryProjection {
         if (incomingSet.has(id)) incomingEvents = incomingEvents.add(id);
       }
       const baseActive = resolveOperationActivation(baseEvents, this.#log, baseWorkBySource);
-      const incomingActive = resolveOperationActivation(incomingEvents, this.#log, latestWorkBySource);
+      const incomingActive = resolveOperationActivation(incomingEvents, this.#log, workBySource);
       for (const id of incomingEvents.ids()) {
         const record = this.#log.get(id);
         if (!record) continue;
@@ -315,7 +323,7 @@ class HistoryProjection {
   /**
    * 取得或创建完整版本分析
    * @param {PersistentOperationSet} operationSet - 操作集合
-   * @returns {{projection: DerivedBoardProjection, latestWorkBySource: Map<string, Object>}} 分析结果
+   * @returns {{projection: DerivedBoardProjection, workBySource: Map<string, Object[]>}} 分析结果
    * @private
    */
   #analysisFor(operationSet) {
@@ -329,13 +337,13 @@ class HistoryProjection {
     );
     const projection = new DerivedBoardProjection({ width: this.#width, height: this.#height });
     projection.rebuild(activeRecords);
-    const latestWorkBySource = new Map();
-    for (const record of records) this.#collectObjectsForWork(latestWorkBySource, record);
+    const workBySource = new Map();
+    for (const record of records) this.#collectObjectsForWork(workBySource, record);
     const spatialIndex = projection.getSpatialIndex();
     const latestRestore = activeRecords
       .filter((record) => record.type === OPERATION_TYPES.RESTORE_VERSION)
       .at(-1) ?? null;
-    const analysis = { projection, latestWorkBySource, spatialIndex, latestRestore };
+    const analysis = { projection, workBySource, spatialIndex, latestRestore };
     this.#cacheAnalysis(operationSet.rootHash, analysis);
     return analysis;
   }
@@ -344,16 +352,16 @@ class HistoryProjection {
    * 计算单个对象的最终投影
    * @param {string} objectId - 对象 id
    * @param {PersistentOperationSet} operationSet - 操作集合
-   * @param {Map<string, Object>} latestWorkBySource - 各来源最新对象工作
+   * @param {Map<string, Object[]>} workBySource - 各来源工作记录索引
    * @returns {Object} 对象投影
    * @private
    */
-  #analysisForObject(objectId, operationSet, latestWorkBySource) {
+  #analysisForObject(objectId, operationSet, workBySource) {
     let events = new PersistentOperationSet();
     for (const id of this.#byObject.get(objectId) ?? []) {
       if (operationSet.has(id)) events = events.add(id);
     }
-    const active = resolveOperationActivation(events, this.#log, latestWorkBySource);
+    const active = resolveOperationActivation(events, this.#log, workBySource);
     const records = events.ids()
       .map((id) => this.#log.get(id))
       .filter(Boolean)
@@ -372,16 +380,16 @@ class HistoryProjection {
    * 重算单个区块的静态图
    * @param {number} chunkId - 区块 id
    * @param {PersistentOperationSet} operationSet - 操作集合
-   * @param {Map<string, Object>} latestWorkBySource - 各来源最新对象工作
+   * @param {Map<string, Object[]>} workBySource - 各来源工作记录索引
    * @returns {import("../utils/directed-graph.js").DirectedGraph|undefined} 静态图
    * @private
    */
-  #analysisForChunk(chunkId, operationSet, latestWorkBySource) {
+  #analysisForChunk(chunkId, operationSet, workBySource) {
     let events = new PersistentOperationSet();
     for (const id of this.#byChunk.get(chunkId) ?? []) {
       if (operationSet.has(id)) events = events.add(id);
     }
-    const active = resolveOperationActivation(events, this.#log, latestWorkBySource);
+    const active = resolveOperationActivation(events, this.#log, workBySource);
     const records = events.ids()
       .map((id) => this.#log.get(id))
       .filter(Boolean)
@@ -390,7 +398,7 @@ class HistoryProjection {
     const projection = new DerivedBoardProjection({
       width: this.#width,
       height: this.#height,
-      getSnapshot: (objectId) => this.#analysisForObject(objectId, operationSet, latestWorkBySource).data,
+      getSnapshot: (objectId) => this.#analysisForObject(objectId, operationSet, workBySource).data,
     });
     projection.rebuild(records);
     return projection.getGraph(chunkId);
@@ -409,7 +417,7 @@ class HistoryProjection {
   /**
    * 缓存版本分析
    * @param {string} rootHash - 操作集根哈希
-   * @param {{projection: DerivedBoardProjection, latestWorkBySource: Map<string, Object>}} analysis - 分析结果
+   * @param {{projection: DerivedBoardProjection, workBySource: Map<string, Object[]>}} analysis - 分析结果
    * @returns {void}
    * @private
    */
@@ -602,18 +610,39 @@ class HistoryProjection {
   }
 
   /**
-   * 更新各来源最新对象工作
-   * @param {Map<string, Object>} latestWorkBySource - 工作索引
+   * 记录各来源白板操作的工作时间线
+   * @param {Map<string, Object[]>} workBySource - 来源到按记录全序排列的工作记录列表
    * @param {Object} record - 操作记录
    * @returns {void}
    * @private
    */
-  #collectObjectsForWork(latestWorkBySource, record) {
+  #collectObjectsForWork(workBySource, record) {
     if (!WHITEBOARD_OPERATION_TYPES.includes(record.type)) return;
-    const previous = latestWorkBySource.get(record.source);
-    if (previous === undefined || compareRecords(previous, record) < 0) {
-      latestWorkBySource.set(record.source, record);
+    const works = workBySource.get(record.source) ?? [];
+    if (works.length === 0) {
+      works.push(record);
+      workBySource.set(record.source, works);
+      return;
     }
+    const tail = works[works.length - 1];
+    const tailOrder = compareRecords(tail, record);
+    if (tailOrder === 0 || tail.id === record.id) return;
+    if (tailOrder < 0) {
+      works.push(record);
+      return;
+    }
+    let lo = 0;
+    let hi = works.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (compareRecords(works[mid], record) < 0) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (works[lo]?.id === record.id) return;
+    works.splice(lo, 0, record);
   }
 }
 

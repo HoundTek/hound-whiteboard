@@ -120,6 +120,12 @@ class HistoryGraph {
   applyRecord(record) {
     const existing = this.getVersion(record.id);
     if (existing !== undefined) {
+      const normalizedParents = [...new Set(
+        record.parentIds ?? (record.parentId ? [record.parentId] : []),
+      )].sort();
+      if (existing.parentIds.join("\u0000") !== normalizedParents.join("\u0000")) {
+        throw new Error(`版本 id 的父列表冲突：${record.id}`);
+      }
       if (record.operationSetRoot != null && existing.operationSetRoot !== record.operationSetRoot) {
         throw new Error(`版本操作集根不匹配：${record.id}`);
       }

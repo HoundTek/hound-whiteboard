@@ -26,20 +26,43 @@ function getUndoTargetOperationIds(record, log) {
 }
 
 /**
+ * 判断指定来源的工作记录中是否存在严格位于 undo 与 redo 之间的记录
+ * @param {Object[]|undefined} works - 按记录全序排列的白板操作记录
+ * @param {Object} undo - Undo 记录
+ * @param {Object} redo - Redo 记录
+ * @returns {boolean} 是否存在中间工作记录
+ * @private
+ */
+function hasWorkBetween(works, undo, redo) {
+  if (!Array.isArray(works) || works.length === 0) return false;
+  let lo = 0;
+  let hi = works.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (compareRecords(works[mid], undo) <= 0) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo < works.length && compareRecords(works[lo], redo) < 0;
+}
+
+/**
  * 计算操作记录的 active 状态
  * @param {import("./operation-set.js").PersistentOperationSet} operationSet - 操作集合
  * @param {import("./operation-log.js").OperationLog} log - 操作日志
- * @param {Map<string, import("./operation.js").OperationRecord>} [latestWorkBySource] - 各来源最新对象工作（可选优化索引）
+ * @param {Map<string, Object[]>} [workBySource] - 各来源按记录全序排列的白板操作记录（可选索引）
  * @param {Map<string, Object>} [undoStatesOut] - 可选 Undo 状态输出表
  * @returns {Map<string, boolean>} 对象操作是否参与投影、Redo 是否生效
  */
-function resolveOperationActivation(operationSet, log, latestWorkBySource, undoStatesOut) {
+function resolveOperationActivation(operationSet, log, workBySource, undoStatesOut) {
   const records = operationSet.ids().map((id) => log.get(id)).filter(Boolean).sort(compareRecords);
   const active = new Map();
   const undoStates = undoStatesOut ?? new Map();
   for (const record of records) {
     if (WHITEBOARD_OPERATION_TYPES.includes(record.type)) {
-      if (latestWorkBySource === undefined) {
+      if (workBySource === undefined) {
         for (const [undoId, state] of undoStates) {
           const undo = log.get(undoId);
           if (
@@ -70,10 +93,9 @@ function resolveOperationActivation(operationSet, log, latestWorkBySource, undoS
     }
     if (record.type === OPERATION_TYPES.REDO) {
       const state = undoStates.get(record.payload.targetUndoId);
-      const latestWork = latestWorkBySource?.get(state?.source);
       const undo = log.get(record.payload.targetUndoId);
-      const washedByWork = latestWork !== undefined && undo !== null &&
-        compareRecords(latestWork, undo) > 0 && compareRecords(latestWork, record) < 0;
+      const washedByWork = state !== undefined && undo !== null &&
+        hasWorkBetween(workBySource?.get(state.source), undo, record);
       const effective = state !== undefined && state.effective && !state.redone && !state.washed && !washedByWork;
       if (effective) {
         for (const id of state.targets) active.set(id, true);
