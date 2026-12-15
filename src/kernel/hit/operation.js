@@ -236,7 +236,7 @@ function _buildRecord(fields, payload) {
  * @returns {?Array<{chunkId: string, below: string[], above: string[]}>} 归一化结果；未提供时为 undefined
  * @private
  */
-function _normalizeLayerEdgeChunks(chunks) {
+function normalizeLayerEdgeChunks(chunks) {
   if (chunks === undefined) {
     return undefined;
   }
@@ -262,7 +262,7 @@ function createAddObjectOperation(fields) {
     objectId: fields.objectId,
     data: fields.data,
     ...(fields.chunks !== undefined
-      ? { chunks: _normalizeLayerEdgeChunks(fields.chunks) }
+      ? { chunks: normalizeLayerEdgeChunks(fields.chunks) }
       : {}),
   });
 }
@@ -286,8 +286,8 @@ function createModifyObjectOperation(fields) {
     ...(fields.chunks !== undefined
       ? {
           chunks: {
-            before: _normalizeLayerEdgeChunks(fields.chunks.before) ?? [],
-            after: _normalizeLayerEdgeChunks(fields.chunks.after) ?? [],
+            before: normalizeLayerEdgeChunks(fields.chunks.before) ?? [],
+            after: normalizeLayerEdgeChunks(fields.chunks.after) ?? [],
           },
         }
       : {}),
@@ -309,7 +309,7 @@ function createDeleteObjectOperation(fields) {
     chunkId: fields.chunkId,
     objectId: fields.objectId,
     data: fields.data,
-    chunks: _normalizeLayerEdgeChunks(fields.chunks) ?? [],
+    chunks: normalizeLayerEdgeChunks(fields.chunks) ?? [],
   });
 }
 
@@ -329,7 +329,7 @@ function createChooseObjectOperation(fields) {
     // 命名选择名；匿名选择不记录（旧记录无此字段即匿名）
     ...(fields.choice !== undefined ? { choice: fields.choice } : {}),
     ...(fields.chunks !== undefined
-      ? { chunks: _normalizeLayerEdgeChunks(fields.chunks) }
+      ? { chunks: normalizeLayerEdgeChunks(fields.chunks) }
       : {}),
   });
 }
@@ -353,7 +353,7 @@ function createUnchooseObjectOperation(fields) {
     // discard 型闭合的还原点：选择前快照（仅 discard 时携带）
     ...(fields.restore !== undefined ? { restore: fields.restore } : {}),
     ...(fields.chunks !== undefined
-      ? { chunks: _normalizeLayerEdgeChunks(fields.chunks) }
+      ? { chunks: normalizeLayerEdgeChunks(fields.chunks) }
       : {}),
   });
 }
@@ -794,4 +794,5 @@ export {
   createRestoreVersionOperation,
   validateOperation,
   normalizeOperationRecord,
+  normalizeLayerEdgeChunks,
 };

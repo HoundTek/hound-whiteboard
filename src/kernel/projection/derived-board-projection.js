@@ -6,7 +6,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { OPERATION_TYPES, compareRecords } from "../hit/operation.js";
+import {
+  OPERATION_TYPES,
+  compareRecords,
+  normalizeLayerEdgeChunks,
+} from "../hit/operation.js";
 import { HashTrie } from "../utils/hash-trie.js";
 import { hashString } from "../utils/hash.js";
 import { canonicalJson } from "../utils/canonical-json.js";
@@ -35,20 +39,6 @@ function patchSnapshot(snapshot, patch) {
     };
   }
   return next;
-}
-
-/**
- * 归一化 trash 层位边为可序列化数组
- * @param {Array} chunks - 层位边集合
- * @returns {Array} 归一化层位边
- * @private
- */
-function normalizeChunks(chunks) {
-  return (chunks ?? []).map((entry) => ({
-    ...entry,
-    below: [...(entry.below ?? [])],
-    above: [...(entry.above ?? [])],
-  }));
 }
 
 /**
@@ -237,7 +227,7 @@ class DerivedBoardProjection {
       objects: [...this.#objects.values()],
       trash: [...this.#trash.values()].map((entry) => ({
         data: entry.data,
-        chunks: normalizeChunks(entry.chunks),
+        chunks: normalizeLayerEdgeChunks(entry.chunks) ?? [],
       })),
       chunkMetadataList: this.getGraphEntries().map(([chunkId, graph]) => ({
         chunkId,
@@ -264,7 +254,7 @@ class DerivedBoardProjection {
     for (const entry of snapshot.trash ?? []) {
       this.#trash = this.#trash.set(entry.data.id, {
         data: entry.data,
-        chunks: normalizeChunks(entry.chunks),
+        chunks: normalizeLayerEdgeChunks(entry.chunks) ?? [],
       });
     }
     for (const metadata of snapshot.chunkMetadataList ?? []) {
@@ -465,7 +455,7 @@ class DerivedBoardProjection {
         if (!this.#trash.has(payload.objectId)) {
           this.#trash = this.#trash.set(payload.objectId, {
             data: payload.data,
-            chunks: normalizeChunks(payload.chunks),
+            chunks: normalizeLayerEdgeChunks(payload.chunks) ?? [],
           });
         }
         this.#objects = this.#objects.delete(payload.objectId);

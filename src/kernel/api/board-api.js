@@ -21,6 +21,7 @@ import {
   INITIAL_VERSION_ID,
   validateOperation,
   normalizeOperationRecord,
+  normalizeLayerEdgeChunks,
   parseOperationId,
 } from "../hit/operation.js";
 import { HistoryGraph } from "../hit/history-graph.js";
@@ -108,13 +109,7 @@ function normalizeProjectionForComparison(projection) {
     location: projection.location,
     ...(projection.data === undefined ? {} : { data: projection.data }),
     ...(projection.location === "trash"
-      ? {
-        chunks: (projection.chunks ?? []).map((entry) => ({
-          ...entry,
-          below: [...(entry.below ?? [])],
-          above: [...(entry.above ?? [])],
-        })),
-      }
+      ? { chunks: normalizeLayerEdgeChunks(projection.chunks) ?? [] }
       : {}),
   };
 }
@@ -2851,22 +2846,14 @@ class BoardApi {
       const current = boardCore.trash.get(id);
       const canonicalTrash = (entry) => canonicalJson({
         data: entry.data,
-        chunks: (entry.chunks ?? []).map((chunk) => ({
-          ...chunk,
-          below: [...(chunk.below ?? [])],
-          above: [...(chunk.above ?? [])],
-        })),
+        chunks: normalizeLayerEdgeChunks(entry.chunks) ?? [],
       });
       if (current && canonicalTrash(current) === canonicalTrash(expected)) {
         return changed;
       }
       boardCore.trash.set(id, {
         data: expected.data,
-        chunks: (expected.chunks ?? []).map((chunk) => ({
-          ...chunk,
-          below: [...(chunk.below ?? [])],
-          above: [...(chunk.above ?? [])],
-        })),
+        chunks: normalizeLayerEdgeChunks(expected.chunks) ?? [],
       });
       return true;
     }
