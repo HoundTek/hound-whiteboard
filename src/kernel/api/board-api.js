@@ -2714,20 +2714,15 @@ class BoardApi {
     }
     this.#pendingLayerRepairs.delete(chunkId);
     const graph = manager.staticGraph;
-    if ([...graph.getNodes()].some((id) => boardCore.activeObjectManager.isActive(id))) {
-      return false;
-    }
+    // derived 投影包含已提交的活动对象节点与层位边：按应然图修复可恢复撤销后
+    // 丢失的静态边，同时保持 AOM 活动层状态不变。未入日志的本地创建由
+    // protectedIds 保护，不会被层序修复提前写回静态图。
     const nextGraph = expectedGraph
       ? DirectedGraph.parse(expectedGraph.toArray())
       : new DirectedGraph();
-    for (const objectId of nextGraph.getNodes()) {
-      if (boardCore.activeObjectManager.isActive(objectId)) {
-        nextGraph.deleteNodeUnsafe(objectId);
-      }
-    }
     for (const objectId of protectedIds) {
       if (!graph.hasNode(objectId)) {
-        if (preserveProtectedMembership && nextGraph.hasNode(objectId)) {
+        if (nextGraph.hasNode(objectId)) {
           nextGraph.deleteNodeUnsafe(objectId);
         }
         continue;

@@ -117,6 +117,33 @@ describe("层位边效果记录与重放", () => {
     expect(hasLayerEdge(boardCore, "x", "a")).toBe(true);
   });
 
+  test("撤销提交保留选择的活动对象时恢复层位边并保持摘要一致", async () => {
+    const { boardCore, api } = createEnd("a");
+    await createStaticStroke(api, "x");
+    await createStaticStroke(api, "a");
+    expect(hasLayerEdge(boardCore, "x", "a")).toBe(true);
+
+    await api.addActiveObjects(["a"]);
+    api.modifyObject("a", { position: { x: 500, y: 500 } });
+    await api.commitObjects(["a"]);
+    expect(hasLayerEdge(boardCore, "x", "a")).toBe(false);
+
+    const { undone } = api.undo();
+    expect(undone).toBe(true);
+    expect(boardCore.activeObjectManager.isActive("a")).toBe(true);
+    expect(hasLayerEdge(boardCore, "x", "a")).toBe(true);
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+
+    await createStaticStroke(api, "c");
+    const addC = boardCore.operationLog
+      .toArray()
+      .find((record) => record.type === "add-object" && record.payload?.objectId === "c");
+    expect(addC.payload.chunks.length).toBeGreaterThan(0);
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+  });
+
   test("撤销删除：删除时刻的层位边恢复，删除窗口期创建的相交对象缝合居上", async () => {
     const { boardCore, api } = createEnd("a");
     await createStaticStroke(api, "x");
