@@ -27,11 +27,14 @@ AOM 本身不依赖 DOM，也不直接持有 viewport 列表。它通过 `render
 - `activeObjects: Set<string>`
 - `inactiveGraph: DirectedGraph`
 - `active: boolean`
+- `sealed: boolean`
 - `_dormantInstances: Map<string, BasicObject>`（lazy 创建）
 
 这里的 `active` 是层级状态，不是对象级状态。
 
 **dormant（休眠）语义**：整层失活时（`deactivateObjects` 判定层内无剩余活动对象），层标记 `active = false`，成员对象实例保留在层的 `_dormantInstances` 中——供 `tidyup()` 写回静态图与 `findBoardObjectInstance()` 实例查找；dormant 对象已从 `activeObjectIndex` 注销，不是活动对象（`isActive` 为 false），但仍随层留在 AOM 结构中直到层被清理。
+
+**sealed（封存）语义**：`apply` 提交活动对象后，如果该层标记为 inactive 但下方仍有 active 层，层会被标记 `sealed = true`。此时层内对象立即写入静态图（`activeObjects` 保持原集合、`onLayer` 映射保留），但层继续留在 `layerOrder` 中作为层序锚点：后续下层对象提交时仍按层序计算跨层边，渲染侧因对象仍在 `aom.has` 中而由 AOM inactive 层绘制，静态缓存过滤掉同 id 副本。待下方所有 active 层结束后，`tidyup()` 清理该层映射，不再重复写回已封存对象。
 
 ### `ActiveObjectManager`
 
@@ -95,7 +98,7 @@ choice 是活动对象的命名分组维度：每个活动对象恰好属于一�
 | ----------------------------------------------------------------------------- | -------------------------------------------------------------------- |
 | `pickup(startFrom)`                                                           | 提取以指定对象集合为起点的子图（BFS 双队列），供给 `choose` 内部使用 |
 | `deactivateObjects(objects)`                                                  | 将一组活动对象失活，必要时整层标记 inactive                          |
-| `tidyup()`                                                                    | 清理最底层 inactive 层及空层，失活层对象写入静态图                   |
+| `tidyup()`                                                                    | 清理最底层 inactive 前缀层及空层，未封存失活层写入静态图，sealed 层不重复写回 |
 | `captureBaseObjectSnapshot(objects)`                                          | 记录对象进入 AOM 前的世界范围快照                                    |
 | `captureBaseObjectCoverChunks(objects)`                                       | 记录对象进入 AOM 前的覆盖区块快照                                    |
 | `clearBaseObjectSnapshots(objects)`                                           | 清理快照                                                             |
@@ -110,7 +113,8 @@ choice 是活动对象的命名分组维度：每个活动对象恰好属于一�
 | `collectBaseInvalidationObjects(objects, contexts?)`                          | 解析静态层对象级失效集合                                             |
 | `intersectsObjects(left, right)`                                              | 判断两个对象世界范围是否相交                                         |
 | `collectCoveredStaticObjectIds(coveredChunkIds)`                              | 收集覆盖区块中的静态对象 id                                          |
-| `collectLayerSemanticInactiveObjectIds(layer)`                                | 收集某层按 inactive 语义参与计算的对象 id                            |
+| `collectLayerSemanticInactiveObjectIds(layer)`                                | 收集某层按 inactive 语义参与绘制/计算的对象 id                       |
+| `collectLayerRelationObjectIds(layer)`                                        | 收集某层在静态关系计算中参与层序比较的全部对象 id（含活动对象）       |
 | `updateLayerActiveState(layer)`                                               | 按当前活动索引刷新层的 active 状态                                   |
 | `removeObjectFromLayerStorage(layer, objectId)`                               | 从给定层的结构中移除对象 id                                          |
 | `removeObjectFromLayer(objectId)`                                             | 从对象所在层移除对象 id                                              |
@@ -158,9 +162,11 @@ flowchart TB
         direction TB
         L1["Layer 1（inactive）<br/>activeObjects + inactiveGraph"] --> L2["Layer 2（active）<br/>activeObjects + inactiveGraph"]
         L2 --> L3["Layer n（active）<br/>activeObjects + inactiveGraph"]
+        L3 --> L4["Layer n+1（sealed）<br/>对象已写回静态图，保留层序锚点"]
     end
     S -->|"choose（pickup 提取子图）"| L2
     L2 -->|"apply（提交回静态图）"| S
+    L4 -.->|"apply（立即写回对象，保留层序）"| S
     L1 -.->|"discard（放弃更改，tidyup 写回）"| S
 ```
 
@@ -243,7 +249,7 @@ AOM 当前通过 `renderHooks` 发起渲染请求：
 执行效果：
 
 1. 从活动对象索引中移除对象
-2. 必要时把层标记为 inactive
+2. 必要时把层标记为 inactive（discard 不设置提交标记，不产生 sealed 层）
 3. `tidyup()` 清理底部 inactive 前缀层与空层
 4. 调用 `requestStaticRenderForObjects()`，使静态层重新显示这些对象
 5. 调用 `requestActiveRender()`
@@ -258,11 +264,12 @@ AOM 当前通过 `renderHooks` 发起渲染请求：
 1. 遍历待提交对象，计算它们覆盖的所有区块
 2. 通过 ChunkLoader 以 `Promise.all` **批量 FullLoad** 这些区块（含 `syncChunkObjectEntries`，确保对象实例从磁盘读到内存）
 3. 根据覆盖区块快照与当前几何重写对象所在区块
-4. 重算受影响对象的静态图关系（此时已有完整的历史对象实例）
-5. 收集邻接对象，形成对象级 base 失效集合
-6. 调用 `requestStaticRenderForObjects()`
-7. 调用 `requestActiveRender()`
-8. 清理快照并移出活动索引
+4. 重算受影响对象的静态图关系（此时已有完整的历史对象实例，且层序比较包含各层活动对象）
+5. 把仍在层内且本批已标记提交的对象写入静态图；若该层已 inactive 但位于其他 active 层上方而保留在 `layerOrder` 中，则标记 `sealed = true` 并保留层映射作为层序锚点
+6. 收集邻接对象，形成对象级 base 失效集合
+7. 调用 `requestStaticRenderForObjects()`
+8. 调用 `requestActiveRender()`
+9. 清理快照并移出活动索引
 
 返回 `Promise<void>`。
 

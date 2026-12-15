@@ -187,9 +187,10 @@ AOM 内部关键结构包括：
 - `activeObjects`
 - `activeObjectIndex`
 - `inactiveGraph`（三态模型的非活动层成员：被 pickup 一并纳入 AOM 的层成员，仍在 AOM 中）
-- `layerOrder`
+- `layerOrder`（层序自下而上；包含 active、inactive 与 sealed 层）
 - `layerIndex`
 - `onLayer`
+- `sealed` 层（apply 后位于其他 active 层上方、对象已写入静态图但层仍保留为层序锚点；静态渲染按 `aom.has` 过滤，绘制由 AOM inactive 层承担，待下方 active 层结束后清理）
 - `#localChoices` / `#remoteChoices`（命名选择注册表，本地与远端分表）
 - `baseObjectSnapshotWorldRanges`
 - `baseObjectSnapshotCoverChunks`

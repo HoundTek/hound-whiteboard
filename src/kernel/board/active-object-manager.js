@@ -115,6 +115,14 @@ class Layer {
   active;
 
   /**
+   * 该层对象是否已写回静态图但仍保留为层序锚点
+   * @description 当 inactive 层位于 lower active 层上方时，对象立即写入静态图，
+   * 层保留在 layerOrder 中用于后续跨层关系计算，直到不再需要层序锚点后被清理。
+   * @type {boolean}
+   */
+  sealed;
+
+  /**
    * @constructor
    * @param {number} id - 层 id
    */
@@ -123,6 +131,7 @@ class Layer {
     this.activeObjects = new Set();
     this.inactiveGraph = new DirectedGraph();
     this.active = true;
+    this.sealed = false;
   }
 
   /**
@@ -132,6 +141,7 @@ class Layer {
     this.activeObjects.clear();
     this.inactiveGraph.clear();
     this.active = true;
+    this.sealed = false;
     if (this._dormantInstances) {
       this._dormantInstances.clear();
     }
@@ -790,6 +800,22 @@ class ActiveObjectManager {
   }
 
   /**
+   * 收集层在静态关系计算中参与排序的全部对象 id
+   * @description 与绘制语义不同，静态图关系需要把 active 层的活动对象也纳入层位比较；
+   * 尚未进入静态图的活动对象由写入阶段按节点是否存在过滤。
+   * @param {Layer} layer - 当前层
+   * @returns {Set<string>} 参与层位比较的对象 id
+   * @private
+   */
+  collectLayerRelationObjectIds(layer) {
+    const objectIds = this.collectLayerSemanticInactiveObjectIds(layer);
+    for (const objectId of layer?.activeObjects ?? []) {
+      objectIds.add(objectId);
+    }
+    return objectIds;
+  }
+
+  /**
    * 计算对象在静态图中的上下关系
    * @description
    * 遍历 AOM 所有层，对每层按 inactive 语义参与计算的对象确定 below/above：
@@ -830,7 +856,7 @@ class ActiveObjectManager {
     for (let index = 0; index < this.layerOrder.length; index++) {
       const layer = this.layerOrder[index];
 
-      for (const nodeId of this.collectLayerSemanticInactiveObjectIds(layer)) {
+      for (const nodeId of this.collectLayerRelationObjectIds(layer)) {
         if (nodeId === obj.id) continue;
         // 同层且在 applyingObjectIds 中的对象，由下方 applyingObjectIds 循环
         // 以同层无边的语义统一处理，避免此处按 inactive 语义添加 above 边形成环路。
@@ -1365,7 +1391,7 @@ class ActiveObjectManager {
     }
     if (purgingLayers.length > 0) {
       const commitLayers = purgingLayers.filter(
-        (layer) => layer._shouldCommitToBoard === true,
+        (layer) => layer._shouldCommitToBoard === true && layer.sealed !== true,
       );
       if (commitLayers.length > 0) {
         this._writeLayersToBoard(commitLayers);
@@ -1566,24 +1592,34 @@ class ActiveObjectManager {
         }
       }
 
-      // 仅对所在层仍为 active 的对象执行静态图写入。
-      // 所在层 inactive（已被 deactivateObjects 失活且未被 tidyup 清理）的对象
-      // 将留到后续 tidyup 清理该层时再写入——这避免了对象同时在静态图与 AOM
-      // inactive 层中出现，导致 base 层与 live 层重复渲染。
+      // 对所在层仍存在且本批已标记提交的对象执行静态图写入：包括仍为 active
+      // 的层，以及下方仍有 active 层而暂留在 layerOrder 中的 inactive 层。
+      // 后者的层映射保留在 onLayer 中作为层序锚点，静态渲染侧按 aom.has 过滤，
+      // 实际绘制仍由 AOM inactive 层按层序完成，不会重复渲染。
       // 若对象已不在任何层中（已被 tidyup 清理），说明已通过 _writeLayersToBoard
       // 写入静态图，应跳过避免 Phase 2 清边覆盖已写入的关系。
-      const activeLayerContexts = applyContexts.filter((ctx) => {
+      const writableLayerContexts = applyContexts.filter((ctx) => {
         const layer = this.onLayer.get(ctx.obj.id);
         if (!layer) return false;
-        return layer.active;
+        return layer.active || layer._shouldCommitToBoard === true;
       });
 
-      // 对仍在 active 层的对象，通过 _writeObjectsToBoard 写入静态图
-      if (activeLayerContexts.length > 0) {
+      // 对仍在层内且本批已提交的对象，通过 _writeObjectsToBoard 写入静态图
+      if (writableLayerContexts.length > 0) {
         this._writeObjectsToBoard(
-          activeLayerContexts.map((ctx) => ctx.obj),
+          writableLayerContexts.map((ctx) => ctx.obj),
           applyingObjectIds,
         );
+        for (const ctx of writableLayerContexts) {
+          const layer = this.onLayer.get(ctx.obj.id);
+          if (
+            layer instanceof Layer &&
+            layer.active === false &&
+            layer._shouldCommitToBoard === true
+          ) {
+            layer.sealed = true;
+          }
+        }
       }
 
       // 请求静态层失效时，除了直接受影响的对象外，还应包括它们在静态图中的邻接对象

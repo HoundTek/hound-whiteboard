@@ -136,9 +136,48 @@ describe("ActiveObjectManager/apply", () => {
         new Set([23]),
       );
       expect(board.activeObjectManager.layerOrder[1].active).toBe(false);
+      expect(board.activeObjectManager.layerOrder[1].sealed).toBe(true);
       expect(board.activeObjectManager.layerOrder[1].activeObjects).toEqual(
         new Set([24]),
       );
+      const ownerChunk = board.getChunkById(1);
+      expect(ownerChunk.objectManager.staticGraph.hasNode(24)).toBe(true);
+      expect(board.activeObjectManager.onLayer.has(24)).toBe(true);
+    });
+
+    test("sealed 上层在下层提交后一起清理并保持跨层静态边", async () => {
+      const board = createWorkerBoard({
+        width: 10,
+        height: 10,
+      });
+      const lower = new StrokeObject(25, new Vector(0, 0));
+      lower.setData({
+        points: [new Vector(1, 1), new Vector(6, 6)].map((p) => ({
+          x: p.x,
+          y: p.y,
+        })),
+      });
+      const upper = new StrokeObject(26, new Vector(0, 0));
+      upper.setData({
+        points: [new Vector(2, 2), new Vector(7, 7)].map((p) => ({
+          x: p.x,
+          y: p.y,
+        })),
+      });
+
+      board.activeObjectManager.add(new Set([lower]));
+      board.activeObjectManager.add(new Set([upper]));
+      board.activeObjectManager.apply(new Set([upper]));
+      board.activeObjectManager.apply(new Set([lower]));
+
+      const ownerChunk = board.getChunkById(1);
+      expect(board.activeObjectManager.layerOrder).toHaveLength(0);
+      expect(board.activeObjectManager.activeObjectIndex.size).toBe(0);
+      expect(board.activeObjectManager.onLayer.size).toBe(0);
+      expect(ownerChunk.objectManager.staticGraph.hasNode(25)).toBe(true);
+      expect(ownerChunk.objectManager.staticGraph.hasNode(26)).toBe(true);
+      expect(ownerChunk.objectManager.staticGraph.hasEdge(25, 26)).toBe(true);
+      expect(ownerChunk.objectManager.staticGraph.hasEdge(26, 25)).toBe(false);
     });
 
     test("apply 应为顺序创建的相交对象补上静态图连边", async () => {

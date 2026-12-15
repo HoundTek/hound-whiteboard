@@ -21,7 +21,7 @@
 
 对于一个区块上的对象，我们可以用有向无环图来表示对象间的层级关系（可以不连通）。
 
-我们维护一张有向无环图：静态状态图 $\mathcal{S}$。还会维护一个由 $n$ 个三元组 $(s_i, \mathbb{A}_i, \mathcal{D}_i)$ 构成的有序序列，称为动态状态图 $\mathbf{D}$。下标由小到大即层由下到上。其中 $s_i \in \{\text{active}, \text{inactive}\}$ 表示该层当前是否仍是活动层。它们并称层叠图。为方便起见，$P \in \mathbf{D}$ 表示点 $P$ 属于 $\mathbf{D}$ 中某一层的活动对象集或非活动子图。
+我们维护一张有向无环图：静态状态图 $\mathcal{S}$。还会维护一个由 $n$ 个三元组 $(s_i, \mathbb{A}_i, \mathcal{D}_i)$ 构成的有序序列，称为动态状态图 $\mathbf{D}$。下标由小到大即层由下到上。其中 $s_i \in \{\text{active}, \text{inactive}, \text{sealed}\}$ 表示该层的状态：$\text{active}$ 为活动层，$\text{inactive}$ 为非活动层，$\text{sealed}$ 为对象已写回 $\mathcal{S}$ 但层仍作为层序锚点保留在 $\mathbf{D}$ 中的非活动层。它们并称层叠图。为方便起见，$P \in \mathbf{D}$ 表示点 $P$ 属于 $\mathbf{D}$ 中某一层的活动对象集或非活动子图。
 
 静态状态图表示最后一次刷新时对象间的层级关系。若 $P, Q \in V(\mathcal{S})$ 且存在边 $P \to Q$，则表示 $P$、$Q$ 间有交集，且 $\mathbf{p}$ 在 $\mathbf{q}$ 之下。
 
@@ -29,13 +29,15 @@
 
 当某层 $s_i = \text{inactive}$ 时，$\mathbb{A}_i$ 中保留下来的点不再表示“当前活动对象”，而是按 $\mathcal{D}_i$ 的语义处理。
 
+当某层 $s_i = \text{sealed}$ 时，层内对象已经写回静态状态图 $\mathcal{S}$，但层仍保留在 $\mathbf{D}$ 中参与层序比较与 AOM 绘制：其对象在渲染时遮蔽静态图中的同 id 副本，避免重复绘制；后续下层对象提交或清理时继续利用该层的层序位置，待其下方不再有活动层后整层从 $\mathbf{D}$ 移除。
+
 ## 层叠图基础操作
 
 ### 注册某层
 
 动态状态图 $\mathbf{D}$ 由若干层 $(s_i, \mathbb{A}_i, \mathcal{D}_i)$ 按序构成，层与层之间存在上下顺序关系。
 
-注册某层即向 $\mathbf{D}$ 中添加一个新层 $(s_{n+1}, \mathbb{A}_{n+1}, \mathcal{D}_{n+1})$，置于序列末尾，即最上方。新注册的层默认满足 $s_{n+1} = \text{active}$。
+注册某层即向 $\mathbf{D}$ 中添加一个新层 $(s_{n+1}, \mathbb{A}_{n+1}, \mathcal{D}_{n+1})$，置于序列末尾，即最上方。新注册的层默认满足 $s_{n+1} = \text{active}$ 且不是 sealed 层。
 
 其实现见 [active-object-manager-document.md](./active-object-manager-document.md)。
 
@@ -43,10 +45,10 @@
 
 清理动态图是指从 $\mathbf{D}$ 中删去以下两类层：
 
-- 位于最下面一个 active 层之下的所有 inactive 层
+- 位于最下面一个 active 层之下的所有 non-active 层（包括 inactive 与 sealed 层）
 - 结构为空的层：$\mathbb{A}_i = \varnothing$ 且 $V(\mathcal{D}_i) = \varnothing$
 
-若当前不存在任何 active 层，则整个 $\mathbf{D}$ 会被清空。
+若当前不存在任何 active 层，则整个 $\mathbf{D}$ 会被清空。清理无提交标记的 inactive 层前先将其对象写回 $\mathcal{S}$；sealed 层的对象已经写回 $\mathcal{S}$，清理时只移除动态层映射与空层，不重复写回对象。
 
 其实现见 [active-object-manager-document.md](./active-object-manager-document.md)。
 
@@ -128,10 +130,10 @@ $$
 然后，对每个 $\mathbf{a} \in \mathbb{A}$：
 
 1. 算出与 $\mathbf{a}$ 相交的对象集 $\mathbb{C}$
-2. 结合 $\mathbf{D}$ 中层与层的上下关系，确定 $\mathbf{a}$ 在 $\mathcal{S}$ 中应处于哪些对象之上、哪些对象之下
+2. 结合 $\mathbf{D}$ 中层与层的上下关系确定 $\mathbf{a}$ 在 $\mathcal{S}$ 中应处于哪些对象之上、哪些对象之下；比较包含其他层的活动对象与 sealed 层对象，尚未进入 $\mathcal{S}$ 的锚点不形成实际边
 3. 将上述关系以边的形式写入 $\mathcal{S}$
 
-所有对象提交完毕后，把相关层标记为 inactive，然后对 $\mathbf{D}$ 执行清理。
+所有对象提交完毕后，把相关层标记为 inactive，然后对 $\mathbf{D}$ 执行清理。若被标记为 inactive 的层下方仍存在 active 层，则该层不能立即从 $\mathbf{D}$ 移除，而是标记为 $\text{sealed}$：对象已在 $\mathcal{S}$ 中就位，层留在 $\mathbf{D}$ 中作为后续跨层关系计算与 AOM 绘制的层序锚点。下方 active 层之后提交时，其对象会依据该 sealed 层的层序写入与上层对象的边；当不再有 active 层位于 sealed 层之下时，清理阶段移除该 sealed 层的动态映射，不重复写回对象。
 
 其实现见 [active-object-manager-document.md](./active-object-manager-document.md) 的“提交并取消选择”一节。
 

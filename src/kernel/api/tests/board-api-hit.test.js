@@ -105,6 +105,74 @@ describe("活动对象准入", () => {
   });
 });
 
+describe("活动层提交与 sealed 层", () => {
+  test("选中对象期间提交新对象时新对象立即写回静态图且层序摘要一致", async () => {
+    const boardCore = createBoardCore();
+    const api = new BoardApi(boardCore);
+    await createStaticStroke(api, "s1");
+    await api.addActiveObjects(["s1"]);
+
+    api.createObject("StrokeObject", {
+      id: "s3",
+      position: { x: 0, y: 0 },
+      property: { width: 2 },
+      data: { points: horizontalPoints().map((p) => ({ ...p })) },
+    });
+    await api.commitObjects(["s3"]);
+
+    const addRecord = boardCore.operationLog.toArray().find(
+      (record) => record.type === "add-object" && record.payload?.objectId === "s3",
+    );
+    expect(addRecord).toBeDefined();
+    expect(addRecord.payload.chunks.length).toBeGreaterThan(0);
+    expect(boardCore.getChunkById(1).objectManager.staticGraph.hasNode("s3")).toBe(true);
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+    expect(boardCore.activeObjectManager.layerOrder).toHaveLength(2);
+    expect(boardCore.activeObjectManager.layerOrder[1]).toMatchObject({
+      active: false,
+      sealed: true,
+    });
+  });
+
+  test("撤销 unchoose 恢复选择后继续提交新对象仍立即写回静态图", async () => {
+    const boardCore = createBoardCore();
+    const api = new BoardApi(boardCore);
+    await createStaticStroke(api, "s1");
+    await createStaticStroke(
+      api,
+      "s2",
+      horizontalPoints().map((p) => ({ ...p, y: p.y + 100 })),
+    );
+    await api.addActiveObjects(["s1"]);
+    api.modifyObject("s1", { position: { x: 50, y: 0 } });
+    await api.commitObjects(["s1"]);
+    api.undo();
+
+    api.createObject("StrokeObject", {
+      id: "s3",
+      position: { x: 0, y: 0 },
+      property: { width: 2 },
+      data: {
+        points: horizontalPoints().map((p) => ({ ...p, y: p.y + 200 })),
+      },
+    });
+    await api.commitObjects(["s3"]);
+
+    const addRecord = boardCore.operationLog.toArray().find(
+      (record) => record.type === "add-object" && record.payload?.objectId === "s3",
+    );
+    expect(addRecord.payload.chunks.length).toBeGreaterThan(0);
+    expect(boardCore.getChunkById(1).objectManager.staticGraph.hasNode("s3")).toBe(true);
+    expect(boardCore.activeObjectManager.layerOrder.at(-1)).toMatchObject({
+      active: false,
+      sealed: true,
+    });
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+  });
+});
+
 describe("hit commit 边界", () => {
   test("对象创建在 commit 时凝聚为一个增加对象分子", async () => {
     const boardCore = createBoardCore();
