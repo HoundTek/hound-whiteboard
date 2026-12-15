@@ -11,7 +11,12 @@ import { PersistentDirectedGraph } from "../utils/persistent-directed-graph.js";
 import { HashTrie } from "../utils/hash-trie.js";
 import { getSerializedObjectWorldRect } from "../objects/object-geometry.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
-import { addLayerEdgeIfAcyclic, updateLayerGraphHash } from "../board/layer-edges.js";
+import {
+  addLayerEdgeIfAcyclic,
+  applyRecordedLayerEdges,
+  stitchUnrecordedEdges,
+  updateLayerGraphHash,
+} from "../board/layer-edges.js";
 import { SnapshotSpatialIndex } from "../hit/snapshot-spatial-index.js";
 
 /**
@@ -335,21 +340,8 @@ class DerivedLayerProjection {
     for (const entry of chunks ?? []) {
       const chunkId = Number(entry.chunkId);
       const graph = this.#ensureGraph(chunkId);
-      if (!graph.hasNode(objectId)) graph.addNodeUnsafe(objectId);
-      // 删边会改变两侧节点的邻接表：旧邻居也必须重算哈希叶子，否则
-      // 主体哈希看起来没变，物化分歧无法被 diffLayerKeys 发现
-      const affected = new Set([objectId]);
-      for (const id of graph.neighborsUnsafe(objectId) ?? []) affected.add(id);
-      for (const id of graph.predecessors(objectId)) affected.add(id);
-      graph.deleteAllEdgesOfNode(objectId);
-      for (const id of entry.below ?? []) {
-        addLayerEdgeIfAcyclic(graph, id, objectId);
-        affected.add(id);
-      }
-      for (const id of entry.above ?? []) {
-        addLayerEdgeIfAcyclic(graph, objectId, id);
-        affected.add(id);
-      }
+      // 删边会改变两侧节点的邻接表：共享规则返回旧邻居与新邻居，全部重算哈希叶子
+      const affected = applyRecordedLayerEdges(graph, objectId, entry);
       this.#syncGraph(chunkId, affected);
     }
   }
@@ -369,16 +361,14 @@ class DerivedLayerProjection {
       const chunkId = Number(entry.chunkId);
       const graph = this.#graphs.get(chunkId);
       if (!graph?.hasNode(objectId)) continue;
-      const recorded = new Set([...(entry.below ?? []), ...(entry.above ?? [])]);
-      const affected = new Set([objectId]);
-      for (const nodeId of this.#spatialIndex.query(chunkId, rect)) {
-        if (nodeId === objectId || recorded.has(nodeId) || !graph.hasNode(nodeId)) continue;
-        const [from, to] = position === "above" ? [nodeId, objectId] : [objectId, nodeId];
-        if (addLayerEdgeIfAcyclic(graph, from, to)) {
-          affected.add(from);
-          affected.add(to);
-        }
-      }
+      const changed = stitchUnrecordedEdges(
+        graph,
+        objectId,
+        entry,
+        this.#spatialIndex.query(chunkId, rect),
+        position,
+      );
+      const affected = new Set([objectId, ...changed]);
       this.#syncGraph(chunkId, affected);
     }
   }

@@ -35,7 +35,12 @@ import { Matrix, Vector } from "../utils/math.js";
 import { canonicalJson } from "../utils/canonical-json.js";
 import { BoardProjection } from "../projection/board-projection.js";
 import { getSerializedObjectWorldRect } from "../objects/object-geometry.js";
-import { addLayerEdgeIfAcyclic, hashLayerGraph } from "../board/layer-edges.js";
+import {
+  addLayerEdgeIfAcyclic,
+  applyRecordedLayerEdges,
+  hashLayerGraph,
+  stitchUnrecordedEdges,
+} from "../board/layer-edges.js";
 import { DirectedGraph } from "../utils/directed-graph.js";
 import {
   buildObjectDetails,
@@ -3520,14 +3525,7 @@ class BoardApi {
         );
         continue;
       }
-      if (!graph.hasNode(objectId)) graph.addNodeUnsafe(objectId);
-      graph.deleteAllEdgesOfNode(objectId);
-      for (const id of entry.below ?? []) {
-        addLayerEdgeIfAcyclic(graph, id, objectId);
-      }
-      for (const id of entry.above ?? []) {
-        addLayerEdgeIfAcyclic(graph, objectId, id);
-      }
+      applyRecordedLayerEdges(graph, objectId, entry);
       touchedChunkIds.add(chunk.id);
       affectedChunks?.add(chunk);
     }
@@ -3568,10 +3566,9 @@ class BoardApi {
         continue;
       }
       if (!graph.hasNode(obj.id)) continue;
-      const recorded = new Set([...(entry.below ?? []), ...(entry.above ?? [])]);
+      const candidates = [];
       for (const nodeId of graph.getNodes()) {
-        if (nodeId === obj.id || recorded.has(nodeId)) continue;
-        if (aom.has(nodeId)) continue;
+        if (nodeId === obj.id || aom.has(nodeId)) continue;
         const nodeObj = boardCore.getObjectById(nodeId);
         if (!nodeObj) {
           console.warn(
@@ -3581,10 +3578,10 @@ class BoardApi {
         }
         const nodeRect = getObjectWorldRect(nodeObj);
         if (!nodeRect || !intersectsRanges(rect, nodeRect)) continue;
-        const [from, to] = position === "above" ? [nodeId, obj.id] : [obj.id, nodeId];
-        if (addLayerEdgeIfAcyclic(graph, from, to)) {
-          affectedChunks?.add(chunk);
-        }
+        candidates.push(nodeId);
+      }
+      if (stitchUnrecordedEdges(graph, obj.id, entry, candidates, position).size > 0) {
+        affectedChunks?.add(chunk);
       }
     }
   }

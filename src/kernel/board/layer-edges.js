@@ -68,4 +68,63 @@ function addLayerEdgeIfAcyclic(graph, from, to) {
   return true;
 }
 
-export { addLayerEdgeIfAcyclic, hashLayerGraph, updateLayerGraphHash };
+/**
+ * 将一条记录携带的层位边写入静态图
+ * @description 清空主体旧边后按 below/above 重写；返回需要重算层序哈希的节点集合（含旧邻居与新邻居）。
+ * @param {import("../utils/directed-graph.js").DirectedGraph<string>} graph - 静态状态图
+ * @param {string} objectId - 主体对象 id
+ * @param {{below?: Iterable<string>, above?: Iterable<string>}} entry - 记录层位边条目
+ * @returns {Set<string>} 受影响节点集合
+ */
+function applyRecordedLayerEdges(graph, objectId, entry) {
+  if (!graph.hasNode(objectId)) graph.addNodeUnsafe(objectId);
+  const affected = new Set([objectId]);
+  for (const id of graph.neighborsUnsafe(objectId) ?? []) affected.add(id);
+  for (const id of graph.predecessors(objectId)) affected.add(id);
+  graph.deleteAllEdgesOfNode(objectId);
+  for (const id of entry?.below ?? []) {
+    addLayerEdgeIfAcyclic(graph, id, objectId);
+    affected.add(id);
+  }
+  for (const id of entry?.above ?? []) {
+    addLayerEdgeIfAcyclic(graph, objectId, id);
+    affected.add(id);
+  }
+  return affected;
+}
+
+/**
+ * 缝合记录之外的相交对象层位边
+ * @description 跳过主体自身、记录已覆盖对象与图中不存在的节点，按方位写入无环层位边。
+ * @param {import("../utils/directed-graph.js").DirectedGraph<string>} graph - 静态状态图
+ * @param {string} objectId - 主体对象 id
+ * @param {{below?: Iterable<string>, above?: Iterable<string>}} entry - 记录层位边条目
+ * @param {Iterable<string>} candidateIds - 候选相交对象 id
+ * @param {"above"|"below"} position - 主体相对候选对象的方位
+ * @returns {Set<string>} 实际新增边涉及的变化节点集合
+ */
+function stitchUnrecordedEdges(graph, objectId, entry, candidateIds, position) {
+  const changed = new Set();
+  if (!graph.hasNode(objectId)) return changed;
+  const recorded = new Set([
+    ...(entry?.below ?? []),
+    ...(entry?.above ?? []),
+  ]);
+  for (const nodeId of candidateIds) {
+    if (nodeId === objectId || recorded.has(nodeId) || !graph.hasNode(nodeId)) continue;
+    const [from, to] = position === "above" ? [nodeId, objectId] : [objectId, nodeId];
+    if (addLayerEdgeIfAcyclic(graph, from, to)) {
+      changed.add(from);
+      changed.add(to);
+    }
+  }
+  return changed;
+}
+
+export {
+  addLayerEdgeIfAcyclic,
+  applyRecordedLayerEdges,
+  hashLayerGraph,
+  stitchUnrecordedEdges,
+  updateLayerGraphHash,
+};
