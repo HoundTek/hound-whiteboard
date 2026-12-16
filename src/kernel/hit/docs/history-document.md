@@ -120,7 +120,9 @@ Redo 在 active 表中表示是否实际生效，对象操作的 active 表示�
 
 ## 检查点与复杂度边界
 
-`VersionCheckpointStore` 是进程内性能缓存，普通检查点按 LRU 预算淘汰，`pin` 保存固定项。JoinCursor.key 可作为检查点 key，operationSetRoot 继续校验内容。板目录的恢复权威仍是 OperationLog、对象/trash 与区块文件。
+`VersionCheckpointStore` 是进程内性能缓存，普通检查点按 LRU 预算淘汰，`pin` 保存固定项。JoinCursor.key 可作为检查点 key，operationSetRoot 继续校验内容。持久化检查点尚未启用；板目录的恢复权威仍是 OperationLog、对象/trash 与区块文件，冷启动走日志恢复加完整投影，是否持久化按真实大板的冷启动 profile 决定。
+
+`historyHash` 每次按全部版本的元数据清单确定计算，当前规模下摘要频率为 30 秒，暂不维护增量元数据索引；规模成本由 `yarn bench:history` 的 `historyHash` 行独立观察。
 
 普通追加与 Join 的成本随新增记录和实际受影响对象、层序闭包增长，不以历史总长为输入。显式组切换、restore 和冷初始化允许完整投影。`yarn bench:history` 分别测量 append、显式 merge、Join、检查点恢复和无检查点初始化，并拦截增量路径的全量投影、全日志导出和自动 merge-version。
 

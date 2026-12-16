@@ -77,6 +77,15 @@ class MaterializedBoardProjection {
   }
 
   /**
+   * 更新未知未载对象与区块的应然投影来源
+   * @param {import("./derived-board-projection.js").DerivedBoardProjection} derived - 新的应然投影
+   * @returns {void}
+   */
+  setDerived(derived) {
+    this.#derived = derived;
+  }
+
+  /**
    * 物化对象状态根哈希
    * @type {string}
    */

@@ -48,6 +48,8 @@ OperationLog
 
 `repairFrom` 校验检查点的 operationSetRoot。空尾部直接复制检查点投影，非空尾部走增量投影，不导出检查点完整操作集来重算激活状态。
 
+BoardApi 与 BoardProjection 共用同一个 `HistoryProjection` 实例，启动期同一 operationSetRoot 的全量分析命中同一缓存，不会因两个实例重复重建投影。持久化检查点尚未启用，冷启动仍走日志恢复加完整投影；是否引入由真实大板的冷启动 profile 决定。
+
 ## 对象与 trash 口径
 
 - `objects` 保存当前存活对象的序列化快照，不区分是否驻留内存。

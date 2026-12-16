@@ -91,16 +91,21 @@ class BoardProjection {
   /**
    * 构造投影协调器
    * @param {import("../board/board-core.js").BoardCore} boardCore - 白板核心
-   * @param {{operationSet?: import("../hit/operation-set.js").PersistentOperationSet, onChunkLoad?: (chunkId: number) => void, onDerivedChange?: () => void}} [options] - 当前操作集与区块加载、应然变化回调
+   * @param {{operationSet?: import("../hit/operation-set.js").PersistentOperationSet, onChunkLoad?: (chunkId: number) => void, onDerivedChange?: () => void, historyProjection?: HistoryProjection}} [options] - 当前操作集与区块加载、应然变化回调，以及可复用的历史投影器
    */
-  constructor(boardCore, { operationSet, onChunkLoad, onDerivedChange } = {}) {
+  constructor(
+    boardCore,
+    { operationSet, onChunkLoad, onDerivedChange, historyProjection } = {},
+  ) {
     this.#boardCore = boardCore;
     this.#onDerivedChange = onDerivedChange ?? null;
-    this.#historyProjection = new HistoryProjection({
-      log: boardCore.operationLog,
-      width: boardCore.width,
-      height: boardCore.height,
-    });
+    this.#historyProjection =
+      historyProjection ??
+      new HistoryProjection({
+        log: boardCore.operationLog,
+        width: boardCore.width,
+        height: boardCore.height,
+      });
     this.#derivedOperationSet = operationSet ?? null;
     this.#derived = operationSet === undefined
       ? new DerivedBoardProjection({ width: boardCore.width, height: boardCore.height })
@@ -211,7 +216,14 @@ class BoardProjection {
    * @returns {void}
    */
   restoreDerived(snapshot, operationSet) {
-    this.#derived.restore(snapshot);
+    // 不原地改写共享 HistoryProjection 缓存中的投影，另行恢复到新实例
+    const derived = new DerivedBoardProjection({
+      width: this.#boardCore.width,
+      height: this.#boardCore.height,
+    });
+    derived.restore(snapshot);
+    this.#derived = derived;
+    this.#materialized.setDerived(derived);
     if (operationSet !== undefined) this.#derivedOperationSet = operationSet;
     this.refreshMaterialized();
   }

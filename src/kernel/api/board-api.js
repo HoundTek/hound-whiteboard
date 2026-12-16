@@ -311,17 +311,18 @@ class BoardApi {
       registry: this.#followGroupRegistry,
     });
     this.#lastHistoryViewSignature = this.#currentHistoryViewSignature();
-    this.#projection = new BoardProjection(boardCore, {
-      operationSet: this.#historyCursor.getOperationSet(),
-      onChunkLoad: (chunkId) => {
-        this.#repairPendingObjectsForChunk(chunkId);
-        this.#repairPendingLayerForChunk(chunkId);
-      },
-    });
     this.#historyProjection = new HistoryProjection({
       log: boardCore.operationLog,
       width: boardCore.width,
       height: boardCore.height,
+    });
+    this.#projection = new BoardProjection(boardCore, {
+      operationSet: this.#historyCursor.getOperationSet(),
+      historyProjection: this.#historyProjection,
+      onChunkLoad: (chunkId) => {
+        this.#repairPendingObjectsForChunk(chunkId);
+        this.#repairPendingLayerForChunk(chunkId);
+      },
     });
     boardCore.setVersionContextProvider(({ recordId, source, effect }) =>
       this.#versionContextFor(recordId, source, effect),
