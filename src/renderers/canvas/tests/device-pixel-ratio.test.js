@@ -243,7 +243,16 @@ describe("高分屏设备像素倍率", () => {
       // 真的走了 tile 路径，否则下面的一致性断言没有意义
       expect(info.enabled).toBe(true);
       expect(info.tileCount).toBeGreaterThan(0);
-      expect(renderer.getTileBitmapSize?.()).toBe(info.tileSize * DPR);
+      // 200×150 chunk 在 zoom 1 派生 400×300 tile；位图按 DPR 放大
+      expect({ width: info.tileWidth, height: info.tileHeight }).toEqual({
+        width: 400,
+        height: 300,
+      });
+      expect({
+        width: info.bitmapWidth,
+        height: info.bitmapHeight,
+      }).toEqual({ width: 400 * DPR, height: 300 * DPR });
+      expect(renderer.getTileBitmapSize?.()).toBe(info.bitmapWidth);
     } finally {
       host.restore();
     }

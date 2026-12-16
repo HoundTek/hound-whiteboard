@@ -7,19 +7,26 @@
 
 import { intersectsRanges, RectangleRange } from "../../kernel/range/index.js";
 import {
+  levelForChunk,
   levelForZoom,
   tileDeviceRect,
-  tileRangeForWorldRect,
-  tileScreenSizeDevice,
-  tileWorldRect,
+  tileRangeForWorldRectBySize,
+  tileWorldRectBySize,
+  tileWorldSize,
 } from "./tile-grid.js";
 
 /**
- * 默认 tile 边长（CSS 像素）
+ * 单块 tile 允许的局部脏区数量上限
+ * @description 超过后把已有脏区合并成一个包围矩形继续局部重绘，避免逐个裁剪重绘反复遍历，
+ * 也避免大 tile 因多个邻接对象失效退化成整块重画。
+ */
+const MAX_TILE_DIRTY_RECTS = 8;
+
+/**
+ * 默认 tile 屏幕基准边长（CSS 像素）
  * @description
- * tile 在屏幕空间恒为此尺寸，与缩放和视口无关。
- * 取 256 是为了让缓存面积贴近视口面积：块越大，外扩区与网格取整的浪费越大，
- * 900x700 的视口配 1024 的块时，外扩后要铺 3 列，覆盖面积是视口的 3.4 倍。
+ * 对齐 chunk 网格时作为目标屏幕边长：tile 世界边长取 chunk 边长 × 2^k，
+ * 使 tile 屏幕边长落在 `[基准, 2 × 基准)`。显式传入 `tileSize` 时则作为固定方格基准。
  * @type {number}
  */
 const DEFAULT_TILE_SIZE = 256;
@@ -42,6 +49,7 @@ const DEFAULT_TILE_BUDGET_BYTES = 64 * 1024 * 1024;
  * @property {RectangleRange} worldRect - 世界范围
  * @property {OffscreenCanvas | HTMLCanvasElement} canvas - 位图画布
  * @property {boolean} dirty - 是否需要整块重新光栅化
+ * @property {RectangleRange[]} dirtyRects - 需要局部重绘的世界矩形
  */
 
 /**
@@ -56,10 +64,53 @@ const DEFAULT_TILE_BUDGET_BYTES = 64 * 1024 * 1024;
  */
 class TileStore {
   /**
-   * tile 边长（像素）
+   * tile 基准边长配置（显式 `tileSize` 为固定方格基准，对齐模式下为目标屏幕边长）
    * @type {number}
    */
   tileSize;
+
+  /**
+   * chunk 世界宽度；仅对齐 chunk 网格时非零
+   * @type {number}
+   */
+  chunkWidth = 0;
+
+  /**
+   * chunk 世界高度；仅对齐 chunk 网格时非零
+   * @type {number}
+   */
+  chunkHeight = 0;
+
+  /**
+   * 当前层级下单块 tile 的世界宽度
+   * @type {number}
+   */
+  tileWidth = 0;
+
+  /**
+   * 当前层级下单块 tile 的世界高度
+   * @type {number}
+   */
+  tileHeight = 0;
+
+  /**
+   * 当前横向层级，决定列间距
+   * @type {number}
+   */
+  levelX = 0;
+
+  /**
+   * 当前纵向层级，决定行间距
+   * @type {number}
+   */
+  levelY = 0;
+
+  /**
+   * 是否按 chunk 网格派生 tile 尺寸
+   * @type {boolean}
+   * @private
+   */
+  #chunkAligned;
 
   /**
    * tile 画布工厂
@@ -79,7 +130,7 @@ class TileStore {
    * tile 位图像素相对世界单位的倍率
    * @description
    * 高分屏下 tile 必须按设备像素分配位图，否则合成到高位图输出时会被放大，
-   * 描边发虚。tileSize 仍以世界单位表达，位图尺寸 = tileSize × deviceScale。
+   * 描边发虚。tile 世界边长按当前层级换算，位图尺寸 = 世界边长 × zoom × deviceScale。
    * @type {number}
    */
   deviceScale;
@@ -99,7 +150,8 @@ class TileStore {
   zoom = 1;
 
   /**
-   * 当前层级，决定格子间距
+   * 当前横向层级，兼容旧调用方；与 `levelX` 相同
+   * @description 矩形 tile 的纵向层级见 `levelY`。
    * @type {number}
    */
   level = 0;
@@ -119,9 +171,25 @@ class TileStore {
   rebuildCount = 0;
 
   /**
-   * @param {{ tileSize?: number, deviceScale?: number, createCanvas?: (width: number, height: number) => OffscreenCanvas | HTMLCanvasElement }} [options={}] - 配置项
+   * @param {{ tileSize?: number, chunkWidth?: number, chunkHeight?: number, deviceScale?: number, createCanvas?: (width: number, height: number) => OffscreenCanvas | HTMLCanvasElement }} [options={}] - 配置项
+   * @description
+   * 显式传入 `tileSize` 时沿用固定方格网格（按屏幕基准取档）；
+   * 省略 `tileSize` 并提供正数 `chunkWidth` / `chunkHeight` 时，tile 世界边长由
+   * chunk 边长 × 2^k 派生，屏幕边长落在 `[tileSize, 2 × tileSize)`（默认 256）。
    */
   constructor(options = {}) {
+    const chunkWidth =
+      Number.isFinite(options.chunkWidth) && options.chunkWidth > 0
+        ? options.chunkWidth
+        : 0;
+    const chunkHeight =
+      Number.isFinite(options.chunkHeight) && options.chunkHeight > 0
+        ? options.chunkHeight
+        : 0;
+    this.#chunkAligned =
+      options.tileSize === undefined && chunkWidth > 0 && chunkHeight > 0;
+    this.chunkWidth = this.#chunkAligned ? chunkWidth : 0;
+    this.chunkHeight = this.#chunkAligned ? chunkHeight : 0;
     this.tileSize = options.tileSize ?? DEFAULT_TILE_SIZE;
     const scale = options.deviceScale;
     this.deviceScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
@@ -129,6 +197,7 @@ class TileStore {
       options.createCanvas ??
       ((width, height) => new OffscreenCanvas(width, height));
     this.maxBytes = options.maxBytes ?? DEFAULT_TILE_BUDGET_BYTES;
+    this.#applyTileGeometry(this.zoom);
   }
 
   /**
@@ -141,12 +210,28 @@ class TileStore {
   }
 
   /**
-   * 单块 tile 的标称位图边长（设备像素）
+   * 单块 tile 的标称位图宽度（设备像素）
    * @description 实际位图按每块取整后的屏幕矩形分配，与标称值最多相差 1 像素。
    * @type {number}
    */
   get bitmapSize() {
-    return Math.max(1, Math.round(this.screenSizeDevice));
+    return this.bitmapWidth;
+  }
+
+  /**
+   * 单块 tile 的标称位图宽度（设备像素）
+   * @type {number}
+   */
+  get bitmapWidth() {
+    return Math.max(1, Math.round(this.screenWidthDevice));
+  }
+
+  /**
+   * 单块 tile 的标称位图高度（设备像素）
+   * @type {number}
+   */
+  get bitmapHeight() {
+    return Math.max(1, Math.round(this.screenHeightDevice));
   }
 
   /**
@@ -173,7 +258,9 @@ class TileStore {
    * @returns {string}
    */
   key(tx, ty) {
-    return `${this.level}:${tx},${ty}`;
+    return this.levelX === this.levelY
+      ? `${this.levelX}:${tx},${ty}`
+      : `${this.levelX},${this.levelY}:${tx},${ty}`;
   }
 
   /**
@@ -184,15 +271,15 @@ class TileStore {
   rangeForWorldRect(rect) {
     const normalized = RectangleRange.fromRectLike(rect);
     if (!normalized) return undefined;
-    const range = tileRangeForWorldRect(
+    const range = tileRangeForWorldRectBySize(
       {
         left: normalized.left,
         top: normalized.top,
         right: normalized.left + normalized.width,
         bottom: normalized.top + normalized.height,
       },
-      this.level,
-      this.tileSize,
+      this.tileWidth,
+      this.tileHeight,
     );
     return {
       minTx: range.minIx,
@@ -203,16 +290,27 @@ class TileStore {
   }
 
   /**
-   * 单块屏幕边长（设备像素）
+   * 单块屏幕宽度（设备像素）
+   * @type {number}
+   */
+  get screenWidthDevice() {
+    return this.tileWidth * this.zoom * this.deviceScale;
+  }
+
+  /**
+   * 单块屏幕高度（设备像素）
+   * @type {number}
+   */
+  get screenHeightDevice() {
+    return this.tileHeight * this.zoom * this.deviceScale;
+  }
+
+  /**
+   * 单块屏幕宽度（设备像素），兼容旧调用方；高度见 `screenHeightDevice`
    * @type {number}
    */
   get screenSizeDevice() {
-    return tileScreenSizeDevice(
-      this.level,
-      this.zoom,
-      this.deviceScale,
-      this.tileSize,
-    );
+    return this.screenWidthDevice;
   }
 
   /**
@@ -229,7 +327,7 @@ class TileStore {
     if (nextZoom === this.zoom && nextScale === this.deviceScale) return false;
     this.zoom = nextZoom;
     this.deviceScale = nextScale;
-    this.level = levelForZoom(nextZoom);
+    this.#applyTileGeometry(nextZoom);
     this.clear();
     return true;
   }
@@ -238,11 +336,16 @@ class TileStore {
    * 计算单块 tile 的屏幕矩形（设备像素）
    * @param {number} tx - 横向块序号
    * @param {number} ty - 纵向块序号
-   * @param {{ x: number, y: number }} originDevice - 视口原点（设备像素）
    * @returns {{ left: number, top: number, width: number, height: number }} 屏幕矩形
    */
   deviceRect(tx, ty) {
-    return tileDeviceRect(tx, ty, this.screenSizeDevice);
+    return tileDeviceRect(
+      tx,
+      ty,
+      this.screenWidthDevice,
+      { x: 0, y: 0 },
+      this.screenHeightDevice,
+    );
   }
 
   /**
@@ -276,8 +379,8 @@ class TileStore {
   /**
    * 按世界矩形标记相关 tile 为脏
    * @description
-   * 只决定「重建哪些块」，不为块内的小块记录矩形：块内一律整块重画，
-   * 局部裁剪重画会把穿过裁剪边界的对象按裁剪后的形状再画一遍，留下可见直边。
+   * 变化矩形完整落在一个 tile 内时记录局部脏区，只重绘块内针对该区域裁剪的一小块；
+   * 跨 tile 的矩形直接标整块重建，避免把穿过脏区边界的对象按裁剪后的形状重画。
    * 尚未创建的 tile 无需标记，创建时即为整块脏。
    * @param {RectangleRange | Object} worldRect - 内容发生变化的世界矩形
    * @returns {number} 被标记的 tile 数量
@@ -287,12 +390,27 @@ class TileStore {
     if (!rect) return 0;
 
     const range = this.rangeForWorldRect(rect);
+    if (!range) return 0;
+    const singleTile =
+      range.minTx === range.maxTx && range.minTy === range.maxTy;
     let marked = 0;
     for (let ty = range.minTy; ty <= range.maxTy; ty++) {
       for (let tx = range.minTx; tx <= range.maxTx; tx++) {
         const tile = this.#tiles.get(this.key(tx, ty));
         if (!tile || tile.dirty) continue;
-        tile.dirty = true;
+        if (singleTile) {
+          tile.dirtyRects.push(rect);
+          if (tile.dirtyRects.length > MAX_TILE_DIRTY_RECTS) {
+            const merged = tile.dirtyRects.reduce((acc, dirtyRect) =>
+              acc ? acc.union(dirtyRect) : RectangleRange.from(dirtyRect),
+            null);
+            tile.dirtyRects.length = 0;
+            if (merged) tile.dirtyRects.push(merged);
+          }
+        } else {
+          tile.dirty = true;
+          tile.dirtyRects.length = 0;
+        }
         marked++;
       }
     }
@@ -308,6 +426,7 @@ class TileStore {
     for (const tile of this.#tiles.values()) {
       if (tile.dirty) continue;
       tile.dirty = true;
+      tile.dirtyRects.length = 0;
       marked++;
     }
     return marked;
@@ -319,7 +438,7 @@ class TileStore {
    * @returns {boolean} 整块脏或存在局部脏区
    */
   isDirty(tile) {
-    return tile.dirty;
+    return tile.dirty || tile.dirtyRects.length > 0;
   }
 
   /**
@@ -357,6 +476,7 @@ class TileStore {
    */
   markRebuilt(tile) {
     tile.dirty = false;
+    tile.dirtyRects.length = 0;
     this.rebuildCount++;
   }
 
@@ -381,6 +501,28 @@ class TileStore {
   }
 
   /**
+   * 按当前缩放与层级更新 tile 世界边长
+   * @param {number} zoom - 缩放倍率
+   * @returns {void}
+   * @private
+   */
+  #applyTileGeometry(zoom) {
+    if (this.#chunkAligned) {
+      this.levelX = levelForChunk(zoom, this.chunkWidth, this.tileSize);
+      this.levelY = levelForChunk(zoom, this.chunkHeight, this.tileSize);
+      this.tileWidth = tileWorldSize(this.levelX, this.chunkWidth);
+      this.tileHeight = tileWorldSize(this.levelY, this.chunkHeight);
+    } else {
+      const level = levelForZoom(zoom);
+      this.levelX = level;
+      this.levelY = level;
+      this.tileWidth = tileWorldSize(level, this.tileSize);
+      this.tileHeight = this.tileWidth;
+    }
+    this.level = this.levelX;
+  }
+
+  /**
    * 创建单块 tile
    * @param {number} tx - 横向 tile 序号
    * @param {number} ty - 纵向 tile 序号
@@ -388,7 +530,12 @@ class TileStore {
    * @private
    */
   #createTile(tx, ty) {
-    const world = tileWorldRect(tx, ty, this.level, this.tileSize);
+    const world = tileWorldRectBySize(
+      tx,
+      ty,
+      this.tileWidth,
+      this.tileHeight,
+    );
     const rect = this.deviceRect(tx, ty);
     const width = Math.max(1, rect.width);
     const height = Math.max(1, rect.height);
@@ -397,6 +544,8 @@ class TileStore {
       tx,
       ty,
       level: this.level,
+      levelX: this.levelX,
+      levelY: this.levelY,
       worldX: world.left,
       worldY: world.top,
       worldRect: new RectangleRange(
@@ -411,6 +560,7 @@ class TileStore {
       canvas: this.#createCanvas(width, height),
       bytes: width * height * 4,
       dirty: true,
+      dirtyRects: [],
     };
   }
 }

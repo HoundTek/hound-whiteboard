@@ -341,10 +341,23 @@ class ViewportRenderer extends Renderer {
         : TILE_CACHE_MARGIN_RATIO;
     this.#tileLayers = new Map();
     this.#tileLayerSeq = 0;
-    this.#tileStoreOptions = {
-      tileSize: options.tileSize ?? DEFAULT_TILE_SIZE,
-      maxBytes: options.tileBudgetBytes ?? DEFAULT_TILE_BUDGET_BYTES,
-    };
+    const chunkWidth = viewport?.chunkWidth;
+    const chunkHeight = viewport?.chunkHeight;
+    this.#tileStoreOptions =
+      options.tileSize === undefined &&
+      Number.isFinite(chunkWidth) &&
+      chunkWidth > 0 &&
+      Number.isFinite(chunkHeight) &&
+      chunkHeight > 0
+        ? {
+            chunkWidth,
+            chunkHeight,
+            maxBytes: options.tileBudgetBytes ?? DEFAULT_TILE_BUDGET_BYTES,
+          }
+        : {
+            tileSize: options.tileSize ?? DEFAULT_TILE_SIZE,
+            maxBytes: options.tileBudgetBytes ?? DEFAULT_TILE_BUDGET_BYTES,
+          };
     this.#tileStore = new TileStore({
       ...this.#tileStoreOptions,
       deviceScale: this._deviceScale,
@@ -1663,6 +1676,8 @@ class ViewportRenderer extends Renderer {
    * 重新光栅化单块 tile
    * @description
    * tile 上下文以 tile 世界原点为视口原点，对象按全局层叠顺序绘制并裁剪到 tile 内。
+   * 整块脏时清空整块重画；局部脏区来自完整落在本块内的变化矩形，逐个裁剪重绘该区域；
+   * 与变化矩形相交的其他对象也按局部裁剪重画，但 clip 区域始终覆盖完整变化范围。
    * 每个 tile 都重画所有与之相交的对象，跨 tile 对象的过绘是保持层叠正确的代价。
    * @param {import("./tile-cache.js").TileEntry} tile - 目标 tile
    * @param {Array<{object: BasicObject, paddedWorldRect?: RectangleRange}>} items - 按层叠顺序排列的静态对象，已含外扩范围
@@ -1727,14 +1742,68 @@ class ViewportRenderer extends Renderer {
       });
     }
 
-    // 只重建受影响的块，但整块重画。
-    // 局部脏区重画会把穿过脏区边界的对象按裁剪后的形状再画一遍，
-    // 提交后能在边界上看到一条直边；整块重画不会切任何对象。
-    this.clearRegion(ctx, fullRect);
-    this.renderRegion(ctx, viewportContext, entries, fullRect);
+    if (tile.dirty) {
+      this.clearRegion(ctx, fullRect);
+      this.renderRegion(ctx, viewportContext, entries, fullRect);
+      store.markRebuilt(tile);
+      this.#tileRebuildCount += 1;
+      return [fullRect];
+    }
+
+    // 局部脏区只重绘 tile 内的小块，其余像素保持不动；
+    // 跨 tile 的变化已在标记阶段退化为整块脏，不会在这里被边界裁剪。
+    const rebuiltRects = [];
+    for (const worldRect of tile.dirtyRects) {
+      const localRect = this.#worldRectToTileRect(
+        worldRect,
+        tile,
+        zoom,
+        deviceScale,
+      );
+      if (!localRect) continue;
+      this.clearRegion(ctx, localRect);
+      this.renderRegion(ctx, viewportContext, entries, localRect);
+      rebuiltRects.push(localRect);
+    }
     store.markRebuilt(tile);
     this.#tileRebuildCount += 1;
-    return [fullRect];
+    return rebuiltRects;
+  }
+
+  /**
+   * 把世界矩形换算成 tile 内的像素矩形并裁剪到 tile 边界
+   * @param {RectangleRange} worldRect - 世界矩形
+   * @param {import("./tile-cache.js").TileEntry} tile - 目标 tile
+   * @param {number} zoom - 光栅缩放倍率
+   * @param {number} deviceScale - 设备像素倍率
+   * @returns {RectangleRange | undefined} tile 内矩形，完全在外时返回 undefined
+   * @private
+   */
+  #worldRectToTileRect(worldRect, tile, zoom, deviceScale) {
+    const cssWidth = tile.deviceRect.width / deviceScale;
+    const cssHeight = tile.deviceRect.height / deviceScale;
+    const left = Math.max(
+      0,
+      tileLocalDevice(worldRect.left, tile.boundaryLeft, zoom, deviceScale) /
+        deviceScale,
+    );
+    const top = Math.max(
+      0,
+      tileLocalDevice(worldRect.top, tile.boundaryTop, zoom, deviceScale) /
+        deviceScale,
+    );
+    const right = Math.min(
+      cssWidth,
+      tileLocalDevice(worldRect.right, tile.boundaryLeft, zoom, deviceScale) /
+        deviceScale,
+    );
+    const bottom = Math.min(
+      cssHeight,
+      tileLocalDevice(worldRect.bottom, tile.boundaryTop, zoom, deviceScale) /
+        deviceScale,
+    );
+    if (right <= left || bottom <= top) return undefined;
+    return new RectangleRange(left, top, right - left, bottom - top);
   }
 
   /**
@@ -1891,8 +1960,8 @@ class ViewportRenderer extends Renderer {
   }
 
   /**
-   * 单块 tile 的位图边长（设备像素）
-   * @returns {number} 位图边长
+   * 单块 tile 的位图宽度（设备像素）
+   * @returns {number} 位图宽度
    */
   getTileBitmapSize() {
     return this.#tileStore.bitmapSize;
@@ -1900,7 +1969,7 @@ class ViewportRenderer extends Renderer {
 
   /**
    * 读取 tile 缓存调试信息
-   * @returns {{ enabled: boolean, tileSize: number, tileCount: number, dirtyCount: number, rebuildCount: number, bytes: number, level: number, zoom: number, layers: number, layerZooms: number[], layerStates: Array<{zoom: number, tiles: number, dirty: number}>, prefetchCount: number }}
+   * @returns {{ enabled: boolean, tileSize: number, tileWidth: number, tileHeight: number, tileScreenWidth: number, tileScreenHeight: number, bitmapWidth: number, bitmapHeight: number, tileCount: number, dirtyCount: number, rebuildCount: number, bytes: number, level: number, levelY: number, zoom: number, layers: number, layerZooms: number[], layerStates: Array<{zoom: number, tiles: number, dirty: number}>, prefetchCount: number }}
    */
   getTileDebugInfo() {
     let tileCount = 0;
@@ -1914,11 +1983,18 @@ class ViewportRenderer extends Renderer {
     return {
       enabled: this.#useTiles(),
       tileSize: this.#tileStore.tileSize,
+      tileWidth: this.#tileStore.tileWidth,
+      tileHeight: this.#tileStore.tileHeight,
+      tileScreenWidth: this.#tileStore.tileWidth * this.#tileStore.zoom,
+      tileScreenHeight: this.#tileStore.tileHeight * this.#tileStore.zoom,
+      bitmapWidth: this.#tileStore.bitmapWidth,
+      bitmapHeight: this.#tileStore.bitmapHeight,
       tileCount,
       dirtyCount,
       rebuildCount: this.#tileRebuildCount,
       bytes,
       level: this.#tileStore.level,
+      levelY: this.#tileStore.levelY,
       zoom: this.#tileStore.zoom,
       layers: this.#tileLayers.size,
       layerZooms: [...this.#tileLayers.values()]

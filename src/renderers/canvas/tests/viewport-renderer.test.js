@@ -198,8 +198,8 @@ function createViewportContext(options = {}) {
     },
     origin: new Vector(0, 0),
     zoom: 1,
-    chunkWidth: 800,
-    chunkHeight: 600,
+    chunkWidth: options.chunkWidth ?? 800,
+    chunkHeight: options.chunkHeight ?? 600,
     getViewportScreenRect() {
       return new RectangleRange(0, 0, 800, 600);
     },
@@ -1408,6 +1408,8 @@ describe("ViewportRenderer", () => {
           outputCanvas,
           withWorldRect: true,
           viewportSize: { width, height },
+          chunkWidth: 1024,
+          chunkHeight: 1024,
         });
         const renderer = trackRenderer(
           new ViewportRenderer(viewport, aom, {
@@ -1420,8 +1422,10 @@ describe("ViewportRenderer", () => {
         return renderer.getTileDebugInfo();
       };
 
-      // 边长固定：大视口不再推到 2048，避免单块位图与覆盖面积一起膨胀
+      // 默认 1024 chunk 派生的 tile 边长固定，不随视口尺寸推大
       expect(inspect(900, 700).tileSize).toBe(256);
+      expect(inspect(900, 700).tileWidth).toBe(256);
+      expect(inspect(900, 700).tileHeight).toBe(256);
       expect(inspect(1920, 1080).tileSize).toBe(256);
 
       // 规格里 900x700 在倍率 2 下曾占 96MB，现在必须压到一个视口面积量级
@@ -1430,6 +1434,41 @@ describe("ViewportRenderer", () => {
 
       // 每块位图 = (边长 × 倍率)²，字节数必须与块数一致
       expect(highDpi.bytes).toBe(highDpi.tileCount * (256 * 2) * (256 * 2) * 4);
+    });
+
+    test("省略 tileSize 时 tile 网格按 chunk 尺寸派生并与 chunk 边界对齐", () => {
+      const outputCanvas = createCanvas(
+        800,
+        600,
+        createContext("probe", []),
+      );
+      const { viewport, aom } = createViewportContext({
+        staticObjects: [],
+        outputCanvas,
+        withWorldRect: true,
+        chunkWidth: 800,
+        chunkHeight: 600,
+      });
+      const renderer = trackRenderer(
+        new ViewportRenderer(viewport, aom, { canvas: outputCanvas }),
+      );
+      renderer._scheduler.scheduleFrame = () => 0;
+      renderer.flush();
+
+      const info = renderer.getTileDebugInfo();
+      // 800×600 chunk 在 zoom 1 派生出 400×300 的矩形 tile（各为 chunk 的 1/2）
+      expect({
+        width: info.tileWidth,
+        height: info.tileHeight,
+        level: info.level,
+        levelY: info.levelY,
+      }).toEqual({ width: 400, height: 300, level: -1, levelY: -1 });
+      expect({
+        width: info.tileScreenWidth,
+        height: info.tileScreenHeight,
+      }).toEqual({ width: 400, height: 300 });
+      // 视口 800×600 外扩 10% 覆盖 4×4 块矩形 tile
+      expect(info.tileCount).toBe(16);
     });
 
     test("首次 flush 重建覆盖范围内的 tile 并合成可见 tile", () => {
@@ -1596,7 +1635,11 @@ describe("ViewportRenderer", () => {
       expect(composites).toHaveLength(1);
     });
 
-    test("对象进出 AOM 时整块重画受影响的那一块", () => {
+    /**
+     * 安装记录 tile 清理区域的假画布
+     * @returns {{ tileClears: Array<number[]>, restore: () => void }}
+     */
+    function installTileClearRecorder() {
       const previousCanvas = globalThis.OffscreenCanvas;
       const tileClears = [];
       // 替换 tile 画布实现，直接记录每块 tile 上的清理尺寸
@@ -1620,25 +1663,50 @@ describe("ViewportRenderer", () => {
           };
         }
       };
+      return {
+        tileClears,
+        restore() {
+          globalThis.OffscreenCanvas = previousCanvas;
+        },
+      };
+    }
 
+    test("单个 tile 内的对象进出 AOM 时只清理块内局部区域", () => {
+      const recorder = installTileClearRecorder();
       try {
         const { renderer, objects } = createTileScenario([
           new Vector(20, 20),
           new Vector(700, 500),
         ]);
-        tileClears.length = 0;
+        recorder.tileClears.length = 0;
 
         renderer.invalidateCachedObjects([objects[0]]);
         renderer.flush();
 
-        expect(tileClears.length).toBeGreaterThan(0);
-        // 受影响的那一块整块重画：局部重画会在脏区边界留下直边
-        for (const [, , width, height] of tileClears) {
-          expect(width).toBe(512);
-          expect(height).toBe(512);
+        // 对象范围 (18,18,14,14) 完整落在 tile (0,0) 内，局部重绘只清这一块
+        expect(recorder.tileClears).toEqual([[18, 18, 14, 14]]);
+      } finally {
+        recorder.restore();
+      }
+    });
+
+    test("跨 tile 对象按整块重画受影响 tile，避免局部裁剪留下直边", () => {
+      const recorder = installTileClearRecorder();
+      try {
+        const { renderer, objects } = createTileScenario([new Vector(20, 20)]);
+        // 扩展对象范围跨越 x=512 的 tile 边界
+        objects[0].rich.boundingBox = new RectangleRange(0, 0, 600, 10);
+        recorder.tileClears.length = 0;
+
+        renderer.invalidateCachedObjects([objects[0]]);
+        renderer.flush();
+
+        expect(recorder.tileClears.length).toBeGreaterThan(1);
+        for (const [, , width, height] of recorder.tileClears) {
+          expect({ width, height }).toEqual({ width: 512, height: 512 });
         }
       } finally {
-        globalThis.OffscreenCanvas = previousCanvas;
+        recorder.restore();
       }
     });
 

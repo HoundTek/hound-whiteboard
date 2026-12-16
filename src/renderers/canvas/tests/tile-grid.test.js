@@ -12,12 +12,15 @@
 import {
   TILE_SCREEN_SIZE,
   levelForZoom,
+  levelForChunk,
   tileWorldSize,
   tileScreenSizeDevice,
   quantizeOriginToDevicePixel,
   tileDeviceRect,
   tileRangeForWorldRect,
+  tileRangeForWorldRectBySize,
   tileWorldRect,
+  tileWorldRectBySize,
   tileBoundaryDevice,
   tileContentOrigin,
   tileLocalDevice,
@@ -256,5 +259,82 @@ describe("世界矩形到块序号", () => {
       level,
     );
     expect(range).toEqual({ minIx: -1, minIy: -1, maxIx: 0, maxIy: 0 });
+  });
+});
+
+describe("chunk 对齐的 tile 层级", () => {
+  test("默认 1024 chunk 与 256 屏幕取档的层级一致", () => {
+    for (const zoom of ZOOMS) {
+      expect(levelForChunk(zoom, 1024)).toBe(levelForZoom(zoom) - 2);
+    }
+  });
+
+  test("任意 chunk 边长下 tile 屏幕边长都落在基准区间", () => {
+    for (const chunkSize of [1024, 800, 600, 300, 150, 128]) {
+      for (const zoom of ZOOMS) {
+        const level = levelForChunk(zoom, chunkSize);
+        const size = tileScreenSizeDevice(level, zoom, 1, chunkSize);
+        expect({
+          chunkSize,
+          zoom,
+          inBand:
+            size >= TILE_SCREEN_SIZE - 1e-9 &&
+            size < TILE_SCREEN_SIZE * 2 + 1e-9,
+        }).toEqual({ chunkSize, zoom, inBand: true });
+      }
+    }
+  });
+
+  test("tile 世界边长是 chunk 边长的 2 的整数次幂倍", () => {
+    for (const chunkSize of [1024, 800, 600, 300, 150, 128]) {
+      for (const zoom of ZOOMS) {
+        const level = levelForChunk(zoom, chunkSize);
+        const ratio = tileWorldSize(level, chunkSize) / chunkSize;
+        expect(Math.abs(Math.log2(ratio) - Math.round(Math.log2(ratio)))).toBeLessThan(
+          1e-9,
+        );
+      }
+    }
+  });
+
+  test("chunk 边界落在 tile 边界上", () => {
+    for (const chunkSize of [1024, 800, 600, 300, 150]) {
+      for (const zoom of [0.1, 0.5, 1, 2, 8]) {
+        const level = levelForChunk(zoom, chunkSize);
+        const tileWorld = tileWorldSize(level, chunkSize);
+        const ratio = chunkSize / tileWorld;
+        const nested =
+          Number.isInteger(ratio) || Number.isInteger(tileWorld / chunkSize);
+        expect({ chunkSize, zoom, nested }).toEqual({
+          chunkSize,
+          zoom,
+          nested: true,
+        });
+      }
+    }
+  });
+});
+
+describe("矩形 tile 网格", () => {
+  test("按世界宽高计算矩形 tile 的序号范围与世界矩形", () => {
+    const range = tileRangeForWorldRectBySize(
+      { left: 0, top: 0, right: 800, bottom: 600 },
+      400,
+      300,
+    );
+    expect(range).toEqual({ minIx: 0, minIy: 0, maxIx: 1, maxIy: 1 });
+    expect(tileWorldRectBySize(1, 1, 400, 300)).toEqual({
+      left: 400,
+      top: 300,
+      width: 400,
+      height: 300,
+    });
+  });
+
+  test("tileDeviceRect 支持矩形宽高且相邻边界共享", () => {
+    const first = tileDeviceRect(0, 0, 800, { x: 0, y: 0 }, 600);
+    const next = tileDeviceRect(1, 1, 800, { x: 0, y: 0 }, 600);
+    expect(first).toEqual({ left: 0, top: 0, width: 800, height: 600 });
+    expect(next).toEqual({ left: 800, top: 600, width: 800, height: 600 });
   });
 });

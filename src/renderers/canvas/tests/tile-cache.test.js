@@ -135,6 +135,72 @@ describe("TileStore#markDirtyWorldRect", () => {
     expect(store.countDirty()).toBe(tiles.length);
   });
 
+  test("单个 tile 内的变化记为局部脏区而不是整块重建", () => {
+    const { store } = createStore();
+    const [tile] = store.ensure(new RectangleRange(0, 0, 100, 100));
+    store.markRebuilt(tile);
+
+    store.markDirtyWorldRect(new RectangleRange(20, 20, 10, 10));
+
+    expect(tile.dirty).toBe(false);
+    expect(tile.dirtyRects).toHaveLength(1);
+    expect(store.isDirty(tile)).toBe(true);
+    expect(store.countDirty()).toBe(1);
+
+    store.markRebuilt(tile);
+    expect(tile.dirtyRects).toHaveLength(0);
+    expect(store.isDirty(tile)).toBe(false);
+  });
+
+  test("跨 tile 的变化标记整块重建且不保留局部脏区", () => {
+    const { store } = createStore();
+    const tiles = store.ensure(new RectangleRange(0, 0, 1200, 100));
+    for (const tile of tiles) store.markRebuilt(tile);
+
+    const marked = store.markDirtyWorldRect(
+      new RectangleRange(500, 0, 40, 40),
+    );
+
+    expect(marked).toBe(2);
+    for (const tile of tiles.filter((item) =>
+      ["0:0,0", "0:1,0"].includes(item.key),
+    )) {
+      expect(tile.dirty).toBe(true);
+      expect(tile.dirtyRects).toHaveLength(0);
+    }
+  });
+
+  test("局部脏区数量超过上限时合并为包围矩形继续局部重绘", () => {
+    const { store } = createStore();
+    const [tile] = store.ensure(new RectangleRange(0, 0, 100, 100));
+    store.markRebuilt(tile);
+
+    for (let i = 0; i < 9; i++) {
+      store.markDirtyWorldRect(new RectangleRange(i * 10, 0, 5, 5));
+    }
+
+    expect(tile.dirty).toBe(false);
+    expect(tile.dirtyRects).toHaveLength(1);
+    expect(tile.dirtyRects[0]).toEqual(new RectangleRange(0, 0, 85, 5));
+    expect(store.isDirty(tile)).toBe(true);
+
+    for (let i = 9; i < 20; i++) {
+      store.markDirtyWorldRect(new RectangleRange(i * 10, 0, 5, 5));
+    }
+    expect(tile.dirty).toBe(false);
+    expect(tile.dirtyRects.length).toBeLessThanOrEqual(8);
+  });
+
+  test("整块脏的 tile 不再累积局部脏区", () => {
+    const { store } = createStore();
+    const [tile] = store.ensure(new RectangleRange(0, 0, 100, 100));
+
+    store.markDirtyWorldRect(new RectangleRange(20, 20, 10, 10));
+
+    expect(tile.dirty).toBe(true);
+    expect(tile.dirtyRects).toHaveLength(0);
+  });
+
   test("整块脏的 tile 不重复计入标记数", () => {
     const { store } = createStore();
     const tiles = store.ensure(new RectangleRange(0, 0, 100, 100));
@@ -144,6 +210,82 @@ describe("TileStore#markDirtyWorldRect", () => {
       0,
     );
     expect(tiles.every((tile) => store.isDirty(tile))).toBe(true);
+  });
+});
+
+describe("TileStore chunk 对齐网格", () => {
+  /**
+   * 创建对齐模式存储
+   * @param {number} chunkWidth - chunk 世界宽度
+   * @param {number} chunkHeight - chunk 世界高度
+   * @returns {{ store: TileStore, canvases: Array<Object> }}
+   */
+  function createAlignedStore(chunkWidth, chunkHeight) {
+    const factory = createCanvasFactory();
+    return {
+      store: new TileStore({
+        chunkWidth,
+        chunkHeight,
+        createCanvas: factory.createCanvas,
+      }),
+      canvases: factory.canvases,
+    };
+  }
+
+  test("默认 1024 chunk 派生出 256 世界边长的方块", () => {
+    const { store } = createAlignedStore(1024, 1024);
+    expect(store.tileWidth).toBe(256);
+    expect(store.tileHeight).toBe(256);
+    expect(store.levelX).toBe(-2);
+    expect(store.levelY).toBe(-2);
+  });
+
+  test("矩形 chunk 得到矩形 tile 且边界与 chunk 嵌套", () => {
+    const { store, canvases } = createAlignedStore(800, 600);
+    expect(store.tileWidth).toBe(400);
+    expect(store.tileHeight).toBe(300);
+
+    const tiles = store.ensure(new RectangleRange(0, 0, 800, 600));
+    expect(tiles).toHaveLength(4);
+    expect(canvases).toHaveLength(4);
+    expect({ width: canvases[0].width, height: canvases[0].height }).toEqual({
+      width: 400,
+      height: 300,
+    });
+    expect(tiles[0].worldRect).toEqual(new RectangleRange(0, 0, 400, 300));
+    expect(
+      store.rangeForWorldRect(new RectangleRange(800, 600, 1, 1)),
+    ).toEqual({ minTx: 2, minTy: 2, maxTx: 2, maxTy: 2 });
+  });
+
+  test("缩放变化时按轴重新取档并保持 chunk 对齐", () => {
+    const { store } = createAlignedStore(800, 600);
+
+    store.setRasterScale(0.5, 1);
+    expect({ width: store.tileWidth, height: store.tileHeight }).toEqual({
+      width: 800,
+      height: 600,
+    });
+
+    store.setRasterScale(2, 1);
+    expect({ width: store.tileWidth, height: store.tileHeight }).toEqual({
+      width: 200,
+      height: 150,
+    });
+  });
+
+  test("显式 tileSize 保留固定方格网格", () => {
+    const factory = createCanvasFactory();
+    const store = new TileStore({
+      tileSize: 512,
+      chunkWidth: 800,
+      chunkHeight: 600,
+      createCanvas: factory.createCanvas,
+    });
+    expect({ width: store.tileWidth, height: store.tileHeight }).toEqual({
+      width: 512,
+      height: 512,
+    });
   });
 });
 

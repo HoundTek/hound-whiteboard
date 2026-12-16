@@ -18,7 +18,7 @@
 ### 缓存管理
 
 - 静态内容的缓存更新分两条路径，由 `#useTiles()` 判定：为真时（`tiles` 开启且视口能提供世界矩形）静态内容由 `#drawTiles()` 直接合成到输出、缓存按脏 tile 局部重建；为假时全量重建 `#cache` 再拷贝到输出
-- tile 的格线按缩放取档：层级 `k = -floor(log2(zoom))`，一块 tile 的世界边长为 `256 × 2^k`，屏幕边长落在 256 到 512 CSS 像素之间。层级只决定切分粒度；静止帧按当前缩放光栅化，换档手势期复用历史缩放层缩放合成，停止后补精确帧
+- tile 的格线由 chunk 尺寸派生并按缩放取档：每个轴取整数层级 k，使 tile 世界边长 = chunk 边长 × 2^k、屏幕边长落在 256 到 512 CSS 像素之间（`tile-grid.js` 的 `levelForChunk`；默认 1024×1024 chunk 等价于 `256 × 2^level`）。k<0 时一个 chunk 拆成整数块 tile，k>0 时一块 tile 覆盖整数个 chunk，tile 与 chunk 边界始终嵌套；矩形 chunk 得到矩形 tile。显式传 `tileSize` 时保留固定方格网格（测试、探针与手动调参用）。层级只决定切分粒度；静止帧按当前缩放光栅化，换档手势期复用历史缩放层缩放合成，停止后补精确帧
 - 格线位置取整成**世界锚定的整数设备像素**，与视口原点无关；相邻块共用同一条边界，块宽与块内容在平移时都不变，平移帧只剩位图搬运。视口原点因此吸附到整数设备像素，保证换块时内容不错位
 - 维护一个内部的 `#cache` OffscreenCanvas，尺寸与输出 canvas 一致
 - 由 `#cacheScheduler`（`RenderScheduler` 实例）管理缓存层脏区的积累和合并
@@ -106,15 +106,18 @@ flowchart TD
 
 实测全量重建的代价与局部重建持平（100/300/600 笔画下倍率 ×0.96 至 ×1.00），收益实际来自输出层的脏区清除与拷贝
 
-### 为什么块内也整块重画
+### 块内局部重绘与跨块整块重画
 
-tile 缓存（`#tileStore`）的失效粒度是「块」，不是「块内的矩形」。`markDirtyWorldRect(rect)` 只决定重建哪些块，命中的块整块清空重画。
+tile 缓存（`#tileStore`）的失效粒度是「块」加「块内变化矩形」：
 
-曾按块内小块局部重画：先清一块，再把对象裁剪到同一块内重画。裁剪会把穿过边界的对象按裁剪后的形状再画一遍，对象提交后能在块边界上留下一条可见直边。整块重画不切任何对象，代价是 300 笔画、25 块时提交从 5.0ms 变为 20.1ms，用这个代价换掉接缝。
+- `markDirtyWorldRect(rect)` 先判断变化矩形是否完整落在单个 tile 内。完整落在单块内时把矩形记为该块的局部脏区（`dirtyRects`）；跨 tile 时直接标整块重建。
+- 局部重绘只清空局部矩形，并按同一裁剪区域、按层叠顺序重画与区域相交的静态对象。单块累计的局部脏区超过 `MAX_TILE_DIRTY_RECTS` 时合并为一个包围矩形继续局部重绘，既不反复逐个裁剪，也不把大 tile 退化成整块重画。
+- 跨 tile 的变化不走局部裁剪：对象跨块时局部矩形会被块边界截断，裁剪重绘会把穿过边界的对象按裁剪后的形状重画，留下可见直边。整块重画不切任何对象。
+- 像素回归在 `src/tests/tile-partial-invalidation-pixels.test.js`：覆盖单 tile 提交的局部重绘与从零渲染一致、跨 tile 提交与从零渲染一致。Node 光栅器下直边不体现为像素差，跨块整块重画由 `src/renderers/canvas/tests/viewport-renderer.test.js` 记录清理范围的行为测试守住。
 
-### tile 切分按缩放取档
+### tile 切分按 chunk 网格取档
 
-`tile-grid.js` 把切分与光栅化分开：层级 `k = -floor(log2 zoom)` 决定一块 tile 的世界边长 `256 × 2^k`，屏幕边长恒为 256 CSS 像素；静止帧按当前缩放光栅化，保证任意档位锐利。原实现在 `zoom === 1` 之外退回全量重绘。
+`tile-grid.js` 把切分与光栅化分开：`levelForChunk(zoom, chunkSize, targetScreenSize)` 按每个轴计算整数层级 k，使 tile 世界边长 = `chunkSize × 2^k`、屏幕边长落在 `[target, 2 × target)`（默认 target = 256 CSS）。默认 1024×1024 chunk 下与 `256 × 2^level` 完全一致；自定义方形或矩形 chunk（如 800×600 在 zoom 1 时得到 400×300 矩形 tile）同样保证 tile 与 chunk 边界嵌套、网格原点对齐。tile 位图按当前缩放光栅化，保证任意档位锐利。显式传入 `tileSize` 时绕过 chunk 派生，保留固定方格网格供测试与基准探针复现固定尺寸。原实现在 `zoom === 1` 之外退回全量重绘。
 
 块边界是**世界锚定的整数**，即 `B(i) = round(i × 屏幕边长)`，与原点无关。原点只让目标位置整体平移一个整数，因此平移不触发重新采样。早期写成 `round(i × S - origin)`，块宽会随平移抖动 ±1 像素，每帧都要重采样。
 
@@ -206,14 +209,17 @@ tile 的世界边长由层级决定，位图边长 = 世界边长 × 倍率。�
 - `renderStaticCacheToCanvas(targetCanvas, dirtyRects?)`：把缓存内容渲染到外部 canvas，传入 dirtyRects 则先确保缓存最新
 - `getTileDebugInfo()`：返回 tile 缓存与换档复用的调试快照
   - `enabled`：是否启用 tile 路径
-  - `tileSize`：tile 基准边长
+  - `tileSize`：tile 基准边长配置（显式 `tileSize` 为固定方格基准；chunk 对齐模式下为目标屏幕边长）
+  - `tileWidth` / `tileHeight`：当前层单块 tile 的世界宽高
+  - `tileScreenWidth` / `tileScreenHeight`：当前层单块 tile 的屏幕宽高（CSS 像素）
+  - `bitmapWidth` / `bitmapHeight`：单块位图宽高（设备像素）
   - `tileCount` / `dirtyCount` / `bytes`：所有层的 tile 总数、脏块数与字节占用
   - `rebuildCount`：跨层累计重建块数，层被逐出也不会回退
-  - `level` / `zoom`：当前精确层的层级与缩放
+  - `level` / `levelY` / `zoom`：当前精确层的横向、纵向层级与缩放
   - `layers` / `layerZooms`：保留的层数与各层缩放
   - `layerStates`：每层 `{ zoom, tiles, dirty }` 明细
   - `prefetchCount`：累计预建 tile 数
-- `getTileBitmapSize()`：当前精确层单块位图边长（设备像素）
+- `getTileBitmapSize()`：当前精确层单块位图宽度（设备像素）；矩形 tile 的高度见 `getTileDebugInfo().bitmapHeight`
 
 这些字段主要供 `dev/probes/zoom-out-chain.mjs`、`dev/probes/zoom-change-cost.mjs` 与调试面板使用，不参与生产逻辑。
 
@@ -227,7 +233,7 @@ const renderer = new ViewportRenderer(viewport, activeObjectManager, {
 
 - 第一参数：viewport（ViewportCore 或 Viewport 兼容实例）
 - 第二参数：ActiveObjectManager（可选，可通过 `setActiveObjectManager()` 后续设置）
-- 第三参数：选项对象，`canvas` 指定输出 canvas
+- 第三参数：选项对象，`canvas` 指定输出 canvas；省略 `tileSize` 时从 `viewport.chunkWidth` / `chunkHeight` 派生 chunk 对齐网格，显式传 `tileSize` 时使用固定方格网格
 
 ## 当前状态
 

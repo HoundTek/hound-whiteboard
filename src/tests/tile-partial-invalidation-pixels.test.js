@@ -289,6 +289,73 @@ describe("tile 局部失效的像素一致性", () => {
     expect({ mismatched, maxDiff }).toEqual({ mismatched: 0, maxDiff: 0 });
   });
 
+  test("提交完整落在单个 tile 内的对象后，局部重绘与从零渲染一致", async () => {
+    /**
+     * 渲染场景
+     * @param {boolean} incremental - 是否先渲染一次初始内容再提交新对象
+     * @returns {Promise<Uint8ClampedArray>} 像素
+     */
+    async function render(incremental) {
+      const context = await createContext({ tiles: true });
+      try {
+        const { boardCore, aom, viewport, renderer } = context;
+        const stroke = new StrokeObject(
+          1,
+          new Vector(10, 10),
+          { color: "rgba(30,30,30,0.55)", width: 10 },
+          {
+            points: [
+              { x: 0, y: 0 },
+              { x: 120, y: 60 },
+              { x: 220, y: 140 },
+            ],
+          },
+        );
+        const circle = new CircleObject(
+          2,
+          new Vector(180, 50),
+          {
+            strokeColor: "rgba(200,40,40,0.9)",
+            fillColor: "rgba(200,40,40,0.35)",
+            strokeWidth: 4,
+          },
+        );
+        circle.data.radius = 20;
+        circle.calculateRectangle?.();
+
+        boardCore.registerObjectInstance(stroke);
+        aom.add([stroke]);
+        await aom.apply([stroke]);
+
+        if (!incremental) {
+          boardCore.registerObjectInstance(circle);
+          aom.add([circle]);
+          await aom.apply([circle]);
+          viewport.flushRenderFrame();
+          return readPixels(context);
+        }
+
+        viewport.flushRenderFrame();
+        const rebuildBefore = renderer.getTileDebugInfo().rebuildCount;
+        boardCore.registerObjectInstance(circle);
+        aom.add([circle]);
+        await aom.apply([circle]);
+        viewport.flushRenderFrame();
+
+        // 圆范围 (156..204, 26..74) 加留白后完整落在 tile (1,0) 内，只重建这一块
+        expect(renderer.getTileDebugInfo().rebuildCount).toBe(rebuildBefore + 1);
+        return readPixels(context);
+      } finally {
+        context.viewport.destroy?.();
+      }
+    }
+
+    const incremental = await render(true);
+    const fromScratch = await render(false);
+    const { mismatched, maxDiff } = comparePixels(incremental, fromScratch);
+    expect({ mismatched, maxDiff }).toEqual({ mismatched: 0, maxDiff: 0 });
+  });
+
   test("经典路径下移动后旧位置同样不残留像素", async () => {
     const pixels = await renderScenario({ tiles: false, moveStroke: true });
     expect(countInk(pixels, { left: 40, top: 40, width: 160, height: 70 })).toBe(0);

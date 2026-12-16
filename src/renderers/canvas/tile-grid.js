@@ -52,6 +52,35 @@ function levelForZoom(zoom) {
 }
 
 /**
+ * 由缩放与 chunk 边长推导对齐 chunk 网格的 tile 层级
+ * @description
+ * 返回整数 k，使 tile 世界边长 `chunkSize × 2^k` 的屏幕边长落在
+ * `[targetScreenSize, 2 × targetScreenSize)`。tile 网格因此是 chunk 网格的
+ * 2 的整数次幂粗化或细分，tile 边界与 chunk 边界始终嵌套。
+ * @param {number} zoom - 缩放倍率
+ * @param {number} chunkSize - chunk 的世界边长
+ * @param {number} [targetScreenSize=TILE_SCREEN_SIZE] - 目标屏幕基准边长（CSS 像素）
+ * @returns {number} 层级
+ */
+function levelForChunk(
+  zoom,
+  chunkSize,
+  targetScreenSize = TILE_SCREEN_SIZE,
+) {
+  const normalizedChunk =
+    Number.isFinite(chunkSize) && chunkSize > 0 ? chunkSize : TILE_SCREEN_SIZE;
+  const target =
+    Number.isFinite(targetScreenSize) && targetScreenSize > 0
+      ? targetScreenSize
+      : TILE_SCREEN_SIZE;
+  const raw = Math.log2(target / (normalizedChunk * normalizeZoom(zoom)));
+  // 减去极小量，避免目标恰为 2 的整数次幂时因浮点误差向上多进一档
+  const level = Math.ceil(raw - 1e-12);
+  const normalized = level === 0 ? 0 : level;
+  return Math.max(-MAX_TILE_LEVEL, Math.min(MAX_TILE_LEVEL, normalized));
+}
+
+/**
  * 层级对应的 tile 世界边长
  * @param {number} level - 层级
  * @returns {number} 世界边长
@@ -120,11 +149,12 @@ function tileBoundaryDevice(index, screenSizeDevice) {
 /**
  * 计算单块 tile 的屏幕矩形（设备像素）
  * @description 左右边界分别取整，下一块的左边界与上一块的右边界是同一个值，
- * 因此块与块之间既没有缝隙也不会重叠。
+ * 因此块与块之间既没有缝隙也不会重叠。宽高可分别指定，支持矩形 tile。
  * @param {number} indexX - 横向块序号
  * @param {number} indexY - 纵向块序号
- * @param {number} screenSizeDevice - 单块屏幕边长（设备像素）
+ * @param {number} screenSizeDevice - 单块屏幕宽度（设备像素）
  * @param {{ x: number, y: number }} [originDevice={ x: 0, y: 0 }] - 视口原点（设备像素，整数）
+ * @param {number} [screenSizeDeviceY=screenSizeDevice] - 单块屏幕高度（设备像素）
  * @returns {{ left: number, top: number, width: number, height: number }} 屏幕矩形
  */
 function tileDeviceRect(
@@ -132,11 +162,12 @@ function tileDeviceRect(
   indexY,
   screenSizeDevice,
   originDevice = { x: 0, y: 0 },
+  screenSizeDeviceY = screenSizeDevice,
 ) {
   const left = tileBoundaryDevice(indexX, screenSizeDevice);
   const right = tileBoundaryDevice(indexX + 1, screenSizeDevice);
-  const top = tileBoundaryDevice(indexY, screenSizeDevice);
-  const bottom = tileBoundaryDevice(indexY + 1, screenSizeDevice);
+  const top = tileBoundaryDevice(indexY, screenSizeDeviceY);
+  const bottom = tileBoundaryDevice(indexY + 1, screenSizeDeviceY);
   return {
     left: left - originDevice.x,
     top: top - originDevice.y,
@@ -146,19 +177,57 @@ function tileDeviceRect(
 }
 
 /**
+ * 按世界宽高计算世界矩形覆盖的块序号范围
+ * @param {{ left: number, top: number, right: number, bottom: number }} worldRect - 世界矩形
+ * @param {number} tileWidth - 单块 tile 世界宽度
+ * @param {number} [tileHeight=tileWidth] - 单块 tile 世界高度
+ * @returns {{ minIx: number, minIy: number, maxIx: number, maxIy: number }} 块序号范围
+ */
+function tileRangeForWorldRectBySize(
+  worldRect,
+  tileWidth,
+  tileHeight = tileWidth,
+) {
+  return {
+    minIx: Math.floor(worldRect.left / tileWidth),
+    minIy: Math.floor(worldRect.top / tileHeight),
+    // 右边界用 ceil 减一：恰好落在分界线上的边界不应多算一块
+    maxIx: Math.ceil(worldRect.right / tileWidth) - 1,
+    maxIy: Math.ceil(worldRect.bottom / tileHeight) - 1,
+  };
+}
+
+/**
  * 计算世界矩形覆盖的块序号范围
  * @param {{ left: number, top: number, right: number, bottom: number }} worldRect - 世界矩形
  * @param {number} level - 层级
+ * @param {number} [baseSize=TILE_SCREEN_SIZE] - 层级 0 对应的世界边长
  * @returns {{ minIx: number, minIy: number, maxIx: number, maxIy: number }} 块序号范围
  */
 function tileRangeForWorldRect(worldRect, level, baseSize = TILE_SCREEN_SIZE) {
   const size = tileWorldSize(level, baseSize);
+  return tileRangeForWorldRectBySize(worldRect, size, size);
+}
+
+/**
+ * 按世界宽高计算单块 tile 的世界矩形
+ * @param {number} indexX - 横向块序号
+ * @param {number} indexY - 纵向块序号
+ * @param {number} worldWidth - 单块 tile 世界宽度
+ * @param {number} [worldHeight=worldWidth] - 单块 tile 世界高度
+ * @returns {{ left: number, top: number, width: number, height: number }} 世界矩形
+ */
+function tileWorldRectBySize(
+  indexX,
+  indexY,
+  worldWidth,
+  worldHeight = worldWidth,
+) {
   return {
-    minIx: Math.floor(worldRect.left / size),
-    minIy: Math.floor(worldRect.top / size),
-    // 右边界用 ceil 减一：恰好落在分界线上的边界不应多算一块
-    maxIx: Math.ceil(worldRect.right / size) - 1,
-    maxIy: Math.ceil(worldRect.bottom / size) - 1,
+    left: indexX * worldWidth,
+    top: indexY * worldHeight,
+    width: worldWidth,
+    height: worldHeight,
   };
 }
 
@@ -167,16 +236,12 @@ function tileRangeForWorldRect(worldRect, level, baseSize = TILE_SCREEN_SIZE) {
  * @param {number} indexX - 横向块序号
  * @param {number} indexY - 纵向块序号
  * @param {number} level - 层级
+ * @param {number} [baseSize=TILE_SCREEN_SIZE] - 层级 0 对应的世界边长
  * @returns {{ left: number, top: number, width: number, height: number }} 世界矩形
  */
 function tileWorldRect(indexX, indexY, level, baseSize = TILE_SCREEN_SIZE) {
   const size = tileWorldSize(level, baseSize);
-  return {
-    left: indexX * size,
-    top: indexY * size,
-    width: size,
-    height: size,
-  };
+  return tileWorldRectBySize(indexX, indexY, size, size);
 }
 
 /**
@@ -220,13 +285,16 @@ export {
   DEFAULT_TILE_SIZE,
   MAX_TILE_LEVEL,
   levelForZoom,
+  levelForChunk,
   tileWorldSize,
   tileScreenSizeDevice,
   quantizeOriginToDevicePixel,
   tileBoundaryDevice,
   tileDeviceRect,
   tileRangeForWorldRect,
+  tileRangeForWorldRectBySize,
   tileWorldRect,
+  tileWorldRectBySize,
   tileContentOrigin,
   tileLocalDevice,
 };
