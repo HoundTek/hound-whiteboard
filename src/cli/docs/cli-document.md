@@ -348,6 +348,7 @@ choice 全量修改（--position/--transform/--property/--data）仅单成员 ch
 
 - **并发安全**：持板侧 id 分配原子化（`addObject` 的计数上报在异步让出前完成），daemon 的 RPC 经串行队列逐个执行（invoke + 落盘不交错），关闭前排空 in-flight——多 CLI 并发不撞号、不丢操作
 - **读命令零写盘**：直读会话挂接时以盘上对象、trash 条目、区块元数据与板元数据为调和种子（种子形状即 `loadAll` 的输出形状，trash 条目 id 在 `entry.data.id`），板元数据按排序指纹比对，值不变不落盘
+- **直读语义**：`--path` 读命令直接读取盘上已落盘快照，不先与 owner 对 digest；写命令在 owner 响应前已 flush，顺序的写后直读立即可见。GUI owner 本地尚未 flush 的内存改动可能有短暂延迟，需要实时 owner 视图时用 `--daemon` 或通过 owner RPC 查询
 - **板上配置优先**：`boardConfig.width/height` 是**区块边长**（决定盘上区块划分），重开时以 `board.json` 为准
 - 白板没有尺寸概念：世界无限，`width/height` 只描述存储与载入的粒度，默认 1024，创建后不可更改
 - **协作身份贯穿**：`--source` 在 daemon 启动时注入（省略时按注册表 name→source 映射分配独立 `daemon-*` 身份，不继承 GUI 身份——双写端不同 source，撞号结构性排除）；操作记录 source、Core 侧 id 子命名空间与对象 id 池同前缀；id 池计数经 `reportObjectIdCounter` 随板元数据持久化，跨进程续号
