@@ -21,7 +21,7 @@
 | `tile-diff.mjs` | tiles 开与关的输出是否逐像素一致 | `node dev/probes/tile-diff.mjs` | 差异像素数、最大通道差。**期望全为 0** |
 | `tile-pan-phase.mjs` | 平移帧的 tile 相位是否与全量渲染一致 | `node dev/probes/tile-pan-phase.mjs` | 差异像素数与最大通道差（亚像素平移也应全为 0） |
 | `tile-size-fine.mjs` | tile 边长对提交成本的影响 | `W=900 H=700 node dev/probes/tile-size-fine.mjs` | 各边长的 p95 耗时与块数 |
-| `tile-commit-cost.mjs` | 提交成本：tile 模式 vs 经典全量 | `W=900 H=700 node dev/probes/tile-commit-cost.mjs` | 倍率：≤ 1.1 正常，> 1.5 判为卡顿 |
+| `tile-commit-cost.mjs` | 提交成本：tile 当前策略（单块局部重绘、跨块整块重画） vs 经典全量 | `W=900 H=700 node dev/probes/tile-commit-cost.mjs` | 倍率：≤ 1.1 正常，> 1.5 判为卡顿 |
 | `fill-double-composite.mjs` | 是否存在同一内容被合成两遍 | `node dev/probes/fill-double-composite.mjs` | 失败帧数。**期望 0** |
 | `screenshot-mask.mjs` | 两张截图的差异是矩形块还是沿笔画形状 | `node dev/probes/screenshot-mask.mjs` | ink 掩码差集、包围盒填充率、字符画 |
 | `screenshot-blend.mjs` | 截图的差异是否为全局混合（整体变暗/变亮） | `node dev/probes/screenshot-blend.mjs` | 逐通道回归斜率、R²、变暗/变亮像素数 |
@@ -39,6 +39,8 @@
 | `tile-blit-count.mjs` | 合成一帧搬运多少次位图 | `node dev/probes/tile-blit-count.mjs` | 每帧 `drawImage` 次数 |
 | `tile-memory.mjs` | tile 缓存的内存占用是否受字节预算约束 | `node dev/probes/tile-memory.mjs` | 各视口与 DPR 下的驻留字节数。**期望不超过 64MB 预算** |
 | `tile-size-tradeoff.mjs` | tile 边长的成本曲线 | `node dev/probes/tile-size-tradeoff.mjs` | 各边长的块数、提交与平移耗时 |
+| `tile-density.mjs` | 板对象按候选 tile 世界边长的密度分布，供区块级 LOD 评估 | `node dev/probes/tile-density.mjs <板目录>` | 各边长的占用块数、每块对象分位、单对象/密集块占比 |
+| `tile-chunk-alignment.mjs` | 固定世界边长 tile（chunk×2^k）与当前屏幕取档方案的取舍 | `node dev/probes/tile-chunk-alignment.mjs` | 各缩放下的块数、内存、平移、小对象/长跨块提交、chunk 重载耗时与重载块数 |
 | `tile-zoom-pan.mjs` | 任意缩放档位下的平移成本与覆盖率 | `node dev/probes/tile-zoom-pan.mjs` | 各缩放档位的帧耗时、覆盖率、接缝像素数 |
 | `zoom-cost.mjs` | 缩放档位对单帧耗时的影响 | `node dev/probes/zoom-cost.mjs` | 各档位耗时 |
 | `zoom-preview.mjs` | 缩放预览帧的成本 | `node dev/probes/zoom-preview.mjs` | 预览帧与整帧重建的耗时对比 |
@@ -65,7 +67,8 @@ http://127.0.0.1:8010/dev/web-probe/index.html
 
 - 默认跑 `dev/probes/scenarios.js` 的对象数扫描，`?sweep=points` 切点数扫描
 - `?mode=zoom-chain` 跑连续缩小探针：从 100% 起每步乘 0.9，输出层倍率、预建增量、重建增量、缓存合计、帧耗时与覆盖率
-- 结果分别挂在 `window.__probeResults` / `window.__zoomChainResults`，可直接从控制台复制
+- `?mode=chunk-align` 跑 tile 与 chunk 对齐对比探针：当前屏幕取档 vs 固定世界 512/1024，输出块数、内存、chunk 重载、平移、小对象提交、长跨块笔迹提交；可加 `&zoom=0.5` 换缩放，`&scheme=current|align512|align1024` 只跑单方案以排除同页显存累积干扰
+- 结果分别挂在 `window.__probeResults` / `window.__zoomChainResults` / `window.__chunkAlignResults`，可直接从控制台复制
 
 浏览器的读数会先等光栅化完成（读一个像素建立栅栏），与 Node 侧同步 CPU 光栅化的口径不同，绝对值不要直接混用。
 

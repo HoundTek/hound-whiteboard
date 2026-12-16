@@ -6,6 +6,7 @@
 
 import { createFixture, DEFAULT_SWEEP, runScenarios, SWEEPS, VIEWPORT } from "../probes/scenarios.js";
 import { runZoomChain, VIEWPORT as CHAIN_VIEWPORT } from "./zoom-chain.js";
+import { runChunkAlign, VIEWPORT as ALIGN_VIEWPORT } from "./chunk-align.js";
 
 const statusLine = document.getElementById("status");
 const head = document.querySelector("#results thead");
@@ -99,12 +100,83 @@ function appendZoomRow(row) {
   );
 }
 
+/**
+ * 把 chunk 对齐探针结果行写进表格
+ * @param {Object} row - 一行结果
+ * @returns {void}
+ */
+function appendAlignRow(row) {
+  appendCells(
+    [
+      row.scheme,
+      row.worldTile.toFixed(0),
+      row.tiles,
+      `${(row.bytes / (1024 * 1024)).toFixed(1)}MB`,
+      `${row.pan.p50.toFixed(1)}ms`,
+      `${row.smallCommit.p50.toFixed(1)}ms`,
+      `${row.longCommit.p50.toFixed(1)}ms`,
+      `${row.chunkReload.p50.toFixed(1)}ms`,
+      row.chunkRebuildDelta,
+    ],
+    1,
+  );
+}
+
 const params = new URLSearchParams(location.search);
 const mode = params.get("mode");
-printCapabilities(mode === "zoom-chain" ? CHAIN_VIEWPORT : VIEWPORT);
+printCapabilities(
+  mode === "zoom-chain"
+    ? CHAIN_VIEWPORT
+    : mode === "chunk-align"
+      ? ALIGN_VIEWPORT
+      : VIEWPORT,
+);
 
 if (typeof OffscreenCanvas === "undefined") {
   statusLine.textContent = "当前浏览器没有 OffscreenCanvas，场景无法运行。";
+} else if (mode === "chunk-align") {
+  setHeaders(
+    [
+      "方案",
+      "tile世界边长",
+      "块数",
+      "内存",
+      "平移p50",
+      "小对象提交p50",
+      "长跨块提交p50",
+      "chunk重载p50",
+      "重载块数",
+    ],
+    1,
+  );
+  statusLine.textContent = "chunk 对齐探针准备中…";
+
+  const zoom = Number(params.get("zoom") ?? 1);
+  const scheme = params.get("scheme") ?? undefined;
+  const { rows, canvas } = await runChunkAlign({
+    zoom,
+    scheme,
+    onRow(row) {
+      appendAlignRow(row);
+      statusLine.textContent = `${row.scheme} 完成`;
+    },
+  });
+
+  window.__chunkAlignResults = {
+    ua: navigator.userAgent,
+    devicePixelRatio: window.devicePixelRatio,
+    viewport: ALIGN_VIEWPORT,
+    zoom,
+    scheme: scheme ?? "all",
+    results: rows,
+  };
+  statusLine.textContent = "完成。window.__chunkAlignResults 可直接复制。";
+
+  if (canvas) {
+    vis.width = canvas.width;
+    vis.height = canvas.height;
+    vis.getContext("2d").drawImage(canvas, 0, 0);
+  }
 } else if (mode === "zoom-chain") {
   setHeaders(
     ["步骤", "缩放", "层倍率", "预建", "重建增量", "重建总数", "缓存合计", "帧耗时", "覆盖率"],

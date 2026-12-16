@@ -1,6 +1,6 @@
 /**
- * @file tile 整片重建与经典全量重建的提交成本对比
- * @description 成员变化下两条路径都走全量，比较 tile 模式是否引入额外开销。
+ * @file tile 当前重绘策略与经典全量重建的提交成本对比
+ * @description 成员变化下比较 tile 路径（单块局部脏区、跨块整块重画）与经典全量的提交开销。
  * @author Zhou Chenyu
  */
 import { createCanvas } from "@napi-rs/canvas";
@@ -127,7 +127,7 @@ async function measure(strokeCount, tiles) {
 
 try {
   console.log(`视口 ${W}x${H}`);
-  console.log("笔画数 | 经典路径(全量) | tile(整片) | 倍率 | tile 数");
+  console.log("笔画数 | 经典路径(全量) | tile(当前策略) | 倍率 | tile 数");
   for (const strokeCount of [300]) {
     const classic = await measure(strokeCount, false);
     const tiled = await measure(strokeCount, true, undefined);
