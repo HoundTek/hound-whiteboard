@@ -1,6 +1,6 @@
 /**
  * @file 共享历史 DAG 增量成本基准
- * @description 比较 1,000/10,000 记录下普通追加、显式合并、Join、检查点恢复与无检查点初始化的毫秒成本，并拦截热路径全量工作。
+ * @description 比较 1,000/10,000 记录下普通追加、显式合并、Join、检查点恢复、无检查点初始化与 historyHash 的毫秒成本，并拦截热路径全量工作。
  * @module benchmarks/history-dag
  * @author Zhou Chenyu
  */
@@ -289,6 +289,25 @@ for (const count of RECORD_SIZES) {
     max: fullMs,
     heapDeltaKb: 0,
     fullBuilds: 1,
+    fullExports: 0,
+    checkpoints: 0,
+    automaticMergeVersions: 0,
+  });
+  const hashSamples = [];
+  for (let round = 0; round < ROUNDS; round += 1) {
+    const hashStart = performance.now();
+    context.graph.historyHash;
+    hashSamples.push(performance.now() - hashStart);
+  }
+  const hashMean = hashSamples.reduce((sum, value) => sum + value, 0) / hashSamples.length;
+  rows.push({
+    records: count,
+    case: "historyHash",
+    mean: hashMean,
+    min: Math.min(...hashSamples),
+    max: Math.max(...hashSamples),
+    heapDeltaKb: 0,
+    fullBuilds: 0,
     fullExports: 0,
     checkpoints: 0,
     automaticMergeVersions: 0,
