@@ -915,6 +915,133 @@ describe("板 daemon", () => {
     }
   }, 20000);
 
+  test("proxy daemon 接管板目录后恢复中继协作并与远端双向收敛", async () => {
+    const relay = createRelayServer({ port: 0 });
+    await relay.ready;
+    const relayUrl = `ws://127.0.0.1:${relay.port}`;
+    const room = "handover-sync-room";
+    const { dir, cleanup } = await tempBoard();
+    const token = "owner-handover-sync-token";
+    const fake = await createFakeOwnerServer(token);
+    const claim = {
+      ownerId: "gui-owner-handover-sync",
+      pid: process.pid,
+      source: "gui-test",
+      boardId: null,
+      transport: {
+        kind: "gui",
+        host: "127.0.0.1",
+        port: fake.port,
+        token,
+      },
+      claimedAt: new Date().toISOString(),
+    };
+    let daemon = null;
+    let client = null;
+    const peerCore = new BoardCore({
+      width: 800,
+      height: 600,
+      source: "peer",
+      aomRenderHooks: createDefaultAomRenderHooks(),
+      persistenceAdapter: createDefaultPersistenceAdapter(),
+    });
+    const peerApi = new BoardApi(peerCore);
+    const peerCoordinator = createNetworkCoordinator({
+      boardCore: peerCore,
+      boardApi: peerApi,
+      url: relayUrl,
+      boardId: room,
+    });
+    try {
+      await claimBoard(dir, claim);
+      await peerCoordinator.connect();
+
+      // 模拟 GUI owner 在持盘期间本地写入并落盘
+      const guiSession = await openBoardSession(dir, { source: "gui-test" });
+      const guiId = await guiSession.api.addObject("StrokeObject", {
+        data: { ...STROKE_DATA },
+      });
+      await guiSession.flush();
+      await guiSession.close();
+
+      // 远端在 daemon 仍为 proxy 时写入中继
+      const peerId = await peerApi.addObject("StrokeObject", {
+        data: { ...STROKE_DATA },
+      });
+      await waitFor(() => relay.roomSize(room) >= 1, 5000);
+
+      daemon = await startBoardDaemon({
+        rootPath: dir,
+        exitOnZero: false,
+        name: "handover-sync",
+        source: "daemon-hs",
+        relayUrl,
+        boardId: room,
+        handoverPollMs: 50,
+      });
+      expect(daemon.mode).toBe("proxy");
+
+      // 模拟 GUI 关闭：断开代理连接并释放 claim
+      for (const ws of fake.server.clients) ws.terminate();
+      fake.server.close();
+      await releaseOwnerClaim(dir, claim.ownerId);
+
+      await waitFor(
+        async () => (await readEntry("handover-sync"))?.mode === "owner",
+        5000,
+      );
+      await waitFor(() => relay.roomSize(room) >= 2, 5000);
+
+      client = await connectDaemonByPath(dir);
+      expect(client).not.toBeNull();
+      await waitFor(async () => {
+        const list = await client.api.queryObjectList();
+        return list.objects.some((object) => object.id === peerId);
+      }, 5000);
+      await waitFor(
+        () =>
+          peerApi
+            .queryObjectList()
+            .objects.some((object) => object.id === guiId),
+        5000,
+      );
+
+      // 接管后两端继续写入并收敛
+      const localId = await client.api.addObject("StrokeObject", {
+        data: { ...STROKE_DATA },
+      });
+      await waitFor(
+        () =>
+          peerApi
+            .queryObjectList()
+            .objects.some((object) => object.id === localId),
+        5000,
+      );
+      const peerId2 = await peerApi.addObject("StrokeObject", {
+        data: { ...STROKE_DATA },
+      });
+      await waitFor(async () => {
+        const list = await client.api.queryObjectList();
+        return list.objects.some((object) => object.id === peerId2);
+      }, 5000);
+
+      const localInfo = await client.api.queryBoardInfo();
+      const peerInfo = peerApi.queryBoardInfo();
+      expect(localInfo.records).toBe(4);
+      expect(peerInfo.records).toBe(4);
+      expect(localInfo.objects).toBe(4);
+      expect(peerInfo.objects).toBe(4);
+    } finally {
+      client?.close();
+      await peerCoordinator.close();
+      await daemon?.close();
+      fake.server.close();
+      await releaseOwnerClaim(dir, claim.ownerId).catch(() => {});
+      await relay.close();
+      await cleanup();
+    }
+  }, 20000);
+
   test("proxy daemon 在请求触发下接管板目录", async () => {
     const { dir, cleanup } = await tempBoard();
     const token = "owner-handover-req-token";

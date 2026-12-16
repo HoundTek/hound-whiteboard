@@ -139,6 +139,13 @@ describe("CLI 只读命令", () => {
 
       // 读一轮后 add：对象、日志段与元数据都应变化
       await runCli(["info", "--path", dir]);
+      const { stdout: listOutput } = await runCli([
+        "list",
+        "--path",
+        dir,
+        "--json",
+      ]);
+      expect(JSON.parse(listOutput).objects).toHaveLength(1);
       await runCli([
         "add",
         "--daemon",
@@ -148,6 +155,13 @@ describe("CLI 只读命令", () => {
         "--data",
         "{radius: 5}",
       ]);
+      const { stdout: afterListOutput } = await runCli([
+        "list",
+        "--path",
+        dir,
+        "--json",
+      ]);
+      expect(JSON.parse(afterListOutput).objects).toHaveLength(2);
 
       const after = await snapshotBoard(dir);
       expect(Object.keys(after).length).toBeGreaterThan(
