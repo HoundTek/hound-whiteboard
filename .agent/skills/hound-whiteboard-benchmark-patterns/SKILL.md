@@ -159,6 +159,7 @@ yarn bench:io:granularity  # I/O 文件粒度
 5. 用 `printFooter()` 结尾
 6. 在 `all.bench.js` 的 `benchmarks` 数组中添加条目
 7. 在 `package.json` 中添加对应的 `bench:*` script（可选，不必须）
+8. 本地运行一次，确认输出格式正确、无资源泄漏
 
 ## 重要注意事项
 
@@ -207,3 +208,13 @@ Helper 内部实现逻辑：
 3. 计算 `ops/sec = iterations / (elapsed_ms / 1000)`
 4. 重复 `rounds` 轮，计算均值和变异系数
 5. 输出 `label x mean_ops/sec ±var% (total_runs runs sampled)`
+
+## 审查 checklist
+
+- [ ] 测的是真实路径，没有为了跑分改被测代码
+- [ ] 有预热，有多轮采样
+- [ ] iterations 与操作量级匹配
+- [ ] 夹具非空，且有断言
+- [ ] 临时资源、全局替身在 `finally` 中清理
+- [ ] 输出格式与仓库其他 benchmark 一致
+- [ ] 使用毫秒/表格输出时有明确理由

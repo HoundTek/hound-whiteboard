@@ -63,17 +63,19 @@ src/
 
 ## 技术坑点
 
-### 1. 必须设置 board.width / board.height
+### 1. 注意 board.width / board.height 是区块边长
 
-当测试创建 `Viewport` 且涉及位置→区块解析时（`worldToChunk`），必须在 `board.viewports.set(...)` **之后**设置：
+`board.width` 和 `board.height` 表示区块边长（存储与载入粒度，不是板尺寸，世界本身无限大）。真实 `Board` / `BoardCore` 构造时会自动归一化为默认值（1024），不会是 `0`。
+
+但 `Viewport.chunkWidth` 的 getter 是 `this.board?.width ?? 0`：如果测试使用的是未初始化 `width`/`height` 的 Mock `board`，或者 `viewport` 尚未挂到 `board.viewports` 上，`worldToChunk` 会返回 `null`，`ensureObject` 随即返回 `false`，**对象创建静默失败**。需要显式指定较小区块边长（或使用 Mock `board`）时，在测试里明确设置：
 
 ```js
 board.viewports.set("main", viewport);
-board.width = 800; // ← 必须！否则 chunkWidth = 0
-board.height = 600; // ← 必须！否则 chunkHeight = 0
+board.width = 800; // Mock board 或需要覆盖默认 1024 区块边长时显式设置
+board.height = 600;
 ```
 
-`Viewport.chunkWidth` 的 getter 是 `this.board?.width ?? 0`。不设置则 `worldToChunk` 返回 null，`ensureObject` 随即返回 false，**对象创建静默失败**。如果测试不涉及位置→区块解析（如纯 DAG 路由测试、Mock 测试），可以省略。
+如果测试不涉及位置→区块解析（如纯 DAG 路由测试、Mock 测试），可以省略。
 
 ### 2. dispatch 时必须传递上下文
 
@@ -158,3 +160,50 @@ expect(AOM.size).toBe(1);
 ```
 
 `.not.toBeNull()` 仅应在结构验证（如检查 DAG 节点是否存在）时使用。
+
+补充原则：
+
+- 修改类操作同时断言修改前和修改后的状态
+- 失败路径也要断言：拒绝、回滚、错误信息、状态未变
+- 异步操作必须 await 或 flush，确保断言发生在副作用之后
+- 不要只断言「调用过」，还要断言调用的结果
+
+## Fixture 与确定性
+
+- 在进入被测路径前初始化所有必需的配置、尺寸、依赖和上下文；缺失字段可能让逻辑静默返回
+- 绕过公共入口直接调用内部 API 时，传入与公共入口相同的上下文和依赖
+- 每个输入通道分别覆盖，再覆盖组合场景；只测主通道容易漏掉另一条路径
+- 测试之间保持隔离：临时目录唯一、全局状态复位、mock 在 `afterEach` 中恢复
+- 清理放在 `finally` 或统一的 teardown 中，失败时也要执行
+- 避免依赖真实时间、随机数、文件顺序和网络；必要时注入时钟、ID 生成器或使用固定种子
+
+## 排查静默失败
+
+测试通过但功能实际没生效时，按以下顺序排查：
+
+1. 被测对象依赖的配置是否初始化（尺寸、容量、开关、默认值）
+2. 绕过公共入口时是否漏传上下文、依赖或标志位
+3. 是否只覆盖了主输入通道，另一条通道被忽略
+4. 断言是否太弱，只检查了非空或数量
+5. 前一个测试是否留下了全局状态、临时文件或未恢复的 mock
+6. 异步副作用是否在断言之后才发生
+7. fixture 是否为空，导致测试在空转上通过
+
+对关键 fixture 加自检断言：数据量、条目数、已加载对象数应大于 0。断言失败应抛错，不要降级为警告。
+
+## 迁移与审查
+
+迁移测试时：
+
+- 保留原覆盖范围，不要因为拆分而丢失场景
+- 更新 import 路径，删除不再使用的引用
+- 合并重复用例，避免同一行为在多个文件里重复测试
+- 先跑目标文件，再跑全量测试
+
+审查测试时：
+
+- 断言是否验证了实际效果
+- fixture 是否有效、是否清理
+- 是否覆盖失败路径和边界条件
+- 是否存在顺序依赖或共享可变状态
+- 是否只测了 mock，没有测真实集成路径

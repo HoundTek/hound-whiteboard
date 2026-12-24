@@ -10,7 +10,7 @@ description: Hound Whiteboard 项目的 PR 正文规范。在编写、审查 PR 
 
 ## 结构
 
-正文固定四段，顺序不变：
+正文固定三段，顺序不变：
 
 1. 摘要行（一段）
 2. 主题分节（`###` 标题 + `-` 条目，2 到 6 节）
@@ -102,7 +102,7 @@ description: Hound Whiteboard 项目的 PR 正文规范。在编写、审查 PR 
 ```
 - 渲染管线（`engine/renderer/` + `viewport-core`）搬入 `src/renderers/canvas/`，建立 renderer → kernel 单向依赖
 - 用 `→` 表示替代关系（`合并 worker + shared → engine`）
-- 关键修复：pickup 挂起与挂起分子跨手势污染、撤销选择误撤创建、discard 泄漏进下一超分子
+- 修复 pickup 挂起与挂起分子跨手势污染、撤销选择误撤创建、discard 泄漏进下一超分子的问题
 ```
 
 ## 四、验收行（可选）
