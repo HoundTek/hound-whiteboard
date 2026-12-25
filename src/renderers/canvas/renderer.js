@@ -22,30 +22,61 @@ import { drawObject } from "./object-draw-strategies.js";
 const RASTERIZATION_SCREEN_PADDING = 2;
 
 /**
- * 用于 clearRect 时对脏区做整数扩边，避免子像素残留
- * @param {RectangleRange | Object} rect - 原始脏区
- * @returns {RectangleRange | undefined}
+ * 将 CSS 矩形扩边并换算为整数设备像素矩形
+ * @description
+ * 直接在设备像素空间取整，避免经由 CSS 坐标除以再乘以非整数 DPR 时引入浮点误差。
+ * @param {RectangleRange | Object} rect - 原始 CSS 矩形
+ * @param {number} [deviceScale=1] - 设备像素倍率
+ * @returns {{ left: number, top: number, width: number, height: number } | undefined}
  */
-function expandRectForClear(rect) {
+function expandRectToDevicePixels(rect, deviceScale = 1) {
   const normalizedRect = RectangleRange.fromRectLike(rect);
   if (!normalizedRect) return undefined;
 
-  const left = Math.floor(normalizedRect.left);
-  const top = Math.floor(normalizedRect.top);
-  const right = Math.ceil(normalizedRect.right);
-  const bottom = Math.ceil(normalizedRect.bottom);
+  const scale =
+    Number.isFinite(deviceScale) && deviceScale > 0 ? deviceScale : 1;
+  const left = Math.floor(normalizedRect.left * scale);
+  const top = Math.floor(normalizedRect.top * scale);
+  const right = Math.ceil(normalizedRect.right * scale);
+  const bottom = Math.ceil(normalizedRect.bottom * scale);
 
-  return new RectangleRange(left, top, right - left, bottom - top);
+  return {
+    left,
+    top,
+    width: right - left,
+    height: bottom - top,
+  };
+}
+
+/**
+ * 用于 clearRect 时对脏区做设备像素级整数扩边，避免子像素残留与非整数 DPR 裁剪缝
+ * @param {RectangleRange | Object} rect - 原始脏区
+ * @param {number} [deviceScale=1] - 设备像素倍率
+ * @returns {RectangleRange | undefined}
+ */
+function expandRectForClear(rect, deviceScale = 1) {
+  const deviceRect = expandRectToDevicePixels(rect, deviceScale);
+  if (!deviceRect) return undefined;
+
+  const scale =
+    Number.isFinite(deviceScale) && deviceScale > 0 ? deviceScale : 1;
+  return new RectangleRange(
+    deviceRect.left / scale,
+    deviceRect.top / scale,
+    deviceRect.width / scale,
+    deviceRect.height / scale,
+  );
 }
 
 /**
  * 规整脏区数组用于屏幕清理：扩边 + 过滤无效项
  * @param {any[]} [dirtyRects = []]
+ * @param {number} [deviceScale=1] - 设备像素倍率
  * @returns {RectangleRange[]}
  */
-function normalizeDirtyRectsForScreenUpdate(dirtyRects = []) {
+function normalizeDirtyRectsForScreenUpdate(dirtyRects = [], deviceScale = 1) {
   return dirtyRects
-    .map((dirtyRect) => expandRectForClear(dirtyRect))
+    .map((dirtyRect) => expandRectForClear(dirtyRect, deviceScale))
     .filter(Boolean);
 }
 
@@ -282,16 +313,27 @@ class Renderer extends CanvasHost {
   }
 
   /**
+   * 获取对象的世界空间渲染留白
+   * @param {BasicObject} objectInstance - 对象实例
+   * @returns {number} 世界空间留白
+   */
+  getObjectWorldRenderPadding(objectInstance) {
+    const objectPadding = objectInstance?.getRenderPadding?.();
+    return Number.isFinite(objectPadding) && objectPadding > 0
+      ? objectPadding
+      : 0;
+  }
+
+  /**
    * 获取对象的屏幕留白
    * @param {BasicObject} objectInstance - 对象实例
+   * @param {number} [zoom] - 可选缩放倍率，缺省使用当前视口缩放
    * @returns {number} 屏幕空间留白
    */
-  getObjectScreenPadding(objectInstance) {
-    const objectPadding = objectInstance?.getRenderPadding?.();
+  getObjectScreenPadding(objectInstance, zoom = this.viewport?.zoom ?? 1) {
+    const effectiveZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
     const basePadding =
-      Number.isFinite(objectPadding) && objectPadding > 0
-        ? objectPadding * (this.viewport?.zoom ?? 1)
-        : 0;
+      this.getObjectWorldRenderPadding(objectInstance) * effectiveZoom;
     // 抗锯齿会让着墨越过几何边界约 1 像素，所有对象类型都要留出这段余量，
     // 否则按包围盒失效时会留下一条细边
     return basePadding + RASTERIZATION_SCREEN_PADDING;
@@ -375,22 +417,23 @@ class Renderer extends CanvasHost {
 
   /**
    * 清理矩形区域
-   * @description 单位变换下清理，整数扩边避免子像素残留；无效区域跳过。
+   * @description 单位变换下清理，按设备像素整数扩边避免子像素残留；无效区域跳过。
    * @param {CanvasRenderingContext2D} ctx - 目标上下文
    * @param {RectangleRange | Object} rect - 屏幕矩形
+   * @param {number} [deviceScale=this._deviceScale] - 设备像素倍率
    * @returns {boolean} 是否实际执行了清理
    */
-  clearRegion(ctx, rect) {
-    const clearRect = expandRectForClear(rect);
-    if (!clearRect) return false;
+  clearRegion(ctx, rect, deviceScale = this._deviceScale) {
+    const deviceRect = expandRectToDevicePixels(rect, deviceScale);
+    if (!deviceRect) return false;
 
     ctx.save();
-    applyCssTransform(ctx, this._deviceScale);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(
-      clearRect.left,
-      clearRect.top,
-      clearRect.width,
-      clearRect.height,
+      deviceRect.left,
+      deviceRect.top,
+      deviceRect.width,
+      deviceRect.height,
     );
     ctx.restore();
     return true;
@@ -440,13 +483,21 @@ class Renderer extends CanvasHost {
    * @param {CanvasRenderingContext2D} viewportContext - 视口上下文
    * @param {Array<{screenRect?: RectangleRange, object: BasicObject}>} entries - 按层叠顺序排列的绘制条目
    * @param {RectangleRange | Object} regionRect - 屏幕矩形
+   * @param {number} [deviceScale=this._deviceScale] - 设备像素倍率
    * @returns {number} 实际重绘的对象数量
    */
-  renderRegion(ctx, viewportContext, entries, regionRect) {
-    // 裁剪与 clearRegion 使用同一份整数扩边矩形：
+  renderRegion(
+    ctx,
+    viewportContext,
+    entries,
+    regionRect,
+    deviceScale = this._deviceScale,
+  ) {
+    // 裁剪与 clearRegion 使用同一份设备像素级整数扩边矩形：
     // 清除按扩边后的范围执行而裁剪不扩的话，边界会被清掉却画不回来，形成一圈白边
-    const clipRect = expandRectForClear(regionRect);
-    if (!clipRect) return 0;
+    const clipRect = expandRectForClear(regionRect, deviceScale);
+    const deviceClipRect = expandRectToDevicePixels(regionRect, deviceScale);
+    if (!clipRect || !deviceClipRect) return 0;
 
     const drawn = [];
     for (const entry of entries) {
@@ -458,9 +509,14 @@ class Renderer extends CanvasHost {
     if (drawn.length === 0) return 0;
 
     ctx.save();
-    applyCssTransform(ctx, this._deviceScale);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.beginPath();
-    ctx.rect(clipRect.left, clipRect.top, clipRect.width, clipRect.height);
+    ctx.rect(
+      deviceClipRect.left,
+      deviceClipRect.top,
+      deviceClipRect.width,
+      deviceClipRect.height,
+    );
     ctx.clip();
 
     for (const objectInstance of drawn) {
@@ -590,6 +646,7 @@ class Renderer extends CanvasHost {
 
 export {
   Renderer,
+  RASTERIZATION_SCREEN_PADDING,
   expandRectForClear,
   normalizeDirtyRectsForScreenUpdate,
   applyCssTransform,

@@ -303,6 +303,34 @@ describe("Renderer#clearRegion", () => {
     expect(renderer.clearRegion(new RecordingContext(log), null)).toBe(false);
     expect(log).toEqual([]);
   });
+
+  test("非整数设备倍率下 clearRegion 与 renderRegion 均对齐整数设备像素", () => {
+    const renderer = new Renderer(
+      { zoom: 1, origin: { x: 0, y: 0 } },
+      { devicePixelRatio: 1.5 },
+    );
+    const clearLog = [];
+    const renderLog = [];
+    const drawLog = [];
+    const rect = new RectangleRange(10.2, 20.8, 30.5, 40.1);
+
+    renderer.clearRegion(new RecordingContext(clearLog), rect);
+    renderer.renderRegion(
+      new RecordingContext(renderLog),
+      {},
+      [createEntry("a", drawLog, new RectangleRange(10, 20, 40, 50))],
+      rect,
+    );
+
+    const clearCall = clearLog.find(([name]) => name === "clearRect");
+    const clipCall = renderLog.find(([name]) => name === "rect");
+    expect(clearCall).toBeDefined();
+    expect(clipCall).toBeDefined();
+
+    // (10.2, 20.8, 30.5, 40.1) × 1.5 = [15.3, 31.2] ~ [61.05, 91.35] → 整数设备像素 [15, 31, 47, 61]
+    expect(clearCall).toEqual(["clearRect", 15, 31, 47, 61]);
+    expect(clipCall).toEqual(["rect", 15, 31, 47, 61]);
+  });
 });
 
 afterEach(() => {

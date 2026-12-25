@@ -7,7 +7,12 @@
  * @author Zhou Chenyu
  */
 
-import { Renderer, normalizeDirtyRectsForScreenUpdate } from "./renderer.js";
+import {
+  Renderer,
+  RASTERIZATION_SCREEN_PADDING,
+  expandRectForClear,
+  normalizeDirtyRectsForScreenUpdate,
+} from "./renderer.js";
 import { BasicObject } from "../../kernel/objects/basic-obj.js";
 import { RectangleRange } from "../../kernel/range/rectangle.js";
 import { intersectsRanges } from "../../kernel/range/index.js";
@@ -34,6 +39,42 @@ import {
   createBaseDirtyRectThresholdStrategy,
   createLiveDirtyRectThresholdStrategy,
 } from "./dirty-rect-strategy-shared.js";
+
+/**
+ * 合并重叠或相接的矩形列表
+ * @description
+ * 同一 tile 内多个局部脏区若重叠或共用边，逐个 clear + clip 会让后一轮裁剪切过前一次绘制的边缘；
+ * 按不动点合并为互不相交的矩形后再绘制，避免产生接缝。
+ * @param {RectangleRange[]} rects - 待合并矩形列表
+ * @returns {RectangleRange[]} 互不相交的矩形列表
+ */
+function mergeOverlappingRects(rects) {
+  const merged = rects
+    .map((rect) => RectangleRange.fromRectLike(rect))
+    .filter(Boolean);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let i = 0; i < merged.length; i += 1) {
+      for (let j = i + 1; j < merged.length; j += 1) {
+        const a = merged[i];
+        const b = merged[j];
+        const touchesOrOverlaps =
+          a.left <= b.right &&
+          b.left <= a.right &&
+          a.top <= b.bottom &&
+          b.top <= a.bottom;
+        if (!touchesOrOverlaps) continue;
+        merged[i] = a.union(b);
+        merged.splice(j, 1);
+        changed = true;
+        break;
+      }
+      if (changed) break;
+    }
+  }
+  return merged;
+}
 
 /**
  * @typedef {Object} ViewportRendererInvalidateActiveOptions
@@ -179,6 +220,16 @@ class ViewportRenderer extends Renderer {
    * @private
    */
   #objectSnapshotRects;
+
+  /**
+   * 静态对象上次光栅化时的世界范围（已含对象自身旧渲染留白）
+   * @description
+   * 当对象的渲染留白变小（例如笔画变细）时，调用方传入的旧几何范围不包含旧线宽；
+   * 这里保存上次绘制时的完整世界外扩范围，确保脏区清理不遗留旧像素外圈。
+   * @type {Map<string, RectangleRange>}
+   * @private
+   */
+  #lastRenderedStaticWorldRects;
 
   /**
    * 静态缓存是否需要更新
@@ -327,6 +378,7 @@ class ViewportRenderer extends Renderer {
     this.#aom = aom;
     this.#previousAomEntries = [];
     this.#objectSnapshotRects = new Map();
+    this.#lastRenderedStaticWorldRects = new Map();
     this.#cacheDirty = true;
     this.#resolveCacheThresholds = createBaseDirtyRectThresholdStrategy();
 
@@ -804,11 +856,21 @@ class ViewportRenderer extends Renderer {
       const previousRect = previousScreenRect
         ? previousScreenRect.inflate(padding)
         : undefined;
+      const recordedPreviousWorldRect = this.#lastRenderedStaticWorldRects.get(
+        objectInstance.id,
+      );
+      const recordedPreviousScreenRect = recordedPreviousWorldRect
+        ? this.viewport?.worldRectToScreenRect?.(recordedPreviousWorldRect)
+        : undefined;
+      const recordedPreviousRect = recordedPreviousScreenRect
+        ? recordedPreviousScreenRect.inflate(RASTERIZATION_SCREEN_PADDING)
+        : undefined;
       const previousDrawnRects =
         previousEntryIndex.get(objectInstance.id)?.drawnRects ?? [];
 
       if (currentRect) dirtyRects.push(currentRect);
       if (previousRect) dirtyRects.push(previousRect);
+      if (recordedPreviousRect) dirtyRects.push(recordedPreviousRect);
       dirtyRects.push(...previousDrawnRects);
     }
 
@@ -852,6 +914,8 @@ class ViewportRenderer extends Renderer {
       if (!(objectInstance instanceof BasicObject)) continue;
 
       const padding = this.getObjectScreenPadding(objectInstance);
+      const objectWorldPadding =
+        this.getObjectWorldRenderPadding(objectInstance);
       const worldRects = [change.previous, change.next]
         .map((position) =>
           this.getObjectWorldRectAtPosition(objectInstance, position),
@@ -863,7 +927,8 @@ class ViewportRenderer extends Renderer {
         this.#cacheDirty = true;
         for (const worldRect of worldRects) {
           this.#markTileContentDirty(
-            worldRect.inflate(padding / (zoom || 1)),
+            worldRect.inflate(objectWorldPadding),
+            RASTERIZATION_SCREEN_PADDING,
           );
         }
       }
@@ -1286,16 +1351,31 @@ class ViewportRenderer extends Renderer {
    * @private
    */
   #invalidateTilesForCachedObjects(objects, previousWorldRects) {
-    const zoom = this.viewport?.zoom ?? 1;
     for (const objectInstance of objects ?? []) {
-      const padding = this.getObjectScreenPadding(objectInstance) / (zoom || 1);
+      const objectWorldPadding =
+        this.getObjectWorldRenderPadding(objectInstance);
       const currentRect = this.getObjectWorldRect(objectInstance);
       if (currentRect) {
-        this.#markTileContentDirty(currentRect.inflate(padding));
+        this.#markTileContentDirty(
+          currentRect.inflate(objectWorldPadding),
+          RASTERIZATION_SCREEN_PADDING,
+        );
       }
       const previousRect = previousWorldRects?.get?.(objectInstance.id);
       if (previousRect) {
-        this.#markTileContentDirty(previousRect.inflate(padding));
+        this.#markTileContentDirty(
+          previousRect.inflate(objectWorldPadding),
+          RASTERIZATION_SCREEN_PADDING,
+        );
+      }
+      const recordedPreviousRect = this.#lastRenderedStaticWorldRects.get(
+        objectInstance.id,
+      );
+      if (recordedPreviousRect) {
+        this.#markTileContentDirty(
+          recordedPreviousRect,
+          RASTERIZATION_SCREEN_PADDING,
+        );
       }
     }
   }
@@ -1426,14 +1506,28 @@ class ViewportRenderer extends Renderer {
 
   /**
    * 标记 tile 内容失效
-   * @description 内容变化对所有历史层同样成立，逐层标记避免预览复用过期像素。
-   * @param {RectangleRange | Object} worldRect - 变化的世界矩形
+   * @description
+   * 内容变化对所有历史层同样成立，逐层标记避免预览复用过期像素；
+   * 屏幕空间抗锯齿留白按各层自身 zoom 换算，避免高倍率下的留白在历史粗层上不足。
+   * @param {RectangleRange | Object} worldRect - 变化的世界矩形（已含对象自身世界留白）
+   * @param {number} [screenPadding=0] - 需要按各层 zoom 换算的屏幕留白（CSS 像素）
    * @returns {void}
    * @private
    */
-  #markTileContentDirty(worldRect) {
+  #markTileContentDirty(worldRect, screenPadding = 0) {
+    const normalized = RectangleRange.fromRectLike(worldRect);
+    if (!normalized) return;
+
     for (const layer of this.#tileLayers.values()) {
-      layer.store.markDirtyWorldRect(worldRect);
+      const layerZoom =
+        Number.isFinite(layer.zoom) && layer.zoom > 0 ? layer.zoom : 1;
+      const extraWorldPadding =
+        screenPadding > 0 ? screenPadding / layerZoom : 0;
+      const layerRect =
+        extraWorldPadding > 0
+          ? normalized.inflate(extraWorldPadding)
+          : normalized;
+      layer.store.markDirtyWorldRect(layerRect);
     }
   }
 
@@ -1517,16 +1611,35 @@ class ViewportRenderer extends Renderer {
    */
   #collectTileDrawableItems(zoom) {
     // padding 与对象自身相关而与 tile 无关，先算一次，避免 tile 数 × 对象数的重复解析
-    return this.#collectCacheDrawables().map((objectInstance) => {
-      const paddedWorldRect = this.getObjectWorldRectWithPreview(objectInstance);
-      if (!paddedWorldRect)
+    const effectiveZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    const drawables = this.#collectCacheDrawables();
+    const activeStaticIds = new Set();
+    const items = drawables.map((objectInstance) => {
+      activeStaticIds.add(objectInstance.id);
+      const rawWorldRect = this.getObjectWorldRectWithPreview(objectInstance);
+      if (!rawWorldRect) {
         return { object: objectInstance, paddedWorldRect: undefined };
-      const padding = this.getObjectScreenPadding(objectInstance) / zoom;
+      }
+      const objectWorldPadding =
+        this.getObjectWorldRenderPadding(objectInstance);
+      this.#lastRenderedStaticWorldRects.set(
+        objectInstance.id,
+        rawWorldRect.inflate(objectWorldPadding),
+      );
+      const padding =
+        this.getObjectScreenPadding(objectInstance, effectiveZoom) /
+        effectiveZoom;
       return {
         object: objectInstance,
-        paddedWorldRect: paddedWorldRect.inflate(padding),
+        paddedWorldRect: rawWorldRect.inflate(padding),
       };
     });
+    for (const trackedId of this.#lastRenderedStaticWorldRects.keys()) {
+      if (!activeStaticIds.has(trackedId)) {
+        this.#lastRenderedStaticWorldRects.delete(trackedId);
+      }
+    }
+    return items;
   }
 
   /**
@@ -1743,16 +1856,17 @@ class ViewportRenderer extends Renderer {
     }
 
     if (tile.dirty) {
-      this.clearRegion(ctx, fullRect);
-      this.renderRegion(ctx, viewportContext, entries, fullRect);
+      this.clearRegion(ctx, fullRect, deviceScale);
+      this.renderRegion(ctx, viewportContext, entries, fullRect, deviceScale);
       store.markRebuilt(tile);
       this.#tileRebuildCount += 1;
       return [fullRect];
     }
 
-    // 局部脏区只重绘 tile 内的小块，其余像素保持不动；
+    // 局部脏区先对齐到设备像素边界并合并重叠/相接区域，再逐个清画，
+    // 避免相邻或重叠的局部脏区互相在边缘二次裁剪留下接缝；
     // 跨 tile 的变化已在标记阶段退化为整块脏，不会在这里被边界裁剪。
-    const rebuiltRects = [];
+    const snappedLocalRects = [];
     for (const worldRect of tile.dirtyRects) {
       const localRect = this.#worldRectToTileRect(
         worldRect,
@@ -1761,8 +1875,14 @@ class ViewportRenderer extends Renderer {
         deviceScale,
       );
       if (!localRect) continue;
-      this.clearRegion(ctx, localRect);
-      this.renderRegion(ctx, viewportContext, entries, localRect);
+      const snapped = expandRectForClear(localRect, deviceScale);
+      if (snapped) snappedLocalRects.push(snapped);
+    }
+    const mergedLocalRects = mergeOverlappingRects(snappedLocalRects);
+    const rebuiltRects = [];
+    for (const localRect of mergedLocalRects) {
+      this.clearRegion(ctx, localRect, deviceScale);
+      this.renderRegion(ctx, viewportContext, entries, localRect, deviceScale);
       rebuiltRects.push(localRect);
     }
     store.markRebuilt(tile);
@@ -2136,9 +2256,12 @@ class ViewportRenderer extends Renderer {
     const hasExplicitDirtyRects =
       Array.isArray(dirtyRects) && dirtyRects.length > 0;
 
-    // 脏区归一化并扩边到整数边界，确保 clearRect / drawImage 使用一致的 rect
+    // 脏区归一化并扩边到设备像素整数边界，确保 clearRect / drawImage 使用一致的 rect
     const normalizedDirtyRects = hasExplicitDirtyRects
-      ? normalizeDirtyRectsForScreenUpdate(this.collectDirtyRects(dirtyRects))
+      ? normalizeDirtyRectsForScreenUpdate(
+          this.collectDirtyRects(dirtyRects),
+          this._deviceScale,
+        )
       : [];
 
     // 按脏区清空输出 canvas（无脏区时全量清空）

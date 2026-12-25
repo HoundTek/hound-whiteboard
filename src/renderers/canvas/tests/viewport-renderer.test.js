@@ -1991,5 +1991,78 @@ describe("ViewportRenderer", () => {
       expect(info.level).toBe(-1);
       expect(info.tileSize).toBe(512);
     });
+
+    test("单 tile 内重叠的旧/新脏区合并为单次 clearRect，避免二次裁剪切过移动对象", () => {
+      const recorder = installTileClearRecorder();
+      try {
+        const { renderer, objects } = createTileScenario([new Vector(20, 20)]);
+        recorder.tileClears.length = 0;
+
+        // 同一 tile 内右移 5 世界单位，新旧范围 (23,18,14,14) 与 (18,18,14,14) 重叠
+        objects[0].position.x = 25;
+        renderer.invalidateCachedObjects([objects[0]], {
+          previousWorldRects: new Map([
+            [objects[0].id, new RectangleRange(20, 20, 10, 10)],
+          ]),
+        });
+        renderer.flush();
+
+        expect(recorder.tileClears).toEqual([[18, 18, 19, 14]]);
+      } finally {
+        recorder.restore();
+      }
+    });
+
+    test("对象渲染留白缩小时旧范围仍按渲染时的旧留白清理，避免外圈残留", () => {
+      const recorder = installTileClearRecorder();
+      try {
+        const { renderer, objects } = createTileScenario([new Vector(100, 100)]);
+        let renderPadding = 20;
+        objects[0].getRenderPadding = () => renderPadding;
+        // 先以旧留白 20 完成一次真实渲染，让渲染器记录上次绘制的世界范围
+        renderer.invalidateCachedObjects([objects[0]]);
+        renderer.flush();
+        recorder.tileClears.length = 0;
+
+        // 原地把留白从 20 缩小到 1（例如笔画变细）
+        renderPadding = 1;
+        renderer.invalidateCachedObjects([objects[0]]);
+        renderer.flush();
+
+        // 旧范围应覆盖 [100 - 20 - 2, 100 - 20 - 2, 10 + 40 + 4, 10 + 40 + 4] = [78, 78, 54, 54]
+        expect(recorder.tileClears).toEqual([[78, 78, 54, 54]]);
+      } finally {
+        recorder.restore();
+      }
+    });
+
+    test("高倍率下失效内容时，历史粗缩放层按自身 zoom 计算抗锯齿留白", () => {
+      const recorder = installTileClearRecorder();
+      try {
+        const { renderer, viewport, objects } = createTileScenario([
+          new Vector(100, 100),
+        ]);
+        // 先建立 0.5 倍历史粗缩放层
+        viewport.zoom = 0.5;
+        renderer.invalidateCachedObjects([objects[0]]);
+        renderer.flush();
+
+        // 切到 2 倍缩放并建立当前层
+        viewport.zoom = 2;
+        renderer.flush();
+
+        // 在 2 倍缩放下触发对象变更：0.5 倍历史层应按自身 zoom=0.5 外扩 2/0.5=4 世界单位
+        renderer.invalidateCachedObjects([objects[0]]);
+        recorder.tileClears.length = 0;
+
+        // 切回 0.5 倍历史层重绘脏区：对象 (100,100,10,10) 屏幕位置 (50,50,5,5)，含 2px 留白为 (48,48,9,9)
+        viewport.zoom = 0.5;
+        renderer.flush();
+
+        expect(recorder.tileClears).toEqual([[48, 48, 9, 9]]);
+      } finally {
+        recorder.restore();
+      }
+    });
   });
 });
