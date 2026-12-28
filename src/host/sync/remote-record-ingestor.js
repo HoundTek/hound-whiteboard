@@ -255,9 +255,10 @@ function createRemoteRecordIngestor(options) {
    * 判定分组是否可接入
    * @param {Object[]} group - 记录分组
    * @param {Map<string, number>} nextSeq - 当前日志连续前缀的下一序号
+   * @param {{has: Function, get: Function, getSupraClose: Function}} [targetLog=log] - 用于检查依赖的日志视图
    * @returns {boolean} 是否可接入
    */
-  const isGroupApplicable = (group, nextSeq) => {
+  const isGroupApplicable = (group, nextSeq, targetLog = log) => {
     const sorted = [...group].sort((a, b) => {
       if (a.source !== b.source) return compareRecords(a, b);
       return parseOperationId(a.id).n - parseOperationId(b.id).n;
@@ -270,7 +271,7 @@ function createRemoteRecordIngestor(options) {
       if (parsed === null || parsed.source !== record.source || parsed.n !== expected) {
         return false;
       }
-      const semantic = semanticDependencies(record, log);
+      const semantic = semanticDependencies(record, targetLog);
       if (semantic === null) return false;
       const dependencies = [
         ...(record.parentIds ?? (record.parentId === null ? [] : [record.parentId])),
@@ -278,7 +279,7 @@ function createRemoteRecordIngestor(options) {
       ];
       for (const id of dependencies) {
         // 内置初始版本不进日志，视为恒已满足
-        if (id !== INITIAL_VERSION_ID && !log.has(id) && !sorted.some((member) => member.id === id)) {
+        if (id !== INITIAL_VERSION_ID && !targetLog.has(id) && !sorted.some((member) => member.id === id)) {
           return false;
         }
       }
@@ -288,7 +289,98 @@ function createRemoteRecordIngestor(options) {
   };
 
   /**
-   * 排空全部当前可接入分组
+   * 收集当前 pending 中按因果拓扑可连续接入的最大有序分组序列
+   * @returns {Object[][]} 按接入顺序排列的记录分组
+   */
+  const collectReadyGroups = () => {
+    const nextSeq = new Map(
+      [...maxSeqBySource(log.toJSON())].map(([source, n]) => [source, n + 1]),
+    );
+    const virtualById = new Map();
+    const virtualLog = {
+      has: (id) => virtualById.has(id) || log.has(id),
+      get: (id) => virtualById.get(id) ?? log.get(id),
+      getSupraClose: (supraId) => {
+        for (const r of virtualById.values()) {
+          if (r.type === OPERATION_TYPES.CLOSE_SUPRA && r.payload?.supraId === supraId) {
+            return r;
+          }
+        }
+        return log.getSupraClose(supraId);
+      },
+    };
+    const remaining = new Map(pending);
+    const readyGroups = [];
+    for (;;) {
+      const applicable = groupPending(remaining)
+        .filter((group) => isGroupApplicable(group, nextSeq, virtualLog))
+        .sort((a, b) => compareRecords(a[0], b[0]));
+      if (applicable.length === 0) break;
+      for (const group of applicable) {
+        const sorted = [...group].sort((a, b) => {
+          if (a.source !== b.source) return compareRecords(a, b);
+          return parseOperationId(a.id).n - parseOperationId(b.id).n;
+        });
+        readyGroups.push(sorted);
+        for (const record of sorted) {
+          remaining.delete(record.id);
+          virtualById.set(record.id, record);
+          const parsed = parseOperationId(record.id);
+          if (parsed !== null) {
+            nextSeq.set(parsed.source, parsed.n + 1);
+          }
+        }
+      }
+    }
+    return readyGroups;
+  };
+
+  /**
+   * 逐组接入（整批失败时回退，确保精确隔离坏记录而不波及同批合法记录）
+   * @param {Object[][]} groups - 有序记录分组
+   * @returns {Promise<number>} 实际接入条数
+   */
+  const applyGroupsIndividually = async (groups) => {
+    let applied = 0;
+    for (const group of groups) {
+      if (closed) break;
+      const fresh = group.filter((record) => !log.has(record.id));
+      for (const record of group) {
+        if (log.has(record.id)) pending.delete(record.id);
+      }
+      if (fresh.length === 0) continue;
+      let failure = null;
+      try {
+        await boardApi.applyRemoteOperations(fresh);
+      } catch (error) {
+        failure = error instanceof Error ? error : new Error(String(error));
+      }
+      if (closed) break;
+      const appliedRecords = [];
+      for (const record of fresh) {
+        if (log.has(record.id)) {
+          appliedRecords.push(record);
+          pending.delete(record.id);
+        } else if (failure !== null) {
+          reject(record, failure);
+        }
+      }
+      applied += appliedRecords.length;
+      if (appliedRecords.length > 0) {
+        try {
+          onApplied?.(appliedRecords);
+        } catch (error) {
+          console.error(
+            `[remote-record-ingestor] 接入回调失败：${error?.message ?? error}`,
+          );
+        }
+      }
+    }
+    return applied;
+  };
+
+  /**
+   * 排空全部当前可接入分组（优先整批合入以跳过被覆盖历史快照的拉取，失败时回退逐组隔离）
    * @returns {Promise<{applied: number, pending: number, rejected: number}>} 本轮接入统计
    */
   const drain = async () => {
@@ -305,34 +397,38 @@ function createRemoteRecordIngestor(options) {
         if (closed) break;
         cascadeRejectedDependencies();
         if (closed) break;
-        const nextSeq = new Map(
-          [...maxSeqBySource(log.toJSON())].map(([source, n]) => [source, n + 1]),
-        );
-        const applicable = groupPending(pending)
-          .filter((group) => isGroupApplicable(group, nextSeq))
-          .sort((a, b) => compareRecords(a[0], b[0]));
-        if (applicable.length === 0) break;
-        for (const group of applicable) {
-          if (closed) break;
-          const fresh = group.filter((record) => !log.has(record.id));
+        const readyGroups = collectReadyGroups();
+        if (readyGroups.length === 0) break;
+        const batch = [];
+        for (const group of readyGroups) {
           for (const record of group) {
-            if (log.has(record.id)) pending.delete(record.id);
+            if (log.has(record.id)) {
+              pending.delete(record.id);
+            } else {
+              batch.push(record);
+            }
           }
-          if (fresh.length === 0) continue;
-          let failure = null;
-          try {
-            await boardApi.applyRemoteOperations(fresh);
-          } catch (error) {
-            failure = error instanceof Error ? error : new Error(String(error));
-          }
+        }
+        if (batch.length === 0) continue;
+        if (readyGroups.length === 1) {
+          applied += await applyGroupsIndividually(readyGroups);
           if (closed) break;
+          continue;
+        }
+        let batchOk = false;
+        try {
+          await boardApi.applyRemoteOperations(batch);
+          batchOk = true;
+        } catch {
+          batchOk = false;
+        }
+        if (closed) break;
+        if (batchOk) {
           const appliedRecords = [];
-          for (const record of fresh) {
+          for (const record of batch) {
             if (log.has(record.id)) {
               appliedRecords.push(record);
               pending.delete(record.id);
-            } else if (failure !== null) {
-              reject(record, failure);
             }
           }
           applied += appliedRecords.length;
@@ -345,6 +441,9 @@ function createRemoteRecordIngestor(options) {
               );
             }
           }
+        } else {
+          // 整批失败时只推进首组并回到外层循环，让 cascadeRejectedDependencies 立即级联隔离依赖项
+          applied += await applyGroupsIndividually([readyGroups[0]]);
         }
         if (closed) break;
       }

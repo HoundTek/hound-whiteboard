@@ -12,21 +12,25 @@ import { WebSocketServer } from "ws";
  *
  * 客户端 → 服务器：
  * - `{type:"join", boardId, source}` 加入房间
- * - `{type:"records", records:[]}` 操作记录广播
+ * - `{type:"records", records:[], blobs?}` 操作记录广播（薄记录）
  * - `{type:"aom", event:{}}` AOM 活动事件广播
  * - `{type:"awareness", data:{}}` awareness 广播（volatile：可丢、不进日志不参与收敛）
  * - `{type:"request-init", lastSeen?, openMols?}` 请求增量日志（无 lastSeen 为全量；openMols 为未闭合分子清单，供对端对账重放）
- * - `{type:"respond-init", to, records, openMols?}` 定向全量响应
+ * - `{type:"respond-init", to, records, blobs?, openMols?}` 定向全量响应
+ * - `{type:"request-blobs", requestId, hashes:[]}` 按内容哈希批量请求缺失快照
+ * - `{type:"respond-blobs", to, requestId, blobs:{}}` 定向返回命中的快照字典
  * - `{type:"digest", digest}` 周期状态摘要
  *
  * 服务器 → 客户端：
  * - `{type:"joined", source, peers:[]}` 加入确认与成员列表
  * - `{type:"peer-joined", source}` / `{type:"peer-left", source}` 成员变动
- * - `{type:"records", source, records:[]}` 记录转发（附来源）
+ * - `{type:"records", source, records:[], blobs?}` 记录转发（附来源）
  * - `{type:"aom", source, event:{}}` AOM 事件转发
  * - `{type:"awareness", source, data:{}}` awareness 转发
  * - `{type:"request-init", source, lastSeen?, openMols?}` 增量请求转发
- * - `{type:"respond-init", source, records, openMols?}` 全量响应转发（定向）
+ * - `{type:"respond-init", source, records, blobs?, openMols?}` 全量响应转发（定向）
+ * - `{type:"request-blobs", source, requestId, hashes:[]}` 快照拉取请求转发
+ * - `{type:"respond-blobs", source, requestId, blobs:{}}` 快照响应转发（定向）
  * - `{type:"digest", source, digest}` 摘要转发
  *
  * 连接管理：
@@ -256,6 +260,46 @@ function createRelayServer(options = {}) {
           ...(Array.isArray(message.openMols)
             ? { openMols: message.openMols }
             : {}),
+        });
+        return;
+      }
+      case "request-blobs": {
+        if (
+          !isNonEmptyString(message.requestId) ||
+          !Array.isArray(message.hashes) ||
+          message.hashes.length === 0
+        ) {
+          return;
+        }
+        const hashes = message.hashes.filter(
+          (hash) => typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash),
+        );
+        if (hashes.length === 0) return;
+        broadcast(room, ws.source, {
+          type: "request-blobs",
+          source: ws.source,
+          requestId: message.requestId,
+          hashes,
+        });
+        return;
+      }
+      case "respond-blobs": {
+        if (
+          !isNonEmptyString(message.to) ||
+          !isNonEmptyString(message.requestId) ||
+          !message.blobs ||
+          typeof message.blobs !== "object" ||
+          Array.isArray(message.blobs)
+        ) {
+          return;
+        }
+        const target = room.get(message.to);
+        if (!target) return;
+        sendTo(target, {
+          type: "respond-blobs",
+          source: ws.source,
+          requestId: message.requestId,
+          blobs: message.blobs,
         });
         return;
       }

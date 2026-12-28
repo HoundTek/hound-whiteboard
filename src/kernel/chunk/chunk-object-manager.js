@@ -236,17 +236,18 @@ class ChunkObjectManager {
     const adapter = this.board?.persistenceAdapter;
     if (!adapter || this.board.memoryMode?.()) return;
 
-    const { tierGraph, objectCoverIndex, objectTypes } =
+    const { tierGraph, objectCoverIndex, objectTypes, objectHashes } =
       await adapter.loadChunkMetadata(this.id);
 
     this.staticGraph = DirectedGraph.parse(tierGraph);
     this.loadObjectCoverChunksFromData(objectCoverIndex);
     this.syncCoverIndexFromGraph();
     this.board?.ingestObjectTypes?.(objectTypes);
+    this.board?.ingestObjectBlobHashes?.(objectHashes);
   }
 
   /**
-   * 保存区块元数据（层叠图 + 覆盖索引 + 对象类型）
+   * 保存区块元数据（层叠图 + 覆盖索引 + 对象类型 + 内容哈希）
    * @returns {Promise<void>} 保存完成
    */
   async saveChunkMetadata() {
@@ -254,20 +255,27 @@ class ChunkObjectManager {
     if (!adapter || this.board.memoryMode?.()) return;
 
     const objectTypes = [];
+    const objectHashes = [];
     for (const objectId of this.staticGraph.getNodes()) {
       const type = this.board?.getObjectType?.(objectId);
       if (typeof type === "string" && type !== "") {
         objectTypes.push([String(objectId), type]);
       }
+      const hash = this.board?.getObjectBlobHash?.(objectId);
+      if (typeof hash === "string" && hash !== "") {
+        objectHashes.push([String(objectId), hash]);
+      }
     }
-    objectTypes.sort((left, right) =>
-      left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0,
-    );
+    const sortById = (left, right) =>
+      left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0;
+    objectTypes.sort(sortById);
+    objectHashes.sort(sortById);
 
     await adapter.saveChunkMetadata(this.id, {
       tierGraph: this.staticGraph.toArray(),
       objectCoverIndex: this.serializeObjectCoverChunks(),
       objectTypes,
+      objectHashes,
     });
   }
 

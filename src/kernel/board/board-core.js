@@ -333,6 +333,20 @@ class BoardCore {
   #residencyManager = null;
 
   /**
+   * 远端按需 blob 解析器（L3：本地内存与磁盘均未命中时调用）
+   * @type {((hashes: string[]) => Promise<Map<string, Object>|Record<string, Object>|Iterable<[string, Object]>|null|undefined>)|null}
+   * @private
+   */
+  #blobResolver = null;
+
+  /**
+   * 远端薄记录懒物化开关（true 时仅拉取已 FULL 驻留视口区块内的 blob，视口外留待 TEMP → FULL 补拉）
+   * @type {boolean}
+   * @private
+   */
+  #lazyRemoteBlobs = false;
+
+  /**
    * 日志 Logger
    * @type {Logger}
    */
@@ -398,6 +412,9 @@ class BoardCore {
     this.aomRenderHooks =
       options.aomRenderHooks ?? createDefaultAomRenderHooks();
     this.#chunkUnloadEnabled = options.chunkUnload !== false;
+    this.#lazyRemoteBlobs = Boolean(options.lazyRemoteBlobs);
+    this.#blobResolver =
+      typeof options.blobResolver === "function" ? options.blobResolver : null;
     this.activeObjectManager = new ActiveObjectManager(this, {
       renderHooks: this.aomRenderHooks,
     });
@@ -1116,12 +1133,49 @@ class BoardCore {
   }
 
   /**
-   * 按需从持久化适配器补齐缺失的不可变 blob 快照到内存 BlobStore
+   * 注册或清除远端按需 blob 解析器（L3）
+   * @param {((hashes: string[]) => Promise<Map<string, Object>|Record<string, Object>|Iterable<[string, Object]>|null|undefined>)|null} resolver - 解析器函数或 null
+   * @returns {void}
+   */
+  setBlobResolver(resolver) {
+    if (resolver !== null && typeof resolver !== "function") {
+      throw new TypeError("blobResolver 必须是函数或 null");
+    }
+    this.#blobResolver = resolver;
+  }
+
+  /**
+   * 读取当前远端按需 blob 解析器
+   * @returns {Function|null}
+   */
+  getBlobResolver() {
+    return this.#blobResolver;
+  }
+
+  /**
+   * 是否开启远端薄记录懒物化（仅对已 FULL 区块拉取 blob）
+   * @type {boolean}
+   */
+  get lazyRemoteBlobs() {
+    return this.#lazyRemoteBlobs;
+  }
+
+  /**
+   * 设置远端薄记录懒物化开关
+   * @param {boolean} enabled - 是否开启
+   * @returns {void}
+   */
+  setLazyRemoteBlobs(enabled) {
+    this.#lazyRemoteBlobs = Boolean(enabled);
+  }
+
+  /**
+   * 按需三级补齐缺失的不可变 blob 快照到内存 BlobStore（L1 内存 → L2 本地盘 → L3 远端解析器）
    * @param {Iterable<string>} hashes - 待确保在内存中的内容哈希集合
+   * @param {{ remote?: boolean }} [options={}] - 解析选项；remote=false 时仅查本地内存与本地盘（供回答远端 request-blobs 防回环）
    * @returns {Promise<void>}
    */
-  async ensureBlobsLoaded(hashes) {
-    if (typeof this.persistenceAdapter?.loadBlobs !== "function") return;
+  async ensureBlobsLoaded(hashes, { remote = true } = {}) {
     const missing = [];
     const seen = new Set();
     for (const hash of hashes ?? []) {
@@ -1131,9 +1185,23 @@ class BoardCore {
       missing.push(hash);
     }
     if (missing.length === 0) return;
-    const loaded = await this.persistenceAdapter.loadBlobs(missing);
-    if (loaded && typeof loaded.entries === "function") {
-      this.blobStore.loadPersistedEntries(loaded.entries());
+
+    // L2：本地持久化仓库（hit/blobs/）
+    if (typeof this.persistenceAdapter?.loadBlobs === "function") {
+      const loaded = await this.persistenceAdapter.loadBlobs(missing);
+      if (loaded && typeof loaded.entries === "function") {
+        this.blobStore.loadPersistedEntries(loaded.entries());
+      }
+    }
+
+    if (!remote || typeof this.#blobResolver !== "function") return;
+
+    // L3：远端按需解析器（校验哈希并标脏，后续由 Journaler 沉淀到本地 hit/blobs/）
+    const stillMissing = missing.filter((hash) => !this.blobStore.has(hash));
+    if (stillMissing.length === 0) return;
+    const remoteLoaded = await this.#blobResolver(stillMissing);
+    if (remoteLoaded) {
+      this.blobStore.ingestObjectMap(remoteLoaded);
     }
   }
 
@@ -1395,7 +1463,10 @@ class BoardCore {
     const effectiveBoardRootPath =
       this.resolvePersistenceRootPath(boardRootPath);
 
-    if (!chunk || !effectiveBoardRootPath) return loadedObjects;
+    if (!chunk) return loadedObjects;
+    if (!effectiveBoardRootPath && typeof this.#blobResolver !== "function") {
+      return loadedObjects;
+    }
 
     const objectIds = new Set(
       chunk.objectManager?.staticGraph?.getNodes?.() ?? [],
@@ -1437,14 +1508,8 @@ class BoardCore {
       }
     }
 
-    if (
-      missingHashes.size > 0 &&
-      typeof this.persistenceAdapter?.loadBlobs === "function"
-    ) {
-      const fetched = await this.persistenceAdapter.loadBlobs([...missingHashes]);
-      if (fetched && typeof fetched.entries === "function") {
-        this.blobStore.loadPersistedEntries(fetched.entries());
-      }
+    if (missingHashes.size > 0) {
+      await this.ensureBlobsLoaded(missingHashes);
       for (const { hash } of pendingByHash) {
         const data = this.blobStore.get(hash);
         if (data) objectDataList.push(data);
@@ -1737,12 +1802,31 @@ class BoardCore {
 
     if (effectiveStrategy === CHUNK_LOAD_STRATEGIES.FULL) {
       const changed = await chunk.loadFull();
-      const shouldSyncChunkObjects =
+      let hasChunkObjects =
         (chunk.objectManager?.staticGraph.getNodes().length ?? 0) > 0;
+      if (!hasChunkObjects) {
+        for (const covered of this.#objectCoverChunks.values()) {
+          if (covered?.has(chunk.id)) {
+            hasChunkObjects = true;
+            break;
+          }
+        }
+      }
+      if (!hasChunkObjects) {
+        const chunkKey = String(chunk.id);
+        for (const [, entry] of this.trash) {
+          if ((entry.chunks ?? []).some((c) => String(c.chunkId) === chunkKey)) {
+            hasChunkObjects = true;
+            break;
+          }
+        }
+      }
       if (
         previousStrategy !== CHUNK_LOAD_STRATEGIES.FULL &&
-        shouldSyncChunkObjects
+        hasChunkObjects
       ) {
+        // 先单批加载该区块全部对象快照（避免逐对象多次触发 L3 网络拉取）
+        await this.loadChunkObjectEntries(chunk);
         await this.syncChunkObjectEntries(chunk);
       }
       this.chunkLoadEventBus.emit(CHUNK_LOAD_EVENTS.LOAD_COMPLETE, {

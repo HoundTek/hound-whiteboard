@@ -378,19 +378,49 @@ class BoardApi {
       } else {
         return;
       }
+      const indexThinRef = (objectId, ref) => {
+        if (!objectId || !ref?.hash) return;
+        boardCore.setObjectBlobHash(objectId, ref.hash);
+        if (typeof ref.type === "string" && ref.type !== "") {
+          boardCore.ingestObjectTypes([[objectId, ref.type]]);
+        }
+        if (
+          boardCore.lazyRemoteBlobs &&
+          !boardCore.getObjectById(objectId) &&
+          boardCore.width > 0 &&
+          boardCore.height > 0
+        ) {
+          let rect = null;
+          try {
+            rect = getSerializedObjectWorldRect(ref);
+          } catch {
+            rect = null;
+          }
+          if (rect) {
+            const covered = ChunkObjectManager.calculateCoveredChunkIdsForRange(
+              rect,
+              boardCore.width,
+              boardCore.height,
+            );
+            if (covered.size > 0) {
+              boardCore.setObjectCoverChunks(objectId, covered);
+            }
+          }
+        }
+      };
       if (record.type === OPERATION_TYPES.ADD_OBJECT && record.payload?.ref?.hash) {
-        boardCore.setObjectBlobHash(record.payload.objectId, record.payload.ref.hash);
+        indexThinRef(record.payload.objectId, record.payload.ref);
       } else if (
         record.type === OPERATION_TYPES.MODIFY_OBJECT &&
         record.payload?.afterRef?.hash
       ) {
-        boardCore.setObjectBlobHash(record.payload.objectId, record.payload.afterRef.hash);
+        indexThinRef(record.payload.objectId, record.payload.afterRef);
       } else if (
         record.type === OPERATION_TYPES.UNCHOOSE_OBJECT &&
         record.discard === true &&
         record.payload?.restoreRef?.hash
       ) {
-        boardCore.setObjectBlobHash(record.payload.objectId, record.payload.restoreRef.hash);
+        indexThinRef(record.payload.objectId, record.payload.restoreRef);
       } else if (record.type === OPERATION_TYPES.DELETE_OBJECT) {
         boardCore.deleteObjectBlobHash(record.payload.objectId);
       }
@@ -4375,7 +4405,102 @@ class BoardApi {
   }
 
   /**
-   * 确保记录点名的区块共驻留
+   * 零载荷预演远端批次应用后的当前视图活对象终态，仅收集最终真正需要拉取的 blob 哈希
+   * @description 跳过历史被覆盖快照、已删除/trash 对象、已撤销缺席对象与其他组记录；
+   * 当 BoardCore.lazyRemoteBlobs 开启时，进一步只拉取覆盖了已 FULL 驻留视口区块的活对象快照。
+   * @param {import("../hit/operation.js").OperationRecord[]} records - 待接入远端记录
+   * @returns {Set<string>} 需要立刻补齐的 blob 哈希集合
+   * @private
+   */
+  #collectRequiredBatchBlobHashes(records) {
+    const boardCore = this.#boardCore;
+    const log = boardCore.operationLog;
+    const incomingById = new Map();
+    for (const record of records) incomingById.set(record.id, record);
+    const overlayLog = {
+      get: (id) => incomingById.get(id) ?? log.get(id),
+      has: (id) => incomingById.has(id) || log.has(id),
+      toArray: () => [...log.toArray(), ...records],
+      onAppend: () => () => {},
+      getSupraIdMembers: (supraId) => {
+        const base = log.getSupraIdMembers(supraId);
+        const extra = records.filter((record) => record.supraId === supraId);
+        return extra.length === 0 ? base : [...base, ...extra];
+      },
+      getSupraClose: (supraId) =>
+        records.find(
+          (record) =>
+            record.type === OPERATION_TYPES.CLOSE_SUPRA &&
+            record.payload?.supraId === supraId,
+        ) ?? log.getSupraClose(supraId),
+      getSupraMembers: (supraOpId) => {
+        const base = log.getSupraMembers(supraOpId);
+        const extra = records.filter((record) => record.supraOpId === supraOpId);
+        return extra.length === 0 ? base : [...base, ...extra];
+      },
+    };
+    const stagedHistory = this.#historyGraph.clone();
+    for (const record of records) {
+      stagedHistory.applyRecord(record);
+    }
+    const stagedRegistry = new FollowGroupRegistry({
+      log: overlayLog,
+      historyGraph: stagedHistory,
+    });
+    const stagedCursor = new HistoryCursor({
+      historyGraph: stagedHistory,
+      registry: stagedRegistry,
+      groupId: this.#historyCursor.groupId,
+    });
+    const targetOpSet = stagedCursor.getOperationSet();
+    if (targetOpSet.rootHash === this.#historyCursor.getOperationSet().rootHash) {
+      return new Set();
+    }
+    const projection = new HistoryProjection({
+      log: overlayLog,
+      width: boardCore.width,
+      height: boardCore.height,
+    }).project(targetOpSet);
+    const snapshot = projection.snapshot();
+    const hashes = new Set();
+    for (const entry of snapshot.objects ?? []) {
+      const hash = entry?.ref?.hash;
+      if (!hash || boardCore.blobStore.has(hash)) continue;
+      if (boardCore.lazyRemoteBlobs) {
+        let covered = null;
+        if (boardCore.width > 0 && boardCore.height > 0) {
+          try {
+            const rect = getSerializedObjectWorldRect(entry.ref);
+            if (rect) {
+              covered = ChunkObjectManager.calculateCoveredChunkIdsForRange(
+                rect,
+                boardCore.width,
+                boardCore.height,
+              );
+            }
+          } catch {
+            covered = null;
+          }
+        }
+        if (!covered || covered.size === 0) {
+          covered = boardCore.getObjectCoverChunks(entry.id);
+        }
+        const touchesFullChunk =
+          covered !== null &&
+          covered !== undefined &&
+          [...covered].some((chunkId) => {
+            const chunk = boardCore.getChunkById(chunkId);
+            return Boolean(chunk?.isLoad && !chunk.isTempLoad);
+          });
+        if (!touchesFullChunk) continue;
+      }
+      hashes.add(hash);
+    }
+    return hashes;
+  }
+
+  /**
+   * 确保记录点名的区块共驻留并按需补齐终态所需 blob
    * @description 区块级 FullLoad（有驻留缓存时交给缓存），
    * 加载完成后校验重放前置条件，失败时在写日志前抛出。
    * @param {import("../hit/operation.js").OperationRecord[]} records - 分子操作记录
@@ -4385,25 +4510,11 @@ class BoardApi {
   async #ensureRecordsCoResident(records) {
     if (records.length === 0) return null;
     const boardCore = this.#boardCore;
-    const hashes = new Set();
-    for (const record of records) {
-      for (const hash of collectRecordBlobHashes(record)) hashes.add(hash);
-      if (record.type === OPERATION_TYPES.UNDO || record.type === OPERATION_TYPES.REDO) {
-        const undo =
-          record.type === OPERATION_TYPES.UNDO
-            ? record
-            : boardCore.operationLog.get(record.payload?.targetUndoId);
-        if (undo) {
-          for (const targetId of getUndoTargetOperationIds(undo, boardCore.operationLog)) {
-            const target = boardCore.operationLog.get(targetId);
-            if (target) {
-              for (const hash of collectRecordBlobHashes(target)) hashes.add(hash);
-            }
-          }
-        }
-      }
-    }
+    const hashes = this.#collectRequiredBatchBlobHashes(records);
     await boardCore.ensureBlobsLoaded(hashes);
+    if (boardCore.lazyRemoteBlobs) {
+      return null;
+    }
     const chunkIds = collectRecordChunkIds(boardCore, records);
     const release = await boardCore.ensureChunksResident(
       [...chunkIds],

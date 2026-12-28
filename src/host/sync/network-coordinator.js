@@ -5,10 +5,8 @@
  * @author Zhou Chenyu
  */
 
-import {
-  collectRecordBlobHashes,
-  parseOperationId,
-} from "../../kernel/hit/operation.js";
+import { parseOperationId } from "../../kernel/hit/operation.js";
+import { computeBlobHash, isValidBlobHash } from "../../kernel/hit/blob-store.js";
 import {
   createRemoteRecordIngestor,
   maxSeqBySource,
@@ -35,6 +33,18 @@ function molMessageKey(source, molId) {
  * @type {number}
  */
 const REQUEST_INIT_TRAILING_GRACE_MS = 50;
+
+/**
+ * 默认按需 blob 请求超时毫秒数
+ * @type {number}
+ */
+const DEFAULT_BLOB_REQUEST_TIMEOUT_MS = 5000;
+
+/**
+ * 单次 request-blobs 允许的最大哈希数
+ * @type {number}
+ */
+const MAX_BLOB_REQUEST_BATCH = 512;
 
 /**
  * 创建网络协调器
@@ -73,6 +83,7 @@ function createNetworkCoordinator(options) {
     digestIntervalMs = 30000,
     requestInitMinIntervalMs = 1000,
     connectTimeoutMs = 3000,
+    blobRequestTimeoutMs = DEFAULT_BLOB_REQUEST_TIMEOUT_MS,
     WebSocketImpl = globalThis.WebSocket,
     onAwareness,
     onRecordsApplied,
@@ -157,6 +168,34 @@ function createNetworkCoordinator(options) {
   let sendScheduled = false;
   /** @type {boolean} 是否为调用方主动关闭（主动关闭不触发 onDisconnect） */
   let closedByUser = false;
+  /** @type {number} request-blobs 递增序号 */
+  let blobRequestSeq = 0;
+  /**
+   * 在途按需 blob 批量请求表（CONC-1：respond-blobs/超时推进，结算清理，cleanup 排空）
+   * @type {Map<string, {missing: Set<string>, collected: Map<string, Object>, resolve: Function, timer: ReturnType<typeof setTimeout>|null}>}
+   */
+  const pendingBlobRequests = new Map();
+  /**
+   * 在途单哈希去重表（并发请求同一哈希复用同一网络批次）
+   * @type {Map<string, Promise<Object|undefined>>}
+   */
+  const inFlightBlobPromises = new Map();
+
+  /**
+   * 结算一条在途 blob 请求并清理定时器
+   * @param {string} requestId - 请求 id
+   * @returns {void}
+   */
+  const settleBlobRequest = (requestId) => {
+    const entry = pendingBlobRequests.get(requestId);
+    if (!entry) return;
+    pendingBlobRequests.delete(requestId);
+    if (entry.timer !== null) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    entry.resolve(entry.collected);
+  };
 
   /**
    * 删除指定来源的远端分子预览状态
@@ -194,6 +233,13 @@ function createNetworkCoordinator(options) {
     windowsElapsed = 0;
     outbox.length = 0;
     remoteMolStates.clear();
+    for (const requestId of [...pendingBlobRequests.keys()]) {
+      settleBlobRequest(requestId);
+    }
+    inFlightBlobPromises.clear();
+    if (boardCore.getBlobResolver?.() === fetchRemoteBlobs) {
+      boardCore.setBlobResolver(null);
+    }
     unsubscribeAppend?.();
     unsubscribeAppend = null;
     unsubscribeActivity?.();
@@ -279,29 +325,150 @@ function createNetworkCoordinator(options) {
    * 成员本就独立有效，合批只为同批美观。
    */
   /**
-   * 打包一批薄记录引用的去重 blob 快照字典
-   * @param {Object[]} records - 薄记录列表
-   * @returns {Record<string, Object>|undefined}
-   */
-  const packBlobsForRecords = (records) => {
-    const blobStore = boardCore.blobStore;
-    if (!blobStore || !Array.isArray(records) || records.length === 0) {
-      return undefined;
-    }
-    const hashes = new Set();
-    for (const record of records) {
-      for (const hash of collectRecordBlobHashes(record)) hashes.add(hash);
-    }
-    return blobStore.exportObjectMap(hashes);
-  };
-
-  /**
    * 校验并写入远端附带的 blob 快照字典到本端 BlobStore
    * @param {Record<string, Object>|undefined} blobs - 哈希到快照映射
    * @returns {void}
    */
   const ingestBlobs = (blobs) => {
     boardCore.blobStore?.ingestObjectMap(blobs);
+  };
+
+  /**
+   * 按内容哈希向房间按需批量拉取缺失快照（并发按哈希去重、超时安全收尾）
+   * @param {string[]} hashes - 待拉取的 64 位十六进制哈希数组
+   * @returns {Promise<Map<string, Object>>} 命中的哈希到快照映射
+   */
+  const fetchRemoteBlobs = async (hashes) => {
+    const result = new Map();
+    if (state !== "joined" || !Array.isArray(hashes) || hashes.length === 0) {
+      return result;
+    }
+    const valid = [...new Set(hashes.filter((hash) => isValidBlobHash(hash)))];
+    if (valid.length === 0) return result;
+
+    const waitPromises = [];
+    const toRequest = [];
+    for (const hash of valid) {
+      const cached = boardCore.blobStore?.get(hash);
+      if (cached !== undefined) {
+        result.set(hash, cached);
+        continue;
+      }
+      const existing = inFlightBlobPromises.get(hash);
+      if (existing) {
+        waitPromises.push(
+          existing.then((data) => {
+            if (data !== undefined) result.set(hash, data);
+          }),
+        );
+      } else {
+        toRequest.push(hash);
+      }
+    }
+
+    for (let offset = 0; offset < toRequest.length; offset += MAX_BLOB_REQUEST_BATCH) {
+      const chunk = toRequest.slice(offset, offset + MAX_BLOB_REQUEST_BATCH);
+      const requestId = `${source}:blob-${++blobRequestSeq}`;
+      const batchPromise = new Promise((resolve) => {
+        const entry = {
+          missing: new Set(chunk),
+          collected: new Map(),
+          resolve,
+          timer: null,
+        };
+        if (blobRequestTimeoutMs > 0) {
+          entry.timer = setTimeout(
+            () => settleBlobRequest(requestId),
+            blobRequestTimeoutMs,
+          );
+        }
+        pendingBlobRequests.set(requestId, entry);
+        send({ type: "request-blobs", requestId, hashes: chunk });
+      });
+
+      for (const hash of chunk) {
+        const perHashPromise = batchPromise
+          .then((collected) => collected.get(hash))
+          .finally(() => {
+            if (inFlightBlobPromises.get(hash) === perHashPromise) {
+              inFlightBlobPromises.delete(hash);
+            }
+          });
+        inFlightBlobPromises.set(hash, perHashPromise);
+        waitPromises.push(
+          perHashPromise.then((data) => {
+            if (data !== undefined) result.set(hash, data);
+          }),
+        );
+      }
+    }
+
+    await Promise.all(waitPromises);
+    return result;
+  };
+
+  /**
+   * 响应远端按需快照请求（仅查本地内存与本地盘，不触发远端递归）
+   * @param {{source: string, requestId: string, hashes: string[]}} message - 请求消息
+   * @returns {Promise<void>}
+   */
+  const handleRequestBlobs = async (message) => {
+    if (
+      state !== "joined" ||
+      typeof message.source !== "string" ||
+      typeof message.requestId !== "string" ||
+      !Array.isArray(message.hashes)
+    ) {
+      return;
+    }
+    const hashes = message.hashes
+      .filter((hash) => isValidBlobHash(hash))
+      .slice(0, MAX_BLOB_REQUEST_BATCH);
+    if (hashes.length === 0) return;
+    if (typeof boardCore.ensureBlobsLoaded === "function") {
+      await boardCore.ensureBlobsLoaded(hashes, { remote: false });
+    }
+    if (state !== "joined") return;
+    const blobs = boardCore.blobStore?.exportObjectMap(hashes);
+    if (!blobs) return;
+    send({
+      type: "respond-blobs",
+      to: message.source,
+      requestId: message.requestId,
+      blobs,
+    });
+  };
+
+  /**
+   * 处理远端返回的快照字典并推进在途请求
+   * @param {{requestId?: string, blobs?: Record<string, Object>}} message - 响应消息
+   * @returns {void}
+   */
+  const handleRespondBlobs = (message) => {
+    if (
+      typeof message.requestId !== "string" ||
+      !message.blobs ||
+      typeof message.blobs !== "object" ||
+      Array.isArray(message.blobs)
+    ) {
+      return;
+    }
+    const pending = pendingBlobRequests.get(message.requestId);
+    if (!pending) return;
+    for (const [hash, data] of Object.entries(message.blobs)) {
+      if (!pending.missing.has(hash)) continue;
+      if (data === null || typeof data !== "object" || Array.isArray(data)) continue;
+      try {
+        if (computeBlobHash(data) !== hash) continue;
+      } catch {
+        continue;
+      }
+      pending.collected.set(hash, data);
+      pending.missing.delete(hash);
+    }
+    if (pending.missing.size === 0) {
+      settleBlobRequest(message.requestId);
+    }
   };
 
   const scheduleSend = () => {
@@ -311,11 +478,9 @@ function createNetworkCoordinator(options) {
       sendScheduled = false;
       if (outbox.length === 0) return;
       const records = outbox.splice(0);
-      const blobs = packBlobsForRecords(records);
       send({
         type: "records",
         records,
-        ...(blobs ? { blobs } : {}),
       });
     });
   };
@@ -749,6 +914,7 @@ function createNetworkCoordinator(options) {
       case "joined":
         if (state !== "connecting") return;
         state = "joined";
+        boardCore.setBlobResolver?.(fetchRemoteBlobs);
         if (Array.isArray(message.peers) && message.peers.length > 0) {
           sendRequestInit(localLastSeen());
           rebroadcastLocalActivity();
@@ -792,12 +958,10 @@ function createNetworkCoordinator(options) {
         const records = filterGapRecords(message.lastSeen);
         // 增量请求无缺口时不回应（降噪）；全量请求（无 lastSeen）总是回应
         if (message.lastSeen && records.length === 0) return;
-        const blobs = packBlobsForRecords(records);
         send({
           type: "respond-init",
           to: message.source,
           records,
-          ...(blobs ? { blobs } : {}),
           openMols: openMolsWithPreviews(),
         });
         return;
@@ -805,6 +969,12 @@ function createNetworkCoordinator(options) {
       case "respond-init":
         ingestBlobs(message.blobs);
         void ingestRecords(message.records);
+        return;
+      case "request-blobs":
+        void handleRequestBlobs(message);
+        return;
+      case "respond-blobs":
+        handleRespondBlobs(message);
         return;
       case "digest":
         handleDigest(message.digest);
@@ -939,11 +1109,9 @@ function createNetworkCoordinator(options) {
      */
     sendRecords(records) {
       if (!Array.isArray(records) || records.length === 0) return;
-      const blobs = packBlobsForRecords(records);
       send({
         type: "records",
         records,
-        ...(blobs ? { blobs } : {}),
       });
     },
 

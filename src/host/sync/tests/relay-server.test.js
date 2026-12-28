@@ -358,6 +358,51 @@ describe("同步中继服务器", () => {
     await alive.close();
   });
 
+  test("request-blobs 广播（过滤非法哈希），respond-blobs 定向只到请求者", async () => {
+    server = createRelayServer({ port: 0 });
+    await server.ready;
+    const requester = await joinClient(server.port, "board-1", "dev-req");
+    const holderA = await joinClient(server.port, "board-1", "dev-a");
+    const holderB = await joinClient(server.port, "board-1", "dev-b");
+
+    const validHash = "a".repeat(64);
+    requester.send({
+      type: "request-blobs",
+      requestId: "req-1",
+      hashes: [validHash, "not-a-hash"],
+    });
+    const reqA = await holderA.waitFor((m) => m.type === "request-blobs");
+    const reqB = await holderB.waitFor((m) => m.type === "request-blobs");
+    expect(reqA).toEqual({
+      type: "request-blobs",
+      source: "dev-req",
+      requestId: "req-1",
+      hashes: [validHash],
+    });
+    expect(reqB.hashes).toEqual([validHash]);
+
+    holderA.send({
+      type: "respond-blobs",
+      to: "dev-req",
+      requestId: "req-1",
+      blobs: { [validHash]: { id: "a/1" } },
+    });
+    const resp = await requester.waitFor((m) => m.type === "respond-blobs");
+    expect(resp).toEqual({
+      type: "respond-blobs",
+      source: "dev-a",
+      requestId: "req-1",
+      blobs: { [validHash]: { id: "a/1" } },
+    });
+    await expect(
+      holderB.waitFor((m) => m.type === "respond-blobs", 200),
+    ).rejects.toThrow("waitFor 超时");
+
+    await requester.close();
+    await holderA.close();
+    await holderB.close();
+  });
+
   test("默认绑定 127.0.0.1，显式 host 生效", async () => {
     server = createRelayServer({ port: 0 });
     await server.ready;
