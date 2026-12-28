@@ -9,9 +9,12 @@
  * @author Zhou Chenyu
  */
 
+import { createCanvas } from "@napi-rs/canvas";
 import { Renderer } from "../renderer.js";
 import { OBJECT_DRAW_STRATEGIES } from "../object-draw-strategies.js";
 import { BasicObject } from "../../../kernel/objects/basic-obj.js";
+import { StrokeObject } from "../../../kernel/objects/stroke/stroke.js";
+import { Vector } from "../../../kernel/utils/math.js";
 import { RectangleRange } from "../../../kernel/range/rectangle.js";
 
 /**
@@ -330,6 +333,91 @@ describe("Renderer#clearRegion", () => {
     // (10.2, 20.8, 30.5, 40.1) × 1.5 = [15.3, 31.2] ~ [61.05, 91.35] → 整数设备像素 [15, 31, 47, 61]
     expect(clearCall).toEqual(["clearRect", 15, 31, 47, 61]);
     expect(clipCall).toEqual(["rect", 15, 31, 47, 61]);
+  });
+});
+
+describe("Renderer#drawObjectHatched", () => {
+  test("真实光栅画布下对对象施加 45° /// 一深一浅斜条纹遮罩且不溢出轮廓", () => {
+    const previousOffscreen = globalThis.OffscreenCanvas;
+    globalThis.OffscreenCanvas = class {
+      constructor(width, height) {
+        return createCanvas(width, height);
+      }
+    };
+    try {
+      const target = createCanvas(80, 40);
+      const ctx = target.getContext("2d");
+      const renderer = createRenderer();
+      const viewportCtx = renderer.createViewportContext(ctx);
+      const stroke = new StrokeObject(
+        "s-hatch",
+        new Vector(0, 0),
+        { color: "#000000", width: 16 },
+        {
+          points: [
+            { x: 10, y: 20 },
+            { x: 70, y: 20 },
+          ],
+        },
+      );
+
+      renderer.drawObjectHatched(viewportCtx, stroke);
+
+      const alphaAt = (x, y) => ctx.getImageData(x, y, 1, 1).data[3];
+      // 沿水平中心线 y=20 采样：应同时存在深条纹（>180）与浅条纹（<110 且 >40）
+      const alphas = [];
+      for (let x = 20; x < 44; x += 1) {
+        alphas.push(alphaAt(x, 20));
+      }
+      expect(alphas.some((a) => a > 180)).toBe(true);
+      expect(alphas.some((a) => a > 40 && a < 110)).toBe(true);
+      // 45° /// 方向不变性：沿左下→右上对角线 (x, y) 与 (x+1, y-1) 同属一条纹带，alpha 应接近
+      expect(Math.abs(alphaAt(24, 22) - alphaAt(26, 20))).toBeLessThan(20);
+      // 对象轮廓外像素保持全透明（遮罩不溢出）
+      expect(alphaAt(5, 2)).toBe(0);
+    } finally {
+      globalThis.OffscreenCanvas = previousOffscreen;
+    }
+  });
+
+  test("传入用户标识色时按标识色深浅 45° /// 斜条纹着色且不溢出轮廓", () => {
+    const previousOffscreen = globalThis.OffscreenCanvas;
+    globalThis.OffscreenCanvas = class {
+      constructor(width, height) {
+        return createCanvas(width, height);
+      }
+    };
+    try {
+      const target = createCanvas(80, 40);
+      const ctx = target.getContext("2d");
+      const renderer = createRenderer();
+      const viewportCtx = renderer.createViewportContext(ctx);
+      const stroke = new StrokeObject(
+        "s-hatch-tint",
+        new Vector(0, 0),
+        { color: "#000000", width: 16 },
+        {
+          points: [
+            { x: 10, y: 20 },
+            { x: 70, y: 20 },
+          ],
+        },
+      );
+
+      renderer.drawObjectHatched(viewportCtx, stroke, "#ff0000");
+
+      const pixelAt = (x, y) => ctx.getImageData(x, y, 1, 1).data;
+      const samples = [];
+      for (let x = 20; x < 44; x += 1) {
+        samples.push(pixelAt(x, 20));
+      }
+      // 黑色笔画被着色为红色深浅斜条纹（r>200, g<20, b<20）
+      expect(samples.some(([r, g, b, a]) => r > 200 && g < 20 && b < 20 && a > 180)).toBe(true);
+      expect(samples.some(([r, g, b, a]) => r > 200 && g < 20 && b < 20 && a > 40 && a < 110)).toBe(true);
+      expect(pixelAt(5, 2)[3]).toBe(0);
+    } finally {
+      globalThis.OffscreenCanvas = previousOffscreen;
+    }
   });
 });
 

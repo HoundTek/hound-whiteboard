@@ -227,6 +227,38 @@ const BOARD_API_ROUTES = {
   },
 
   /**
+   * 开启原子橡皮会话
+   */
+  beginEraseSession: {
+    invoke: (api, p) => api.beginEraseSession(p),
+    flush: "none",
+  },
+
+  /**
+   * 向原子橡皮会话追加轨迹段（仅更新草稿与预览）
+   */
+  appendEraseTrail: {
+    invoke: (api, p) => api.appendEraseTrail(p),
+    flush: "async",
+  },
+
+  /**
+   * 原子提交橡皮会话
+   */
+  commitEraseSession: {
+    invoke: (api, p) => api.commitEraseSession(p),
+    flush: "async",
+  },
+
+  /**
+   * 取消橡皮会话并丢弃草稿
+   */
+  cancelEraseSession: {
+    invoke: (api, p) => api.cancelEraseSession(p),
+    flush: "async",
+  },
+
+  /**
    * 将 AOM 动态图中的对象写回静态图
    */
   commitObjects: {

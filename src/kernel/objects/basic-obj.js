@@ -236,10 +236,13 @@ class BasicObject {
    * 按橡皮轨迹擦除对象数据
    * @description
    * 数据擦除的多态入口，与 isErasable 配对：isErasable() 返回 true 的子类必须重写本方法。
-   * 子类重写后返回剩余数据片段（形状由子类定义），供 Core 侧分流回写、分裂或删除。
+   * 返回对象自描述的擦除结果：
+   * - `null`：未命中，无变化
+   * - `{ kind: "delete" }`：整对象被擦除
+   * - `{ kind: "replace", patch, splits? }`：原对象按 `patch` 原地更新，可选分裂出若干新对象描述（缺省字段继承原对象）
    * @param {Array<{x: number, y: number}>} trailPoints - 橡皮轨迹点列（世界坐标）
    * @param {number} radius - 橡皮半径（世界单位）
-   * @returns {Array<Array<*>>|null} null 表示未命中；空数组表示整体擦没；否则为剩余数据片段
+   * @returns {null | { kind: "delete" } | { kind: "replace", patch: Record<string, any>, splits?: Array<Record<string, any>> }}
    */
   eraseData(trailPoints, radius) {
     throw new Error("Method not implemented.");

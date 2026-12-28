@@ -120,9 +120,12 @@ describe("BoardApi.eraseData", () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
-    const applySpy = jest
-      .spyOn(boardCore.activeObjectManager, "apply")
-      .mockRejectedValueOnce(new Error("模拟应用失败"));
+    const targetChunk = [...boardCore.chunkLoaded.values()][0].chunk;
+    const addObjectSpy = jest
+      .spyOn(targetChunk, "addObject")
+      .mockImplementationOnce(() => {
+        throw new Error("模拟应用失败");
+      });
 
     await expect(
       api.eraseData({
@@ -131,7 +134,7 @@ describe("BoardApi.eraseData", () => {
         source: "test",
       }),
     ).rejects.toThrow("模拟应用失败");
-    applySpy.mockRestore();
+    addObjectSpy.mockRestore();
 
     expect(boardCore.operationLog.size).toBe(1);
     expect(boardCore.getObjectById("s1").data.points).toEqual(horizontalPoints());
@@ -607,5 +610,158 @@ describe("分裂段的层级关系重建", () => {
     expect(layer.inactiveGraph.hasNode(split)).toBe(true);
     expect(aom.isActive(split)).toBe(false);
     expect(aom.onLayer.get(split)).toBe(layer);
+  });
+
+  test("分裂段原地写入覆盖区块并继承层位边，不经 activeObjectManager.apply 置顶绕路", async () => {
+    const boardCore = createBoardCore();
+    const api = new BoardApi(boardCore);
+    await createStatic(
+      api,
+      "s1",
+      [0, 10, 20, 30, 40].map((x) => ({ x, y: 100 })),
+    );
+    const applySpy = jest.spyOn(boardCore.activeObjectManager, "apply");
+
+    const result = await api.eraseData({
+      points: [
+        { x: 20, y: 90 },
+        { x: 20, y: 110 },
+      ],
+      radius: 1,
+      source: "test",
+    });
+
+    expect(result.modified).toEqual(["s1"]);
+    expect(result.created).toHaveLength(1);
+    expect(applySpy).not.toHaveBeenCalled();
+  });
+
+  test("对象多态 eraseData 返回自定义 property patch 时按实际字段记录 modify", async () => {
+    const boardCore = createBoardCore();
+    const api = new BoardApi(boardCore);
+    await createStatic(
+      api,
+      "s1",
+      [0, 10, 20].map((x) => ({ x, y: 100 })),
+    );
+    const stroke = boardCore.getObjectById("s1");
+    stroke.eraseData = () => ({
+      kind: "replace",
+      patch: { property: { color: "#ff0000" } },
+    });
+
+    const result = await api.eraseData({
+      points: [{ x: 10, y: 100 }],
+      radius: 2,
+      source: "test",
+    });
+
+    expect(result).toEqual({ modified: ["s1"], created: [], deleted: [] });
+    expect(stroke.property.color).toBe("#ff0000");
+    const modifyRecord = boardCore.operationLog
+      .toArray()
+      .find((record) => record.type === "modify-object");
+    expect(modifyRecord.properties).toEqual(["property"]);
+  });
+});
+
+describe("BoardApi 原子橡皮会话", () => {
+  test("多段 appendEraseTrail 不写日志且不改正式对象，commitEraseSession 一次落最终记录", async () => {
+    const boardCore = createBoardCore();
+    const previewEvents = [];
+    const api = new BoardApi(boardCore, {
+      onErasePreviewChange: (state) => {
+        previewEvents.push({
+          affectedIds: [...state.affectedIds],
+          survivingCount: state.previews.get("s1")?.surviving.length ?? 0,
+        });
+      },
+    });
+    await createStaticStroke(api, "s1");
+    const logSizeBefore = boardCore.operationLog.size;
+
+    const { sessionId } = api.beginEraseSession({ source: "test", radius: 1 });
+    // 三段连续轨迹蚕食同一条笔画
+    await api.appendEraseTrail({
+      sessionId,
+      points: [
+        { x: 10, y: 95 },
+        { x: 10, y: 105 },
+      ],
+    });
+    await api.appendEraseTrail({
+      sessionId,
+      points: [
+        { x: 20, y: 95 },
+        { x: 20, y: 105 },
+      ],
+    });
+    await api.appendEraseTrail({
+      sessionId,
+      points: [
+        { x: 30, y: 95 },
+        { x: 30, y: 105 },
+      ],
+    });
+
+    // 手势期间正式对象与日志均未被触碰，预览态携带 4 段剩余草稿
+    expect(boardCore.operationLog.size).toBe(logSizeBefore);
+    expect(boardCore.getObjectById("s1").data.points).toEqual(horizontalPoints());
+    expect(previewEvents.at(-1)).toEqual({
+      affectedIds: ["s1"],
+      survivingCount: 4,
+    });
+
+    // 抬笔提交：对 s1 只产 1 条 modify-object + 3 条最终分裂段 add-object
+    const committed = await api.commitEraseSession({ sessionId });
+    expect(committed.modified).toEqual(["s1"]);
+    expect(committed.created).toHaveLength(3);
+    expect(committed.deleted).toEqual([]);
+    const newRecords = boardCore.operationLog.toArray().slice(logSizeBefore);
+    const modifyRecords = newRecords.filter((r) => r.type === "modify-object");
+    const addRecords = newRecords.filter((r) => r.type === "add-object");
+    expect(modifyRecords).toHaveLength(1);
+    expect(addRecords).toHaveLength(3);
+    expect(previewEvents.at(-1)).toEqual({
+      affectedIds: [],
+      survivingCount: 0,
+    });
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+
+    // 整次擦除手势一步撤销完全复原
+    api.undo();
+    expect(boardCore.getObjectById("s1").data.points).toEqual(horizontalPoints());
+    for (const id of committed.created) {
+      expect(boardCore.getObjectById(id)).toBeUndefined();
+    }
+  });
+
+  test("cancelEraseSession 丢弃草稿并清理预览，静态图与日志零触碰", async () => {
+    const boardCore = createBoardCore();
+    const previewSnapshots = [];
+    const api = new BoardApi(boardCore, {
+      onErasePreviewChange: (state) => {
+        previewSnapshots.push([...state.affectedIds]);
+      },
+    });
+    await createStaticStroke(api, "s1");
+    const logSizeBefore = boardCore.operationLog.size;
+
+    const { sessionId } = api.beginEraseSession({ source: "test", radius: 1 });
+    await api.appendEraseTrail({
+      sessionId,
+      points: [
+        { x: 20, y: 95 },
+        { x: 20, y: 105 },
+      ],
+    });
+    expect(previewSnapshots.at(-1)).toEqual(["s1"]);
+
+    const res = await api.cancelEraseSession({ sessionId });
+    expect(res).toEqual({ cancelled: true });
+    expect(previewSnapshots.at(-1)).toEqual([]);
+    expect(boardCore.operationLog.size).toBe(logSizeBefore);
+    expect(boardCore.getObjectById("s1").data.points).toEqual(horizontalPoints());
   });
 });

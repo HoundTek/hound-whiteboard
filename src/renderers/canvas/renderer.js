@@ -22,6 +22,64 @@ import { drawObject } from "./object-draw-strategies.js";
 const RASTERIZATION_SCREEN_PADDING = 2;
 
 /**
+ * 视口上下文元信息键（仅供渲染器内部读取原始画布与视口变换，用于离屏遮罩合成）
+ * @type {symbol}
+ */
+const VIEWPORT_CONTEXT_META = Symbol("viewportContextMeta");
+
+/**
+ * 按设备倍率与标识色缓存的 45° `///` 深浅斜条纹遮罩图样画布
+ * @type {Map<string, OffscreenCanvas>}
+ */
+const DIAGONAL_HATCH_MASK_TILES = new Map();
+
+/**
+ * 生成或复用 45° `///` 一深一浅斜条纹遮罩图样
+ * @description
+ * - 未传 `color` 时生成纯黑 alpha 遮罩（配合 `destination-in` 保留对象原色并调制为深浅条纹）；
+ * - 传入用户标识色 `color` 时生成该标识色的一深一浅 45° `///` 条纹图样（配合 `source-in` 按对象轮廓着色）。
+ * @param {number} [deviceScale=1] - 设备像素倍率
+ * @param {?string} [color=null] - 可选用户标识色
+ * @returns {OffscreenCanvas}
+ */
+function getDiagonalHatchMaskTile(deviceScale = 1, color = null) {
+  const scale = Number.isFinite(deviceScale) && deviceScale > 0 ? deviceScale : 1;
+  const size = Math.max(8, Math.round(8 * scale));
+  const tint = typeof color === "string" && color.length > 0 ? color : null;
+  const cacheKey = `${size}:${tint ?? ""}`;
+  const cached = DIAGONAL_HATCH_MASK_TILES.get(cacheKey);
+  if (cached) return cached;
+
+  const tile = new OffscreenCanvas(size, size);
+  const ctx = tile.getContext("2d");
+  if (ctx) {
+    const baseColor = tint ?? "#000000";
+    // 浅条纹底（alpha = 0.28）
+    ctx.globalAlpha = 0.28;
+    ctx.fillStyle = baseColor;
+    ctx.fillRect(0, 0, size, size);
+
+    // 45° `///` 深条纹（source-over 叠 0.80 得 0.28 + 0.80×0.72 ≈ 0.856）
+    ctx.globalAlpha = 0.8;
+    ctx.strokeStyle = baseColor;
+    ctx.lineWidth = size * 0.35;
+    ctx.lineCap = "square";
+    ctx.beginPath();
+    ctx.moveTo(-size * 0.5, size * 0.5);
+    ctx.lineTo(size * 0.5, -size * 0.5);
+    ctx.moveTo(0, size);
+    ctx.lineTo(size, 0);
+    ctx.moveTo(size * 0.5, size * 1.5);
+    ctx.lineTo(size * 1.5, size * 0.5);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  DIAGONAL_HATCH_MASK_TILES.set(cacheKey, tile);
+  return tile;
+}
+
+/**
  * 将 CSS 矩形扩边并换算为整数设备像素矩形
  * @description
  * 直接在设备像素空间取整，避免经由 CSS 坐标除以再乘以非整数 DPR 时引入浮点误差。
@@ -450,13 +508,124 @@ class Renderer extends CanvasHost {
   }
 
   /**
-   * 绘制对象，应用预览坐标
+   * 取得对象绘制时应使用的橡皮预览态
    * @description
-   * 预览坐标只在绘制瞬间覆盖 position，画完还原，只影响渲染视图不改数据。
+   * 基类不使用橡皮预览；子类可重写：
+   * - `{ surviving: BasicObject[], color?: string }`：本机区段级预览（原对象画 `///` 斜条纹，剩余草稿覆画其上）
+   * - `{ surviving: null, color?: string }`：远端对象级预览（整对象画用户标识色 `///` 斜条纹）
+   * @param {string} objectId - 对象 id
+   * @returns {{ surviving: BasicObject[] | null, color?: ?string } | undefined}
+   */
+  getErasePreviewEntry(objectId) {
+    return undefined;
+  }
+
+  /**
+   * 离屏 `///` 斜条纹遮罩合成临时画布（按需复用，避免每帧重复分配）
+   * @type {OffscreenCanvas | null}
+   * @private
+   */
+  #hatchScratchCanvas = null;
+
+  /**
+   * 以一深一浅 45° `///` 斜条纹遮罩绘制对象（用于橡皮待擦预览）
+   * @description
+   * 在离屏临时画布上完整绘制对象后，用 45° `///` 深浅交替条纹图样做遮罩合成：
+   * - 指定用户标识色 `color` 时用 `source-in` 以标识色深浅斜条纹填充对象轮廓；
+   * - 未指定 `color` 时用 `destination-in` 保留对象原色并调制为深浅斜条纹；
+   * 无真实画布上下文（如纯录制替身）时回退为半透明绘制。
+   * @param {CanvasRenderingContext2D} ctx - 绘制上下文
+   * @param {BasicObject} objectInstance - 待绘制对象
+   * @param {?string} [color=null] - 可选用户标识色
+   * @returns {void}
+   */
+  drawObjectHatched(ctx, objectInstance, color = null) {
+    if (!ctx) return;
+    const meta = ctx[VIEWPORT_CONTEXT_META];
+    const rawCtx = meta?.rawCtx;
+    const targetCanvas = rawCtx?.canvas;
+
+    if (
+      rawCtx &&
+      targetCanvas &&
+      targetCanvas.width > 0 &&
+      targetCanvas.height > 0 &&
+      typeof OffscreenCanvas === "function" &&
+      typeof rawCtx.drawImage === "function"
+    ) {
+      const width = targetCanvas.width;
+      const height = targetCanvas.height;
+      if (
+        !this.#hatchScratchCanvas ||
+        this.#hatchScratchCanvas.width !== width ||
+        this.#hatchScratchCanvas.height !== height
+      ) {
+        this.#hatchScratchCanvas = new OffscreenCanvas(width, height);
+      }
+      const scratchCtx = this.#hatchScratchCanvas.getContext?.("2d");
+      if (scratchCtx && typeof scratchCtx.createPattern === "function") {
+        const tint = typeof color === "string" && color.length > 0 ? color : null;
+        scratchCtx.save();
+        scratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+        scratchCtx.globalCompositeOperation = "source-over";
+        scratchCtx.clearRect(0, 0, width, height);
+
+        const scratchViewportCtx = this.createViewportContext(scratchCtx, {
+          zoom: meta.zoom,
+          origin: { x: meta.originX, y: meta.originY },
+        });
+        drawObject(scratchViewportCtx, objectInstance);
+
+        const maskTile = getDiagonalHatchMaskTile(meta.deviceScale, tint);
+        const pattern = scratchCtx.createPattern(maskTile, "repeat");
+        if (pattern) {
+          scratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+          scratchCtx.globalCompositeOperation = tint
+            ? "source-in"
+            : "destination-in";
+          scratchCtx.fillStyle = pattern;
+          scratchCtx.fillRect(0, 0, width, height);
+        }
+        scratchCtx.restore();
+
+        rawCtx.save();
+        rawCtx.setTransform(1, 0, 0, 1, 0, 0);
+        rawCtx.drawImage(this.#hatchScratchCanvas, 0, 0);
+        rawCtx.restore();
+        return;
+      }
+    }
+
+    // 录制替身或无 OffscreenCanvas 环境下的降级路径
+    const prevAlpha = ctx.globalAlpha;
+    ctx.save?.();
+    ctx.globalAlpha = (Number.isFinite(prevAlpha) ? prevAlpha : 1) * 0.35;
+    drawObject(ctx, objectInstance);
+    ctx.globalAlpha = prevAlpha;
+    ctx.restore?.();
+  }
+
+  /**
+   * 绘制对象，应用预览坐标与橡皮条纹预览
+   * @description
+   * 预览坐标只在绘制瞬间覆盖 position，画完还原，只影响渲染视图不改数据；
+   * 命中本机橡皮草稿时先以 `///` 条纹绘制原对象，再把未擦除的剩余草稿覆画其上实现区段级预览；
+   * 命中远端橡皮预览时整对象以对应用户标识色的 `///` 条纹绘制。
    * @param {CanvasRenderingContext2D} ctx - 绘制上下文
    * @param {BasicObject} objectInstance - 待绘制对象
    */
   drawObjectWithPreview(ctx, objectInstance) {
+    const erasePreview = this.getErasePreviewEntry(objectInstance.id);
+    if (erasePreview) {
+      this.drawObjectHatched(ctx, objectInstance, erasePreview.color ?? null);
+      if (Array.isArray(erasePreview.surviving)) {
+        for (const survivingObj of erasePreview.surviving) {
+          drawObject(ctx, survivingObj);
+        }
+      }
+      return;
+    }
+
     const preview = this.getPreviewRenderPosition(objectInstance.id);
     if (!preview) {
       drawObject(ctx, objectInstance);
@@ -639,6 +808,12 @@ class Renderer extends CanvasHost {
         (e - originX) * zoom * deviceScale,
         (f - originY) * zoom * deviceScale,
       );
+
+    Object.defineProperty(viewportContext, VIEWPORT_CONTEXT_META, {
+      enumerable: false,
+      configurable: false,
+      value: { rawCtx: ctx, zoom, originX, originY, deviceScale },
+    });
 
     return viewportContext;
   }

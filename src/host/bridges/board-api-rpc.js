@@ -554,6 +554,42 @@ class BoardApiRpc {
   }
 
   /**
+   * 开启原子橡皮会话
+   * @param {{ source?: string, radius?: number }} [payload={}] - 会话参数
+   * @returns {Promise<{ sessionId: string }>} 会话标识
+   */
+  async beginEraseSession(payload = {}) {
+    return this.#call("beginEraseSession", payload);
+  }
+
+  /**
+   * 向原子橡皮会话追加轨迹段（仅更新草稿与预览）
+   * @param {{ sessionId: string, points: Array<{x: number, y: number}>, radius?: number }} payload - 轨迹段参数
+   * @returns {Promise<{ affectedIds: string[] }>} 受影响对象 id 列表
+   */
+  async appendEraseTrail(payload) {
+    return this.#call("appendEraseTrail", payload);
+  }
+
+  /**
+   * 原子提交橡皮会话
+   * @param {{ sessionId: string }} payload - 会话标识
+   * @returns {Promise<{ modified: string[], created: string[], deleted: string[] }>}
+   */
+  async commitEraseSession(payload) {
+    return this.#call("commitEraseSession", payload);
+  }
+
+  /**
+   * 取消橡皮会话并丢弃草稿
+   * @param {{ sessionId: string }} payload - 会话标识
+   * @returns {Promise<{ cancelled: boolean }>}
+   */
+  async cancelEraseSession(payload) {
+    return this.#call("cancelEraseSession", payload);
+  }
+
+  /**
    * 在 Core 侧创建 ViewportCore 实例
    * @param {import("../../kernel/types/board-api-types.js").CreateViewportOptions} options - 创建参数
    * @returns {Promise<void>}

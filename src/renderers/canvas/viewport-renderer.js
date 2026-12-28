@@ -13,6 +13,7 @@ import {
   expandRectForClear,
   normalizeDirtyRectsForScreenUpdate,
 } from "./renderer.js";
+import { resolveSourceColor } from "../../utils/source-color.js";
 import { BasicObject } from "../../kernel/objects/basic-obj.js";
 import { RectangleRange } from "../../kernel/range/rectangle.js";
 import { intersectsRanges } from "../../kernel/range/index.js";
@@ -232,6 +233,20 @@ class ViewportRenderer extends Renderer {
   #lastRenderedStaticWorldRects;
 
   /**
+   * 本机橡皮草稿预览表（对象 id -> 剩余草稿对象列表与标识色，用于区段级 `///` 条纹预览）
+   * @type {Map<string, { surviving: BasicObject[], color?: ?string }>}
+   * @private
+   */
+  #localErasePreviews;
+
+  /**
+   * 远端橡皮预览表（source -> 受影响对象 id 集合与标识色，用于对象级 `///` 条纹预览）
+   * @type {Map<string, { ids: Set<string>, color: string }>}
+   * @private
+   */
+  #remoteErasePreviews;
+
+  /**
    * 静态缓存是否需要更新
    * @type {boolean}
    * @private
@@ -379,6 +394,8 @@ class ViewportRenderer extends Renderer {
     this.#previousAomEntries = [];
     this.#objectSnapshotRects = new Map();
     this.#lastRenderedStaticWorldRects = new Map();
+    this.#localErasePreviews = new Map();
+    this.#remoteErasePreviews = new Map();
     this.#cacheDirty = true;
     this.#resolveCacheThresholds = createBaseDirtyRectThresholdStrategy();
 
@@ -885,6 +902,99 @@ class ViewportRenderer extends Renderer {
     }
 
     return normalizedRects;
+  }
+
+  /**
+   * 取得对象绘制时应使用的橡皮预览态
+   * @param {string} objectId - 对象 id
+   * @returns {{ surviving: BasicObject[] | null, color?: ?string } | undefined}
+   */
+  getErasePreviewEntry(objectId) {
+    const local = this.#localErasePreviews.get(objectId);
+    if (local) return local;
+    for (const entry of this.#remoteErasePreviews.values()) {
+      if (entry.ids.has(objectId)) {
+        return { surviving: null, color: entry.color };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * 更新本机橡皮草稿预览态（区段级 `///` 条纹预览）并失效受影响静态对象
+   * @param {Map<string, { surviving: BasicObject[] }>} [previews] - 最新本机预览表
+   * @param {?string} [color=null] - 本端用户标识色
+   * @returns {void}
+   */
+  setLocalErasePreviews(previews = new Map(), color = null) {
+    const affectedIds = new Set([
+      ...this.#localErasePreviews.keys(),
+      ...(previews ? previews.keys() : []),
+    ]);
+    const next = new Map();
+    for (const [id, entry] of previews ?? []) {
+      next.set(id, {
+        surviving: entry.surviving,
+        color: entry.color ?? color ?? null,
+      });
+    }
+    this.#localErasePreviews = next;
+    this.#invalidateObjectsByIds(affectedIds);
+  }
+
+  /**
+   * 更新指定远端来源的橡皮预览对象集合（对象级用户标识色 `///` 条纹预览）
+   * @param {string} source - 远端来源标识
+   * @param {Iterable<string>} [objectIds=[]] - 受影响对象 id 集合
+   * @param {?string} [color] - 可选覆盖标识色，缺省按 source 稳定取色
+   * @returns {void}
+   */
+  setRemoteErasePreviewIds(source, objectIds = [], color = null) {
+    const prev = this.#remoteErasePreviews.get(source)?.ids ?? new Set();
+    const nextIds = new Set(
+      Array.isArray(objectIds) ? objectIds : [...(objectIds ?? [])],
+    );
+    const affectedIds = new Set([...prev, ...nextIds]);
+    if (nextIds.size === 0) {
+      this.#remoteErasePreviews.delete(source);
+    } else {
+      this.#remoteErasePreviews.set(source, {
+        ids: nextIds,
+        color: color || resolveSourceColor(source),
+      });
+    }
+    this.#invalidateObjectsByIds(affectedIds);
+  }
+
+  /**
+   * 清空全部远端橡皮预览（断线或历史视图切换时调用）
+   * @returns {void}
+   */
+  clearRemoteErasePreviews() {
+    if (this.#remoteErasePreviews.size === 0) return;
+    const affectedIds = new Set();
+    for (const entry of this.#remoteErasePreviews.values()) {
+      for (const id of entry.ids) affectedIds.add(id);
+    }
+    this.#remoteErasePreviews.clear();
+    this.#invalidateObjectsByIds(affectedIds);
+  }
+
+  /**
+   * 按对象 id 集合失效对应的静态对象缓存与 tile
+   * @param {Iterable<string>} objectIds - 对象 id 集合
+   * @returns {void}
+   * @private
+   */
+  #invalidateObjectsByIds(objectIds) {
+    const objects = [];
+    for (const id of objectIds) {
+      const obj = this.resolveStaticObjectFromChunks(id);
+      if (obj) objects.push(obj);
+    }
+    if (objects.length > 0) {
+      this.invalidateCachedObjects(objects);
+    }
   }
 
   /**

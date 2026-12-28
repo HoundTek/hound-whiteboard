@@ -6,6 +6,7 @@
  */
 
 import { RectangleRange } from "../../../kernel/range/index.js";
+import { resolveSourceColor } from "../../../utils/source-color.js";
 import {
   getSummaryWorldRect,
   worldToScreenPoint,
@@ -43,12 +44,7 @@ const SELECTION_REGION_EXPIRY_MS = 2000;
  * @returns {string} CSS 颜色
  */
 function defaultResolveColor(source) {
-  let hash = 0;
-  for (let i = 0; i < source.length; i += 1) {
-    hash = ((hash * 31 + source.charCodeAt(i)) | 0) >>> 0;
-  }
-  const hue = hash % 360;
-  return `hsl(${hue}, 75%, 45%)`;
+  return resolveSourceColor(source);
 }
 
 /**

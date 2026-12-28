@@ -403,7 +403,7 @@ class StrokeObject extends BasicObject {
    * @override
    * @param {Array<{x: number, y: number}>} trailPoints - 橡皮轨迹点列（世界坐标）
    * @param {number} radius - 橡皮半径（世界单位）
-   * @returns {Array<Array<{x: number, y: number}>>|null} null 表示未命中；空数组表示整笔擦没；否则为剩余点段
+   * @returns {null | { kind: "delete" } | { kind: "replace", patch: { data: { points: Array<{x: number, y: number}> } }, splits?: Array<{ data: { points: Array<{x: number, y: number}> } }> }} 对象自描述擦除结果
    */
   eraseData(trailPoints, radius) {
     const localPoints = Array.isArray(this.data.points)
@@ -434,7 +434,7 @@ class StrokeObject extends BasicObject {
 
     if (pointCount === 1) {
       return pointToPolylineDistance(worldPoints[0], trailPoints) <= threshold
-        ? []
+        ? { kind: "delete" }
         : null;
     }
 
@@ -504,7 +504,19 @@ class StrokeObject extends BasicObject {
     if (!hasErased) {
       return null;
     }
-    return runs;
+    if (runs.length === 0) {
+      return { kind: "delete" };
+    }
+    const result = {
+      kind: "replace",
+      patch: { data: { points: runs[0] } },
+    };
+    if (runs.length > 1) {
+      result.splits = runs.slice(1).map((points) => ({
+        data: { points },
+      }));
+    }
+    return result;
   }
   getRange() {
     return this.getWorldPathRange();

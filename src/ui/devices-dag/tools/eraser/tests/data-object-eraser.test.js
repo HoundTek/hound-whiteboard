@@ -28,13 +28,21 @@ function positionSignal(x, y) {
 }
 
 function createMockBoardApi() {
+  let seq = 0;
   return {
-    eraseData: jest.fn(async () => ({ modified: [], created: [], deleted: [] })),
+    beginEraseSession: jest.fn(async () => ({ sessionId: `s-${++seq}` })),
+    appendEraseTrail: jest.fn(async () => ({ affectedIds: [] })),
+    commitEraseSession: jest.fn(async () => ({
+      modified: [],
+      created: [],
+      deleted: [],
+    })),
+    cancelEraseSession: jest.fn(async () => ({ cancelled: true })),
   };
 }
 
 describe("DataObjectEraserTool", () => {
-  test("拖动时把增量轨迹段连同半径与来源发往 boardApi.eraseData", () => {
+  test("拖动时开启原子橡皮会话并把增量轨迹段发往 appendEraseTrail，end 时一次 commitEraseSession", async () => {
     const boardApi = createMockBoardApi();
     const tool = new DataObjectEraserTool({ eraserSize: 20 });
     const context = createDeviceContext({
@@ -44,24 +52,35 @@ describe("DataObjectEraserTool", () => {
 
     tool.process(positionSignal(0, 0), context);
     tool.process(positionSignal(10, 5), context);
+    tool.process({ to: "/test", signals: [{ type: "end" }] }, context);
+    await flushMicrotasks();
 
-    expect(boardApi.eraseData).toHaveBeenCalledTimes(2);
-    expect(boardApi.eraseData).toHaveBeenNthCalledWith(1, {
+    expect(boardApi.beginEraseSession).toHaveBeenCalledTimes(1);
+    expect(boardApi.beginEraseSession).toHaveBeenCalledWith({
+      source: "zhouc_yu",
+      radius: 10,
+    });
+    expect(boardApi.appendEraseTrail).toHaveBeenCalledTimes(2);
+    expect(boardApi.appendEraseTrail).toHaveBeenNthCalledWith(1, {
+      sessionId: "s-1",
       points: [{ x: 0, y: 0 }],
       radius: 10,
-      source: "zhouc_yu",
-    }, { supraKey: expect.any(String) });
-    expect(boardApi.eraseData).toHaveBeenNthCalledWith(2, {
+    });
+    expect(boardApi.appendEraseTrail).toHaveBeenNthCalledWith(2, {
+      sessionId: "s-1",
       points: [
         { x: 0, y: 0 },
         { x: 10, y: 5 },
       ],
       radius: 10,
-      source: "zhouc_yu",
-    }, { supraKey: expect.any(String) });
+    });
+    expect(boardApi.commitEraseSession).toHaveBeenCalledTimes(1);
+    expect(boardApi.commitEraseSession).toHaveBeenCalledWith({
+      sessionId: "s-1",
+    });
   });
 
-  test("单击（位置不变）只发送一次单点轨迹", () => {
+  test("单击（位置不变）只发送一次单点轨迹", async () => {
     const boardApi = createMockBoardApi();
     const tool = new DataObjectEraserTool();
     const context = createDeviceContext({
@@ -71,16 +90,17 @@ describe("DataObjectEraserTool", () => {
 
     tool.process(positionSignal(7, 7), context);
     tool.process(positionSignal(7, 7), context);
+    await flushMicrotasks();
 
-    expect(boardApi.eraseData).toHaveBeenCalledTimes(1);
-    expect(boardApi.eraseData).toHaveBeenCalledWith({
+    expect(boardApi.appendEraseTrail).toHaveBeenCalledTimes(1);
+    expect(boardApi.appendEraseTrail).toHaveBeenCalledWith({
+      sessionId: "s-1",
       points: [{ x: 7, y: 7 }],
       radius: 8,
-      source: "test",
-    }, { supraKey: expect.any(String) });
+    });
   });
 
-  test("boardApi 缺少 eraseData 或缺省时不抛错", () => {
+  test("boardApi 缺少橡皮会话方法或缺省时不抛错", () => {
     const tool = new DataObjectEraserTool();
 
     expect(() => {
@@ -89,7 +109,26 @@ describe("DataObjectEraserTool", () => {
     }).not.toThrow();
   });
 
-  test("end 后新手势重新携带来源发送", () => {
+  test("cancelGesture 走 cancelEraseSession 回滚草稿，不提交", async () => {
+    const boardApi = createMockBoardApi();
+    const tool = new DataObjectEraserTool();
+    const context = createDeviceContext({
+      board: { idSource: "test" },
+      boardApi,
+    });
+
+    tool.process(positionSignal(0, 0), context);
+    tool.cancelGesture({ context });
+    await flushMicrotasks();
+
+    expect(boardApi.cancelEraseSession).toHaveBeenCalledTimes(1);
+    expect(boardApi.cancelEraseSession).toHaveBeenCalledWith({
+      sessionId: "s-1",
+    });
+    expect(boardApi.commitEraseSession).not.toHaveBeenCalled();
+  });
+
+  test("end 后新手势开启独立会话重新携带来源发送", async () => {
     const boardApi = createMockBoardApi();
     const tool = new DataObjectEraserTool();
     const context = createDeviceContext({
@@ -100,13 +139,15 @@ describe("DataObjectEraserTool", () => {
     tool.process(positionSignal(0, 0), context);
     tool.process({ to: "/test", signals: [{ type: "end" }] }, context);
     tool.process(positionSignal(30, 30), context);
+    await flushMicrotasks();
 
-    expect(boardApi.eraseData).toHaveBeenCalledTimes(2);
-    expect(boardApi.eraseData).toHaveBeenLastCalledWith({
+    expect(boardApi.beginEraseSession).toHaveBeenCalledTimes(2);
+    expect(boardApi.appendEraseTrail).toHaveBeenCalledTimes(2);
+    expect(boardApi.appendEraseTrail).toHaveBeenLastCalledWith({
+      sessionId: "s-2",
       points: [{ x: 30, y: 30 }],
       radius: 8,
-      source: "test",
-    }, { supraKey: expect.any(String) });
+    });
   });
 
   test("端到端：手势轨迹经 kernel BoardApi 真实切割 Core 中的笔画", async () => {

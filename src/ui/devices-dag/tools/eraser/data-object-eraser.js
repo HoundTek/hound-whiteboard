@@ -13,98 +13,119 @@ import { ObjectEraserTool } from "./object-eraser.js";
  * @class
  * @extends ObjectEraserTool
  * @description
- * FD（For Data）橡皮：把增量轨迹段经 `boardApi.eraseData` 发往 Core，
- * 由 Core 完成命中、切割、分裂与删除。eraseData 是确认式调用（轨迹段有序、
- * 不进批处理合并），工具侧不逐段等待，闭合前等待最后一次调用兑现。
+ * FD（For Data）橡皮：采用原子橡皮会话模型：
+ * - `beginGesture` 经 `boardApi.beginEraseSession` 开启草稿会话（不写日志）
+ * - `applyTrailSegment` 经 `boardApi.appendEraseTrail` 累积轨迹并刷新本机区段级条纹预览
+ * - `completeGesture` / `umount` 经 `boardApi.commitEraseSession` 抬笔一次性原子落盘
+ * - `cancelGesture` 经 `boardApi.cancelEraseSession` 丢弃草稿、零残留回滚
  * @author Zhou Chenyu
  */
 class DataObjectEraserTool extends ObjectEraserTool {
   /**
-   * 会话超分子 key（一次擦除手势 = 一个节点）
-   * @type {?string}
+   * 当前进行中的橡皮会话 Promise（解析为 sessionId）
+   * @type {?Promise<?string>}
    * @private
    */
-  #sessionKey = null;
+  #sessionPromise = null;
 
   /**
-   * 最近一次 eraseData 的 Promise（闭合前等待其兑现，保证提交先于闭合到达内核）
+   * 最近一次 appendEraseTrail 的 Promise（闭合前等待其兑现，保证轨迹段先于提交/取消）
    * @type {?Promise}
    * @private
    */
-  #lastErase = null;
+  #lastTrail = null;
 
   /**
-   * 手势开始：开启擦除会话超分子（本手势的全部轨迹段指定同一 key）
+   * 手势开始：开启原子橡皮会话（不提前开 supraKey，不写正式记录）
    * @param {import("../gesture-tool.js").GestureInteraction} interaction - 当前手势交互上下文
    * @returns {void}
    */
   beginGesture(interaction) {
-    eraserSessionSeq += 1;
-    this.#sessionKey = `eraser/${eraserSessionSeq}`;
-    const opening = interaction?.context?.services?.boardApi?.beginSupra?.(
-      this.#sessionKey,
-    );
-    // 生命周期 RPC 为 fire-and-forget：超时/失败不能成为未处理拒绝
-    opening?.catch?.((error) => {
-      console.error("[Eraser] Failed to begin session supra:", error);
-    });
+    const services = interaction?.context?.services;
+    const boardApi = services?.boardApi;
+    if (typeof boardApi?.beginEraseSession === "function") {
+      this.#sessionPromise = Promise.resolve()
+        .then(() =>
+          boardApi.beginEraseSession({
+            source: services?.board?.idSource ?? "",
+            radius: this.eraserSize / 2,
+          }),
+        )
+        .then((res) => res?.sessionId ?? null)
+        .catch((error) => {
+          console.error("[Eraser] Failed to begin erase session:", error);
+          return null;
+        });
+    } else {
+      this.#sessionPromise = null;
+    }
+    this.#lastTrail = null;
     super.beginGesture(interaction);
   }
 
   /**
-   * 手势完成：待排队的擦除提交全部兑现后闭合会话超分子（一次擦除凝聚为一个节点）
+   * 手势完成：待排队轨迹全部兑现后一次性原子提交
    * @param {import("../gesture-tool.js").GestureInteraction} interaction - 当前手势交互上下文
    * @returns {void}
    */
   completeGesture(interaction) {
     super.completeGesture(interaction);
-    this.#closeSessionSupra(interaction);
+    this.#finishSession(interaction, "commit");
   }
 
   /**
-   * 手势取消：擦除不回滚，已擦除部分的提交随会话闭合物化
+   * 手势取消：丢弃草稿并清理条纹预览，零残留回滚
    * @param {import("../gesture-tool.js").GestureInteraction} interaction - 当前手势交互上下文
    * @returns {void}
    */
   cancelGesture(interaction) {
     super.cancelGesture(interaction);
-    this.#closeSessionSupra(interaction);
+    this.#finishSession(interaction, "cancel");
   }
 
   /**
-   * 工具卸载时兜底闭合会话超分子
+   * 工具卸载时兜底提交已擦内容（避免切工具意外丢失）
    * @param {import("../../dag-type.js").DevicesDAGHandlerContext} [context={}] - 设备图处理器上下文
    * @returns {void}
    */
   umount(context = {}) {
-    this.#closeSessionSupra({ context });
+    this.#finishSession({ context }, "commit");
     super.umount(context);
   }
 
   /**
-   * 闭合会话超分子（等待最后一次擦除兑现后发出，保证 RPC 顺序）
+   * 结束当前橡皮会话（提交或取消）
    * @param {import("../gesture-tool.js").GestureInteraction|{ context: Object }} interaction - 当前手势交互上下文
+   * @param {"commit"|"cancel"} mode - 结束模式
    * @returns {void}
    * @private
    */
-  #closeSessionSupra(interaction) {
-    if (this.#sessionKey === null) return;
-    const key = this.#sessionKey;
-    this.#sessionKey = null;
+  #finishSession(interaction, mode) {
+    if (this.#sessionPromise === null) return;
+    const sessionPromise = this.#sessionPromise;
+    const lastTrail = this.#lastTrail;
+    this.#sessionPromise = null;
+    this.#lastTrail = null;
+
     const boardApi = interaction?.context?.services?.boardApi;
-    Promise.resolve(this.#lastErase)
+    const methodName =
+      mode === "cancel" ? "cancelEraseSession" : "commitEraseSession";
+    if (typeof boardApi?.[methodName] !== "function") return;
+
+    Promise.resolve(lastTrail)
       .catch(() => {})
-      .finally(() => {
-        const closing = boardApi?.endSupra?.(key);
-        closing?.catch?.((error) => {
-          console.error("[Eraser] Failed to close session supra:", error);
-        });
+      .then(() => sessionPromise)
+      .then((sessionId) => {
+        if (!sessionId) return;
+        return boardApi[methodName]({ sessionId });
+      })
+      .catch((error) => {
+        console.error(`[Eraser] Failed to ${mode} erase session:`, error);
       });
-    this.#lastErase = null;
   }
 
   /**
-   * 把一段橡皮轨迹发往 Core 执行数据擦除
+   * 把一段橡皮轨迹追加到当前橡皮会话（仅更新草稿与预览）
    * @param {Vector} from - 段起点（世界坐标）
    * @param {Vector} to - 段终点（世界坐标）
    * @param {import("../gesture-tool.js").GestureInteraction} interaction - 当前手势交互上下文
@@ -113,7 +134,12 @@ class DataObjectEraserTool extends ObjectEraserTool {
   applyTrailSegment(from, to, interaction) {
     const services = interaction?.context?.services;
     const boardApi = services?.boardApi;
-    if (typeof boardApi?.eraseData !== "function") return;
+    if (
+      this.#sessionPromise === null ||
+      typeof boardApi?.appendEraseTrail !== "function"
+    ) {
+      return;
+    }
 
     const points = Vector.nearlyEq(from, to)
       ? [{ x: from.x, y: from.y }]
@@ -121,27 +147,26 @@ class DataObjectEraserTool extends ObjectEraserTool {
           { x: from.x, y: from.y },
           { x: to.x, y: to.y },
         ];
+    const radius = this.eraserSize / 2;
+    const prevTrail = this.#lastTrail;
+    const sessionPromise = this.#sessionPromise;
 
-    const result = boardApi.eraseData(
-      {
-        points,
-        radius: this.eraserSize / 2,
-        source: services?.board?.idSource ?? "",
-      },
-      {
-        supraKey: this.#sessionKey ?? undefined,
-      },
-    );
-    this.#lastErase = result;
-    if (result && typeof result.catch === "function") {
-      result.catch((error) => {
-        console.error("[Eraser] Failed to erase data:", error);
+    const nextTrail = Promise.resolve(prevTrail)
+      .catch(() => {})
+      .then(() => sessionPromise)
+      .then((sessionId) => {
+        if (!sessionId) return null;
+        return boardApi.appendEraseTrail({
+          sessionId,
+          points,
+          radius,
+        });
+      })
+      .catch((error) => {
+        console.error("[Eraser] Failed to append erase trail:", error);
       });
-    }
+    this.#lastTrail = nextTrail;
   }
 }
-
-/** 擦除会话超分子模块级单调序号 @type {number} */
-let eraserSessionSeq = 0;
 
 export { DataObjectEraserTool };

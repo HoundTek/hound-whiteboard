@@ -26,6 +26,7 @@ import { createPersistenceAdapter } from "../io/adapter/persistence.js";
 import { createSessionStore } from "../kernel/store/session-store.js";
 import { createNetworkCoordinator } from "./sync/network-coordinator.js";
 import { createAmendForwarder } from "./sync/amend-forwarder.js";
+import { resolveSourceColor } from "../utils/source-color.js";
 import { canApplyPreview, canShowCursor } from "../kernel/hit/preview-version-compat.js";
 import { createJournaler } from "../kernel/store/journaler.js";
 
@@ -716,7 +717,20 @@ class CoreWorkerRuntime {
       },
     );
 
-    this.#boardApi = new BoardApi(this.#boardCore);
+    this.#boardApi = new BoardApi(this.#boardCore, {
+      onErasePreviewChange: ({ affectedIds, previews }) => {
+        const localColor = resolveSourceColor(this.#boardCore?.source ?? "");
+        for (const viewportCore of this.#viewportCores.values()) {
+          viewportCore.renderer?.setLocalErasePreviews?.(previews, localColor);
+          viewportCore.markFrameDirty();
+        }
+        this.#broadcastAwareness({
+          kind: "erase-preview",
+          groupId: this.#boardApi?.queryViewDigest().groupId ?? "main",
+          affectedIds,
+        });
+      },
+    });
     this.#amendForwarder = createAmendForwarder({
       boardCore: this.#boardCore,
       sendAwareness: (data) => this.#broadcastAwareness(data),
@@ -841,11 +855,27 @@ class CoreWorkerRuntime {
           data?.kind === "cursor" &&
           !canShowCursor(this.#boardApi?.queryViewDigest().groupId, data.groupId)
         ) return;
-        if (
-          (data?.kind === "peer-left" || data?.kind === "peer-reset") &&
-          this.#clearMolPreviewsForSource(source)
-        ) {
-          this.#requestStaticRender();
+        if (data?.kind === "erase-preview") {
+          const localGroupId = this.#boardApi?.queryViewDigest().groupId ?? "main";
+          if (data.groupId === localGroupId) {
+            for (const viewportCore of this.#viewportCores.values()) {
+              viewportCore.renderer?.setRemoteErasePreviewIds?.(
+                source,
+                data.affectedIds ?? [],
+              );
+              viewportCore.markFrameDirty();
+            }
+          }
+          return;
+        }
+        if (data?.kind === "peer-left" || data?.kind === "peer-reset") {
+          for (const viewportCore of this.#viewportCores.values()) {
+            viewportCore.renderer?.setRemoteErasePreviewIds?.(source, []);
+            viewportCore.markFrameDirty();
+          }
+          if (this.#clearMolPreviewsForSource(source)) {
+            this.#requestStaticRender();
+          }
         }
         const isMol =
           data?.kind === "mol-begin" ||
@@ -875,6 +905,7 @@ class CoreWorkerRuntime {
         });
         for (const viewportCore of this.#viewportCores.values()) {
           viewportCore.renderer?.clearAllPreviewPositions?.();
+          viewportCore.renderer?.clearRemoteErasePreviews?.();
         }
         this.#clearAllMolPreviews();
         this.#requestStaticRender();
@@ -885,6 +916,7 @@ class CoreWorkerRuntime {
         this.#postMessage({ type: "awareness", awarenessType: "disconnect" });
         for (const viewportCore of this.#viewportCores.values()) {
           viewportCore.renderer?.clearAllPreviewPositions?.();
+          viewportCore.renderer?.clearRemoteErasePreviews?.();
         }
         this.#clearAllMolPreviews();
         this.#requestStaticRender();

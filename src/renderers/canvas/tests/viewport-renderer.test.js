@@ -1383,6 +1383,7 @@ describe("ViewportRenderer", () => {
         viewport,
         objects,
         chunk,
+        renderCalls,
         ctxCalls,
         outputCalls,
         initialOutputCalls,
@@ -2063,6 +2064,44 @@ describe("ViewportRenderer", () => {
       } finally {
         recorder.restore();
       }
+    });
+
+    test("橡皮预览支持本机区段级（条纹底层+剩余草稿）与远端对象级（仅条纹）渲染", () => {
+      const { renderer, objects, renderCalls } = createTileScenario([
+        new Vector(20, 20),
+      ]);
+      const survivingDraft = new FakeRectObject(
+        99,
+        new Vector(20, 20),
+        renderCalls,
+      );
+
+      // 本机区段级：原对象以 /// 深浅斜条纹遮罩绘制，再把剩余草稿实色覆画其上
+      renderCalls.length = 0;
+      renderer.setLocalErasePreviews(
+        new Map([[objects[0].id, { surviving: [survivingDraft] }]]),
+      );
+      renderer.flush();
+      const localDrawnIds = renderCalls.map(([id]) => id);
+      expect(localDrawnIds).toContain(objects[0].id);
+      expect(localDrawnIds).toContain(99);
+
+      // 清理本机预览并切到远端对象级：只以遮罩画原对象，不画剩余草稿
+      renderer.setLocalErasePreviews(new Map());
+      renderer.flush();
+      renderCalls.length = 0;
+      renderer.setRemoteErasePreviewIds("peer-b", [objects[0].id]);
+      renderer.flush();
+      const remoteDrawnIds = renderCalls.map(([id]) => id);
+      expect(remoteDrawnIds).toContain(objects[0].id);
+      expect(remoteDrawnIds).not.toContain(99);
+
+      // 远端清空预览后恢复正常绘制
+      renderer.setRemoteErasePreviewIds("peer-b", []);
+      renderCalls.length = 0;
+      renderer.flush();
+      const normalDrawnIds = renderCalls.map(([id]) => id);
+      expect(normalDrawnIds).toContain(objects[0].id);
     });
   });
 });
