@@ -225,7 +225,12 @@ describe("同步收敛性质", () => {
             i++;
           }
         }
-        await end.api.applyRemoteOperations(batch);
+        const sender = ends.find(
+          (e) => e.boardCore.hitCommitter.source === source,
+        );
+        await end.api.applyRemoteOperations(batch, {
+          blobs: sender?.boardCore.blobStore.entries(),
+        });
         cursors.get(receiver).set(source, cursor + batch.length);
         return true;
       };

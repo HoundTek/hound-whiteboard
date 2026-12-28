@@ -38,7 +38,9 @@ describe("BoardProjection 物化捕获", () => {
     const b = createEnd("b");
     await createStroke(a.api, "a/1");
     await a.api.flushProjection();
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await b.api.flushProjection();
 
     for (const end of [a, b]) {
@@ -51,7 +53,9 @@ describe("BoardProjection 物化捕获", () => {
     a.api.modifyObject("a/1", { position: { x: 200, y: 100 } });
     await a.api.commitObjects(["a/1"]);
     const delta = a.boardCore.operationLog.toJSON().slice(1);
-    await b.api.applyRemoteOperations(delta);
+    await b.api.applyRemoteOperations(delta, {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await Promise.all([a.api.flushProjection(), b.api.flushProjection()]);
 
     expect(a.api.queryStateHash()).toBe(b.api.queryStateHash());
@@ -83,7 +87,9 @@ describe("BoardProjection 物化捕获", () => {
     const b = createEnd("b");
     await createStroke(a.api, "a/1");
     await createStroke(a.api, "a/2");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await a.api.branchFromVersion("a/op-1");
     await createStroke(a.api, "a/3");
     await createStroke(b.api, "b/1");
@@ -93,7 +99,9 @@ describe("BoardProjection 物化捕获", () => {
 
     try {
       const beforeHash = a.api.queryDerivedStateHash();
-      await a.api.applyRemoteOperations([unrelated]);
+      await a.api.applyRemoteOperations([unrelated], {
+        blobs: b.boardCore.blobStore.entries(),
+      });
       await a.api.flushProjection();
 
       expect(a.boardCore.operationLog.has(unrelated.id)).toBe(true);

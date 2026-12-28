@@ -296,7 +296,7 @@ describe("会话恢复", () => {
     )).toHaveLength(0);
     expect(session.objects.find((data) => data.id === "demo/modify").position.x).toBe(99);
     expect(session.objects.map((data) => data.id)).toContain("demo/draft");
-    expect(session.trash.map((entry) => entry.data.id)).toEqual(["demo/delete"]);
+    expect(session.trash.map((entry) => entry.id)).toEqual(["demo/delete"]);
 
     const { boardCore: reopenedCore, api: reopenedApi } = await openSession(store);
 
@@ -331,7 +331,7 @@ describe("会话恢复", () => {
     await journaler.detach();
     const session = await store.loadAll({ includeObjects: false });
     expect(session.objects).toHaveLength(0);
-    expect(session.trash.map((entry) => entry.data.id)).toEqual(["demo/deleted"]);
+    expect(session.trash.map((entry) => entry.id)).toEqual(["demo/deleted"]);
 
     const reopenedCore = createBoard({
       source: "test",

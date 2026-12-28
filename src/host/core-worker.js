@@ -677,6 +677,7 @@ class CoreWorkerRuntime {
       source: options.source,
       persistenceAdapter:
         persistence?.adapter ?? createDefaultPersistenceAdapter(),
+      blobs: persistence?.session?.blobs,
       aomRenderHooks: createDefaultAomRenderHooks(),
       hitRecords: persistence?.session?.records?.length
         ? persistence.session.records

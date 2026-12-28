@@ -194,25 +194,31 @@ function createMemorySessionFixture() {
     /**
      * 加载区块元数据
      * @param {number} chunkId - 区块 id
-     * @returns {Promise<{tierGraph: any[], objectCoverIndex: any[], objectTypes: Array<[string, string|null]>}>} 区块元数据
+     * @returns {Promise<{tierGraph: any[], objectCoverIndex: any[], objectTypes: Array<[string, string|null]>, objectHashes: Array<[string, string]>}>} 区块元数据
      */
     async loadChunkMetadata(chunkId) {
       const list = await store.readAllChunkMetadata();
       const found = list.find((item) => item.chunkId === chunkId);
       if (found === undefined) {
-        return { tierGraph: [], objectCoverIndex: [], objectTypes: [] };
+        return {
+          tierGraph: [],
+          objectCoverIndex: [],
+          objectTypes: [],
+          objectHashes: [],
+        };
       }
       return {
         tierGraph: found.tierGraph,
         objectCoverIndex: found.objectCoverIndex,
         objectTypes: found.objectTypes,
+        objectHashes: found.objectHashes,
       };
     },
 
     /**
      * 保存区块元数据
      * @param {number} chunkId - 区块 id
-     * @param {{tierGraph: any[], objectCoverIndex: any[], objectTypes?: Array<[string, string|null]>}} metadata - 区块元数据
+     * @param {{tierGraph: any[], objectCoverIndex: any[], objectTypes?: Array<[string, string|null]>, objectHashes?: Array<[string, string]>}} metadata - 区块元数据
      * @returns {Promise<boolean>} 是否成功
      */
     async saveChunkMetadata(chunkId, metadata) {
@@ -220,35 +226,31 @@ function createMemorySessionFixture() {
     },
 
     /**
-     * 按对象 id 加载对象数据
-     * @param {string[]} objectIds - 对象 id 数组
-     * @returns {Promise<Object[]>} 对象数据数组
+     * 按内容哈希批量加载不可变对象快照
+     * @param {string[]} hashes - 内容哈希数组
+     * @returns {Promise<Map<string, Object>>} 哈希到快照映射
      */
-    async loadObjects(objectIds) {
-      const wanted = new Set(objectIds);
-      const all = await store.readAllObjects();
-      return all.filter((object) => wanted.has(object.id));
+    async loadBlobs(hashes) {
+      const result = new Map();
+      if (!Array.isArray(hashes) || hashes.length === 0) return result;
+      for (const hash of new Set(hashes)) {
+        const data = await store.readBlob(hash);
+        if (data !== null) result.set(hash, data);
+      }
+      return result;
     },
 
     /**
-     * 批量保存对象数据
-     * @param {Object[]} objects - 对象数据数组
-     * @returns {Promise<boolean>} 是否成功
+     * 批量保存不可变对象快照
+     * @param {Array<{hash: string, data: Object}>} entries - 哈希与快照条目数组
+     * @returns {Promise<boolean>} 是否全部成功
      */
-    async saveObjects(objects) {
-      for (const object of objects) {
-        if (!(await store.writeObject(object))) return false;
+    async saveBlobs(entries) {
+      if (!Array.isArray(entries)) return false;
+      for (const entry of entries) {
+        if (!(await store.writeBlob(entry.hash, entry.data))) return false;
       }
       return true;
-    },
-
-    /**
-     * 删除对象数据
-     * @param {string} objectId - 对象 id
-     * @returns {Promise<boolean>} 是否成功
-     */
-    async deleteObject(objectId) {
-      return store.removeObject(objectId);
     },
   };
 

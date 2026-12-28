@@ -64,7 +64,7 @@ describe("HistoryProjection", () => {
     api.undo();
     const projection = new HistoryProjection({ log: boardCore.operationLog, width: 800, height: 600 }).project(fullSet(boardCore));
 
-    expect(projection.getObject("a/1").data.position.x).toBe(200);
+    expect(boardCore.blobStore.get(projection.getObject("a/1").ref.hash).position.x).toBe(200);
     expect(projection.getObject("a/2").location).toBe("objects");
     expect(projection.getGraphEntries().length).toBeGreaterThan(0);
   });
@@ -79,10 +79,13 @@ describe("HistoryProjection", () => {
     const baseProjection = history.project(baseSet);
 
     const b = createEnd("b");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await b.api.addActiveObjects(["a/2"]);
     b.api.modifyObject("a/2", { position: { x: 250, y: 100 } });
     await b.api.commitObjects(["a/2"]);
+    a.boardCore.blobStore.ingestObjectMap(b.boardCore.blobStore.entries());
     for (const record of b.boardCore.operationLog.toArray()) {
       a.boardCore.operationLog.append(record);
     }
@@ -92,9 +95,9 @@ describe("HistoryProjection", () => {
 
     expect(changed.stateHash).toBe(full.stateHash);
     expect(changed.layerHash).toBe(full.layerHash);
-    expect(changed.getObject("a/2").data.position.x).toBe(250);
-    expect(changed.getObject("a/1").data).toBe(baseProjection.getObject("a/1").data);
-    expect(changed.getObject("a/3").data).toBe(baseProjection.getObject("a/3").data);
+    expect(a.boardCore.blobStore.get(changed.getObject("a/2").ref.hash).position.x).toBe(250);
+    expect(changed.getObject("a/1").ref).toBe(baseProjection.getObject("a/1").ref);
+    expect(changed.getObject("a/3").ref).toBe(baseProjection.getObject("a/3").ref);
   });
 
   test("日志预先加载后增量投影会为新增视图记录补建索引", () => {

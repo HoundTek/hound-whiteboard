@@ -48,15 +48,16 @@ describe("CLI .hwb 打包", () => {
       const zip = new AdmZip(hwb);
       const names = zip.getEntries().map((e) => e.entryName);
       expect(names).toContain("board.json");
-      expect(names.some((n) => n.startsWith("objects/"))).toBe(true);
-      expect(names.some((n) => n.startsWith("hit/"))).toBe(true);
+      expect(names.some((n) => n.startsWith("hit/blobs/"))).toBe(true);
+      expect(names.some((n) => n.startsWith("hit/logs/"))).toBe(true);
+      expect(names.some((n) => n.startsWith("objects/"))).toBe(false);
       expect(names).not.toContain(".owner.json");
       expect(names).not.toContain(".daemon.json");
       expect(names).not.toContain(".owner.lock");
       expect(names).not.toContain(".daemon-start.lock");
-      // board.json 含格式版本与板配置
+      // board.json 含板配置且无 formatVersion
       const meta = JSON.parse(zip.readAsText("board.json"));
-      expect(meta.formatVersion).toBe(1);
+      expect(meta.formatVersion).toBeUndefined();
       expect(meta.boardConfig).toEqual({ width: 800, height: 600 });
     } finally {
       await daemon.close();
@@ -128,16 +129,13 @@ describe("CLI .hwb 打包", () => {
         runCli(["import", hwb, "--path", dir]),
       ).rejects.toThrow("目标目录非空");
 
-      // 版本不兼容
-      const oldMeta = new AdmZip();
-      oldMeta.addFile(
-        "board.json",
-        Buffer.from(JSON.stringify({ formatVersion: 99 })),
-      );
-      oldMeta.writeZip(path.join(dir, "..", "old.hwb"));
+      // board.json 结构损坏（非 JSON 对象）
+      const corruptMeta = new AdmZip();
+      corruptMeta.addFile("board.json", Buffer.from("[]"));
+      corruptMeta.writeZip(path.join(dir, "..", "corrupt.hwb"));
       await expect(
-        runCli(["import", path.join(dir, "..", "old.hwb"), "--path", path.join(dir, "..", "t3")]),
-      ).rejects.toThrow("格式版本不兼容");
+        runCli(["import", path.join(dir, "..", "corrupt.hwb"), "--path", path.join(dir, "..", "t3")]),
+      ).rejects.toThrow("board.json");
     } finally {
       await daemon.close();
       cleanup();
@@ -153,7 +151,7 @@ describe("CLI .hwb 打包", () => {
       const zip = new AdmZip();
       zip.addFile(
         "board.json",
-        Buffer.from(JSON.stringify({ formatVersion: 1 })),
+        Buffer.from(JSON.stringify({ boardConfig: { width: 1024, height: 1024 } })),
       );
       const entry = zip.addFile("placeholder.txt", Buffer.from("escaped"));
       entry.entryName = "../escape.txt";

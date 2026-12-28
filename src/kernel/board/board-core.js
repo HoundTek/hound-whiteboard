@@ -20,6 +20,7 @@ import { OperationLog } from "../hit/operation-log.js";
 import { HitCommitter } from "../hit/hit-committer.js";
 import { HistoryGraph } from "../hit/history-graph.js";
 import { compareRecords, INITIAL_VERSION_ID, OPERATION_TYPES } from "../hit/operation.js";
+import { BlobStore, computeBlobHash, summarizeSnapshotRef } from "../hit/blob-store.js";
 import {
   CHUNK_LOAD_EVENTS,
   CHUNK_LOAD_STRATEGIES,
@@ -220,6 +221,19 @@ class BoardCore {
   persistenceAdapter;
 
   /**
+   * 内容寻址对象快照仓库
+   * @type {BlobStore}
+   */
+  blobStore;
+
+  /**
+   * 活对象当前指向的内容寻址哈希（objectId -> blobHash）
+   * @type {Map<string, string>}
+   * @private
+   */
+  #objectBlobHashes = new Map();
+
+  /**
    * AOM 渲染钩子
    * @description 注入式渲染钩子，替代 AOM 对 viewport.renderer 的直接访问。
    * @type {AomRenderHooks}
@@ -388,6 +402,10 @@ class BoardCore {
       renderHooks: this.aomRenderHooks,
     });
 
+    this.blobStore = options.blobStore ?? new BlobStore();
+    if (options.blobs) {
+      this.blobStore.loadPersistedEntries(options.blobs);
+    }
     this.operationLog = options.hitRecords
       ? OperationLog.fromJSON(options.hitRecords)
       : new OperationLog();
@@ -396,6 +414,7 @@ class BoardCore {
     this.hitCommitter = new HitCommitter({
       source: options.source ?? "core",
       log: this.operationLog,
+      blobStore: this.blobStore,
       now: options.now,
       lastTime: options.lastTime,
     });
@@ -988,6 +1007,7 @@ class BoardCore {
       committer = new HitCommitter({
         source,
         log: this.operationLog,
+        blobStore: this.blobStore,
         now: this.#now,
         lastTime: this.operationLog.getLastTime(source),
       });
@@ -1052,17 +1072,85 @@ class BoardCore {
    * 随后注册活动对象实例，最后恢复 trash 条目（含层位边，供跨会话撤销删除使用）。
    * `chunksTemp` 供部分驻留 owner 使用：区块保留静态图，但对象实例不随开板载入。
    */
+  /**
+   * 设置对象当前指向的内容寻址哈希
+   * @param {string} objectId - 对象 id
+   * @param {string} hash - 内容哈希
+   * @returns {void}
+   */
+  setObjectBlobHash(objectId, hash) {
+    if (typeof objectId === "string" && typeof hash === "string" && hash.length > 0) {
+      this.#objectBlobHashes.set(objectId, hash);
+    }
+  }
+
+  /**
+   * 查询对象当前指向的内容寻址哈希
+   * @param {string} objectId - 对象 id
+   * @returns {string|undefined}
+   */
+  getObjectBlobHash(objectId) {
+    return this.#objectBlobHashes.get(objectId);
+  }
+
+  /**
+   * 移除对象的内容寻址哈希映射
+   * @param {string} objectId - 对象 id
+   * @returns {void}
+   */
+  deleteObjectBlobHash(objectId) {
+    this.#objectBlobHashes.delete(objectId);
+  }
+
+  /**
+   * 批量写入区块元数据中携带的 [objectId, blobHash] 映射
+   * @param {Iterable<[string, string]>} [entries] - 映射条目
+   * @returns {void}
+   */
+  ingestObjectBlobHashes(entries) {
+    for (const [objectId, hash] of entries ?? []) {
+      if (typeof objectId === "string" && typeof hash === "string" && hash.length > 0) {
+        this.#objectBlobHashes.set(objectId, hash);
+      }
+    }
+  }
+
+  /**
+   * 按需从持久化适配器补齐缺失的不可变 blob 快照到内存 BlobStore
+   * @param {Iterable<string>} hashes - 待确保在内存中的内容哈希集合
+   * @returns {Promise<void>}
+   */
+  async ensureBlobsLoaded(hashes) {
+    if (typeof this.persistenceAdapter?.loadBlobs !== "function") return;
+    const missing = [];
+    const seen = new Set();
+    for (const hash of hashes ?? []) {
+      if (typeof hash !== "string" || hash.length === 0) continue;
+      if (seen.has(hash) || this.blobStore.has(hash)) continue;
+      seen.add(hash);
+      missing.push(hash);
+    }
+    if (missing.length === 0) return;
+    const loaded = await this.persistenceAdapter.loadBlobs(missing);
+    if (loaded && typeof loaded.entries === "function") {
+      this.blobStore.loadPersistedEntries(loaded.entries());
+    }
+  }
+
   restoreSession(
-    { chunkMetadataList = [], objects = [], trash = [] } = {},
+    { chunkMetadataList = [], objects = [], trash = [], blobs = [] } = {},
     { chunksTemp = false } = {},
   ) {
+    this.blobStore.loadPersistedEntries(blobs);
     for (const {
       chunkId,
       tierGraph,
       objectCoverIndex,
       objectTypes,
+      objectHashes,
     } of chunkMetadataList) {
       this.ingestObjectTypes(objectTypes);
+      this.ingestObjectBlobHashes(objectHashes);
       const chunk = this.getChunkById(chunkId);
       if (!chunk) continue;
       if (!chunk.objectManager) {
@@ -1075,7 +1163,17 @@ class BoardCore {
       chunk.isLoad = true;
       chunk.isTempLoad = chunksTemp;
     }
-    for (const data of objects) {
+    for (const entry of objects) {
+      let data = entry;
+      if (entry && typeof entry === "object" && entry.ref !== undefined && entry.type === undefined) {
+        this.setObjectBlobHash(entry.id, entry.ref.hash);
+        data = this.blobStore.get(entry.ref.hash);
+        if (!data) continue;
+      } else if (data && typeof data === "object" && typeof data.id === "string") {
+        const hash = computeBlobHash(data);
+        this.blobStore.loadPersistedEntries([[hash, data]]);
+        this.setObjectBlobHash(data.id, hash);
+      }
       let obj = null;
       try {
         obj = deserialize(data);
@@ -1090,9 +1188,17 @@ class BoardCore {
       }
     }
     for (const entry of trash) {
-      if (!entry?.data?.id) continue;
-      this.trash.set(entry.data.id, {
-        data: entry.data,
+      const id = entry?.id ?? entry?.data?.id;
+      if (typeof id !== "string") continue;
+      const data = entry.data ?? (entry.ref ? this.blobStore.get(entry.ref.hash) : undefined);
+      const ref = entry.ref ?? (data ? summarizeSnapshotRef(data) : undefined);
+      if (!ref) continue;
+      if (data) {
+        this.blobStore.loadPersistedEntries([[ref.hash, data]]);
+      }
+      this.trash.set(id, {
+        ref,
+        ...(data ? { data } : {}),
         chunks: entry.chunks ?? [],
       });
     }
@@ -1299,12 +1405,64 @@ class BoardCore {
         objectIds.add(objectId);
       }
     }
-    const objectDataList =
-      objectIds.size > 0
-        ? await this.persistenceAdapter.loadObjects([...objectIds])
-        : [];
 
-    for (const objectData of objectDataList ?? []) {
+    const objectDataList = [];
+    const unresolvedIds = [];
+    const missingHashes = new Set();
+    const pendingByHash = [];
+    for (const objectId of objectIds) {
+      const hash = this.#objectBlobHashes.get(objectId);
+      if (hash) {
+        const cached = this.blobStore.get(hash);
+        if (cached) {
+          objectDataList.push(cached);
+        } else {
+          missingHashes.add(hash);
+          pendingByHash.push({ objectId, hash });
+        }
+      } else {
+        unresolvedIds.push(objectId);
+      }
+    }
+    // 同步预取该区块关联的 trash 指针快照（供 TEMP → FULL 时的延迟复活修复）
+    const chunkKey = String(chunk.id);
+    for (const [, entry] of this.trash) {
+      const hash = entry?.ref?.hash;
+      if (!hash || this.blobStore.has(hash)) continue;
+      const touchesChunk = (entry.chunks ?? []).some(
+        (c) => String(c.chunkId) === chunkKey,
+      );
+      if (touchesChunk) {
+        missingHashes.add(hash);
+      }
+    }
+
+    if (
+      missingHashes.size > 0 &&
+      typeof this.persistenceAdapter?.loadBlobs === "function"
+    ) {
+      const fetched = await this.persistenceAdapter.loadBlobs([...missingHashes]);
+      if (fetched && typeof fetched.entries === "function") {
+        this.blobStore.loadPersistedEntries(fetched.entries());
+      }
+      for (const { hash } of pendingByHash) {
+        const data = this.blobStore.get(hash);
+        if (data) objectDataList.push(data);
+      }
+    }
+
+    // 兼容仅实现旧 loadObjects 的测试替身
+    if (
+      unresolvedIds.length > 0 &&
+      typeof this.persistenceAdapter?.loadObjects === "function"
+    ) {
+      const legacyList = await this.persistenceAdapter.loadObjects(unresolvedIds);
+      for (const data of legacyList ?? []) {
+        if (data) objectDataList.push(data);
+      }
+    }
+
+    for (const objectData of objectDataList) {
       let obj = null;
       try {
         obj = deserialize(objectData);
@@ -1325,7 +1483,7 @@ class BoardCore {
   }
 
   /**
-   * 保存指定区块归属的对象
+   * 保存指定区块归属的对象（写入内容寻址 BlobStore 与持久化适配器）
    * @param {Chunk | number} chunkOrId - 区块实例或区块 id
    * @param {string} [boardRootPath=this.rootPath] - 白板根路径
    * @returns {Promise<void>}
@@ -1343,7 +1501,17 @@ class BoardCore {
       .filter(Boolean)
       .map((obj) => obj.serialize());
 
-    if (serializedObjects.length > 0) {
+    if (serializedObjects.length === 0) return;
+
+    const entries = serializedObjects.map((data) => {
+      const ref = this.blobStore.put(data);
+      this.setObjectBlobHash(data.id, ref.hash);
+      return { hash: ref.hash, data };
+    });
+
+    if (typeof this.persistenceAdapter?.saveBlobs === "function") {
+      await this.persistenceAdapter.saveBlobs(entries);
+    } else if (typeof this.persistenceAdapter?.saveObjects === "function") {
       await this.persistenceAdapter.saveObjects(serializedObjects);
     }
   }

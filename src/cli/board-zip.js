@@ -1,6 +1,6 @@
 /**
  * @file 板 zip 打包（.hwb 格式）
- * @description 板目录与 .hwb 文件互转：导出平铺 zip（board.json 在根），导入校验格式与版本。
+ * @description 板目录与 .hwb 文件互转：导出平铺 zip（board.json 在根），导入校验包结构。
  * @module cli/board-zip
  * @author Zhou Chenyu
  */
@@ -21,8 +21,6 @@ const RUNTIME_MARKERS = new Set([
 ]);
 /** owner claim 原子写临时文件前缀 */
 const RUNTIME_TEMP_PREFIX = ".owner.json.tmp-";
-/** 板格式版本（与 kernel/store 的 FORMAT_VERSION 对齐；导入时校验） */
-const FORMAT_VERSION = 1;
 
 /**
  * 校验 zip 条目名不会逃逸目标目录
@@ -76,7 +74,7 @@ async function collectBoardFiles(root, rel = "") {
  * @returns {Promise<void>}
  *
  * @description
- * 板内容 = board.json + objects/trash/hit/chunks + .cli-choices.json（choice 种子）；
+ * 板内容 = board.json + hit/(blobs|logs|meta) + chunks + trash + .cli-choices.json（choice 种子）；
  * `.owner.json`、锁文件与旧 `.daemon.json` 是运行时标记，不导出。导入侧以 board.json 存在为合法板标志。
  */
 async function exportBoard(boardRoot, outFile) {
@@ -103,7 +101,7 @@ async function exportBoard(boardRoot, outFile) {
  * @returns {Promise<void>}
  *
  * @description
- * 校验 zip 内存在 board.json 且 formatVersion 兼容；解压平铺到目标目录。
+ * 校验 zip 内存在合法 board.json；解压平铺到目标目录。
  * 解压后即是一块可被 daemon start 持有的新板。
  */
 async function importBoard(zipFile, targetRoot) {
@@ -135,14 +133,8 @@ async function importBoard(zipFile, targetRoot) {
   } catch {
     throw new Error(t("err.packageMetaCorrupt", { file: zipFile, metaFile: BOARD_META_FILE }));
   }
-  if (meta.formatVersion !== FORMAT_VERSION) {
-    throw new Error(
-      t("err.formatVersionMismatch", {
-        file: zipFile,
-        found: meta.formatVersion,
-        supported: FORMAT_VERSION,
-      }),
-    );
+  if (meta === null || typeof meta !== "object" || Array.isArray(meta)) {
+    throw new Error(t("err.packageMetaCorrupt", { file: zipFile, metaFile: BOARD_META_FILE }));
   }
   const target = path.resolve(targetRoot);
   await fs.mkdir(target, { recursive: true });

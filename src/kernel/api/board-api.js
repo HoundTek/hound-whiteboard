@@ -27,6 +27,7 @@ import {
   normalizeOperationRecord,
   normalizeLayerEdgeChunks,
   parseOperationId,
+  collectRecordBlobHashes,
 } from "../hit/operation.js";
 import { HistoryGraph } from "../hit/history-graph.js";
 import { HistoryProjection } from "../projection/history-projection.js";
@@ -36,6 +37,7 @@ import { PersistentOperationSet } from "../hit/operation-set.js";
 import { resolveOperationActivation, resolveUndoRegistry, getUndoTargetOperationIds } from "../hit/operation-activation.js";
 import { VersionCheckpointStore } from "../hit/version-checkpoint-store.js";
 import { BoardCore, restoreHistoryGraph } from "../board/board-core.js";
+import { computeBlobHash, summarizeSnapshotRef } from "../hit/blob-store.js";
 import { Matrix, Vector } from "../utils/math.js";
 import { canonicalJson } from "../utils/canonical-json.js";
 import { BoardProjection } from "../projection/board-projection.js";
@@ -105,13 +107,16 @@ function sameOperationRecord(a, b) {
 
 /**
  * 归一化对象投影供恢复快照证明比较
- * @param {{location: "objects"|"trash"|"absent", data?: Object, chunks?: Array}} projection - 对象投影
+ * @param {{location: "objects"|"trash"|"absent", ref?: Object, data?: Object, chunks?: Array}} projection - 对象投影
  * @returns {Object} 可序列化投影
  */
 function normalizeProjectionForComparison(projection) {
+  const payloadHash =
+    projection.ref?.hash ??
+    (projection.data !== undefined ? computeBlobHash(projection.data) : undefined);
   return {
     location: projection.location,
-    ...(projection.data === undefined ? {} : { data: projection.data }),
+    ...(payloadHash === undefined ? {} : { payloadHash }),
     ...(projection.location === "trash"
       ? { chunks: normalizeLayerEdgeChunks(projection.chunks) ?? [] }
       : {}),
@@ -372,6 +377,22 @@ class BoardApi {
         this.#projection.applyHistoryChange({ record, operationSet });
       } else {
         return;
+      }
+      if (record.type === OPERATION_TYPES.ADD_OBJECT && record.payload?.ref?.hash) {
+        boardCore.setObjectBlobHash(record.payload.objectId, record.payload.ref.hash);
+      } else if (
+        record.type === OPERATION_TYPES.MODIFY_OBJECT &&
+        record.payload?.afterRef?.hash
+      ) {
+        boardCore.setObjectBlobHash(record.payload.objectId, record.payload.afterRef.hash);
+      } else if (
+        record.type === OPERATION_TYPES.UNCHOOSE_OBJECT &&
+        record.discard === true &&
+        record.payload?.restoreRef?.hash
+      ) {
+        boardCore.setObjectBlobHash(record.payload.objectId, record.payload.restoreRef.hash);
+      } else if (record.type === OPERATION_TYPES.DELETE_OBJECT) {
+        boardCore.deleteObjectBlobHash(record.payload.objectId);
       }
       this.#applyActivityRecord(record);
       this.#reconcileStateFromProjection({ allowOpenMols: true });
@@ -1110,9 +1131,11 @@ class BoardApi {
         affectedChunks.add(chunk);
       }
       const snapshot = obj.serialize();
-      boardCore.trash.set(objectId, { data: snapshot, chunks: trashChunks });
-      // 删除记录携带快照与层位边：接收端凭以重建 trash 条目
-      deletePayloads.set(objectId, { data: snapshot, chunks: trashChunks });
+      const ref = boardCore.blobStore.put(snapshot);
+      boardCore.deleteObjectBlobHash(objectId);
+      boardCore.trash.set(objectId, { ref, data: snapshot, chunks: trashChunks });
+      // 删除记录携带薄引用与层位边：接收端凭以重建 trash 条目
+      deletePayloads.set(objectId, { ref, data: snapshot, chunks: trashChunks });
 
       boardCore.objectLoaded.delete(objectId);
       this.#pendingObjectCreations.delete(objectId);
@@ -2552,6 +2575,34 @@ class BoardApi {
   }
 
   /**
+   * 确保快照集合引用的全部 blob 已载入内存 BlobStore
+   * @param {{objects?: Array, trash?: Array}} snapshot - 投影快照
+   * @returns {Promise<void>}
+   * @private
+   */
+  async #ensureSnapshotBlobsLoaded(snapshot) {
+    const hashes = new Set();
+    for (const entry of snapshot?.objects ?? []) {
+      if (entry?.ref?.hash) hashes.add(entry.ref.hash);
+    }
+    for (const entry of snapshot?.trash ?? []) {
+      if (entry?.ref?.hash) hashes.add(entry.ref.hash);
+    }
+    await this.#boardCore.ensureBlobsLoaded(hashes);
+  }
+
+  /**
+   * 确保目标操作集投影引用的全部 blob 已载入内存 BlobStore
+   * @param {PersistentOperationSet} operationSet - 操作集合
+   * @returns {Promise<void>}
+   * @private
+   */
+  async #ensureOperationSetBlobsLoaded(operationSet) {
+    const projection = this.#historyProjection.project(operationSet);
+    await this.#ensureSnapshotBlobsLoaded(projection.snapshot());
+  }
+
+  /**
    * 以独立只读 BoardCore 预览历史版本
    * @param {string} versionId - 目标版本 id
    * @returns {Promise<{versionId: string, stateHash: string, layerHash: string}>} 预览摘要
@@ -2560,13 +2611,16 @@ class BoardApi {
     const projection = this.#historyProjection.project(
       this.#requireHistoryVersion(versionId).operationSet,
     );
+    const snapshot = projection.snapshot();
+    await this.#ensureSnapshotBlobsLoaded(snapshot);
     this.#previewBoardCore = new BoardCore({
       width: this.#boardCore.width,
       height: this.#boardCore.height,
       source: "__preview__",
       chunkUnload: false,
+      blobStore: this.#boardCore.blobStore,
     });
-    this.#previewBoardCore.restoreSession(projection.snapshot());
+    this.#previewBoardCore.restoreSession(snapshot);
     this.#historyCursor.preview(versionId);
     this.#emitHistoryViewChanged();
     return {
@@ -2583,6 +2637,9 @@ class BoardApi {
    * @returns {Promise<{branchId: string, groupId: string, targetVersionId: string}>} 分支结果
    */
   async branchFromVersion(versionId, options = {}) {
+    await this.#ensureOperationSetBlobsLoaded(
+      this.#requireHistoryVersion(versionId).operationSet,
+    );
     this.#previewBoardCore = null;
     this.#closeOpenMols();
     const originGroupId = options.originGroupId === undefined
@@ -2633,6 +2690,12 @@ class BoardApi {
       ...this.#historyCursor.getWriteParentIds(),
       ...(Array.isArray(versionIds) ? versionIds : []),
     ])].sort();
+    let mergedSet = new PersistentOperationSet();
+    for (const parentId of parentIds) {
+      const version = this.#historyGraph.getVersion(parentId);
+      if (version) mergedSet = mergedSet.union(version.operationSet);
+    }
+    await this.#ensureOperationSetBlobsLoaded(mergedSet);
     const merge = this.#boardCore.hitCommitter.commitMerge({ parentIds });
     return {
       mergeId: merge.id,
@@ -2651,6 +2714,7 @@ class BoardApi {
     this.#previewBoardCore = null;
     this.#closeOpenMols();
     this.#historyCursor.follow(groupId);
+    await this.#ensureOperationSetBlobsLoaded(this.#historyCursor.getOperationSet());
     this.#materializeCurrentHistory();
     this.#emitHistoryViewChanged();
     return {
@@ -2669,6 +2733,7 @@ class BoardApi {
     this.#previewBoardCore = null;
     this.#closeOpenMols();
     this.#historyCursor.refollow(groupId);
+    await this.#ensureOperationSetBlobsLoaded(this.#historyCursor.getOperationSet());
     this.#materializeCurrentHistory();
     this.#emitHistoryViewChanged();
     return {
@@ -2684,6 +2749,7 @@ class BoardApi {
    */
   async restoreVersion(versionId) {
     const snapshot = this.#snapshotOf(versionId);
+    await this.#ensureSnapshotBlobsLoaded(snapshot);
     this.#previewBoardCore = null;
     this.#closeOpenMols();
     const restore = this.#boardCore.hitCommitter.commitRestore({
@@ -3117,7 +3183,12 @@ class BoardApi {
       if (live || trash) {
         const restored = live
           ? { location: "objects", data: live.serialize() }
-          : { location: "trash", data: trash.data, chunks: trash.chunks ?? [] };
+          : {
+              location: "trash",
+              ref: trash.ref,
+              ...(trash.data === undefined ? {} : { data: trash.data }),
+              chunks: trash.chunks ?? [],
+            };
         if (canonicalJson(normalizeProjectionForComparison(restored)) !==
           canonicalJson(normalizeProjectionForComparison(committed.getObject(id)))) {
           unproven.add(id);
@@ -3278,9 +3349,20 @@ class BoardApi {
   }
 
   /**
+   * 按薄引用从 BoardCore.blobStore 解析完整对象快照
+   * @param {import("../hit/blob-store.js").ObjectBlobRef} [ref] - 轻量对象引用
+   * @returns {Object|undefined}
+   * @private
+   */
+  #resolveBlob(ref) {
+    if (!ref || typeof ref.hash !== "string") return undefined;
+    return this.#boardCore.blobStore.get(ref.hash);
+  }
+
+  /**
    * 按应然投影调和单个对象
    * @param {string} id - 对象 id
-   * @param {{location: "objects"|"trash"|"absent", data?: Object, chunks?: Array}} expected - 应然投影
+   * @param {{location: "objects"|"trash"|"absent", ref?: import("../hit/blob-store.js").ObjectBlobRef, data?: Object, chunks?: Array}} expected - 应然投影
    * @param {Set<import("../chunk/chunk.js").Chunk>} affectedChunks - 受影响区块集合
    * @param {boolean} [deferNonresident=true] - 是否允许延期未驻留对象
    * @returns {boolean} 是否实际修改了活体或 trash
@@ -3289,12 +3371,17 @@ class BoardApi {
   #reconcileObjectFromProjection(id, expected, affectedChunks, deferNonresident = true) {
     const boardCore = this.#boardCore;
     const live = boardCore.getObjectById(id);
+    const expectedRef =
+      expected.ref ??
+      (expected.data ? summarizeSnapshotRef(expected.data) : undefined);
+    const expectedData =
+      expected.data ?? (expectedRef ? this.#resolveBlob(expectedRef) : undefined);
     if (deferNonresident && expected.location === "objects" && !live) {
       let deferMissing = boardCore.isObjectLegallyUnloaded(id);
       if (boardCore.trash.has(id) && !boardCore.memoryMode()) {
         const covered = new Set(boardCore.getObjectCoverChunks(id) ?? []);
         if (covered.size === 0) {
-          const rect = getSerializedObjectWorldRect(expected.data);
+          const rect = getSerializedObjectWorldRect(expectedRef ?? expectedData);
           if (rect) {
             for (const chunkId of ChunkObjectManager.calculateCoveredChunkIdsForRange(
               rect,
@@ -3311,6 +3398,7 @@ class BoardApi {
         });
       }
       if (deferMissing) {
+        if (expectedRef) boardCore.setObjectBlobHash(id, expectedRef.hash);
         this.#pendingObjectRepairs.set(id, expected);
         return false;
       }
@@ -3318,24 +3406,30 @@ class BoardApi {
     this.#pendingObjectRepairs.delete(id);
     let changed = false;
     if (expected.location === "objects") {
-      if (live && canonicalJson(live.serialize()) === canonicalJson(expected.data)) {
+      if (expectedRef) boardCore.setObjectBlobHash(id, expectedRef.hash);
+      if (live && expectedRef && computeBlobHash(live.serialize()) === expectedRef.hash) {
         if (boardCore.trash.delete(id)) changed = true;
         return changed;
+      }
+      if (!expectedData) {
+        // 载荷尚未到达本端 BlobStore 时保持待补齐状态，不误删已有对象
+        this.#pendingObjectRepairs.set(id, expected);
+        return false;
       }
       if (live) {
         const previousCoverChunks = new Set(boardCore.getObjectCoverChunks(id) ?? []);
         this.#collectObjectChunks(live, affectedChunks);
-        live.property = { ...expected.data.property };
+        live.property = { ...expectedData.property };
         live.data = {};
-        this.#applyObjectPatch(live, expected.data);
+        this.#applyObjectPatch(live, expectedData);
         this.#collectObjectChunks(live, affectedChunks);
         this.#syncObjectChunkMembership(live, affectedChunks, previousCoverChunks);
         if (boardCore.activeObjectManager.isActive(id) && this.#chooseSnapshots.has(id)) {
-          this.#chooseSnapshots.set(id, cloneSnapshot(expected.data));
+          this.#chooseSnapshots.set(id, cloneSnapshot(expectedData));
         }
         this.#markRemoteChoicesDirtyIfRemoteActive(id);
       } else {
-        this.#addObjectEffect({ objectId: id, data: expected.data }, affectedChunks);
+        this.#addObjectEffect({ objectId: id, data: expectedData, ref: expectedRef }, affectedChunks);
       }
       boardCore.trash.delete(id);
       return true;
@@ -3345,17 +3439,23 @@ class BoardApi {
         this.#removeObjectEffect(id, affectedChunks);
         changed = true;
       }
+      boardCore.deleteObjectBlobHash(id);
       const current = boardCore.trash.get(id);
-      const canonicalTrash = (entry) => canonicalJson({
-        data: entry.data,
-        chunks: normalizeLayerEdgeChunks(entry.chunks) ?? [],
-      });
-      if (current && canonicalTrash(current) === canonicalTrash(expected)) {
+      const normalizedChunks = normalizeLayerEdgeChunks(expected.chunks) ?? [];
+      const currentHash = current?.ref?.hash ?? (current?.data ? computeBlobHash(current.data) : null);
+      if (
+        current &&
+        expectedRef &&
+        currentHash === expectedRef.hash &&
+        canonicalJson(normalizeLayerEdgeChunks(current.chunks) ?? []) ===
+          canonicalJson(normalizedChunks)
+      ) {
         return changed;
       }
       boardCore.trash.set(id, {
-        data: expected.data,
-        chunks: normalizeLayerEdgeChunks(expected.chunks) ?? [],
+        ref: expectedRef,
+        ...(expectedData ? { data: expectedData } : {}),
+        chunks: normalizedChunks,
       });
       return true;
     }
@@ -3363,6 +3463,7 @@ class BoardApi {
       this.#removeObjectEffect(id, affectedChunks);
       changed = true;
     }
+    boardCore.deleteObjectBlobHash(id);
     if (boardCore.trash.delete(id)) changed = true;
     return changed;
   }
@@ -3383,7 +3484,7 @@ class BoardApi {
     for (const [id, expected] of this.#pendingObjectRepairs) {
       const covered = new Set(boardCore.getObjectCoverChunks(id) ?? []);
       if (!covered.has(chunkId) && expected.location === "objects") {
-        const rect = getSerializedObjectWorldRect(expected.data);
+        const rect = getSerializedObjectWorldRect(expected.ref ?? expected.data);
         if (rect) {
           for (const coveredId of ChunkObjectManager.calculateCoveredChunkIdsForRange(
             rect,
@@ -3862,9 +3963,11 @@ class BoardApi {
   #addObjectEffect(payload, affectedChunks) {
     const boardCore = this.#boardCore;
     if (boardCore.getObjectById(payload.objectId)) return;
+    const snapshot = this.#resolveBlob(payload.ref);
+    if (!snapshot) return;
     let obj;
     try {
-      obj = deserialize(payload.data);
+      obj = deserialize(snapshot);
     } catch (error) {
       // 毒记录降级：记录已入日志即视为接入完成，不可反序列化的载荷跳过效果并告警留痕；
       // 不抛出——协调器捕获重试会对已入日志的记录再 append，造成「id 序号不连续」死循环
@@ -3873,6 +3976,8 @@ class BoardApi {
       );
       return;
     }
+    const ref = payload.ref ?? boardCore.blobStore.put(snapshot);
+    boardCore.setObjectBlobHash(obj.id, ref.hash);
     boardCore.registerObjectInstance(obj);
     // 不变量：对象在垍即无 trash 条目（重放/重插入自愈僵尸条目）
     boardCore.trash.delete(payload.objectId);
@@ -3977,8 +4082,11 @@ class BoardApi {
   #deleteObjectEffect(payload, affectedChunks) {
     const boardCore = this.#boardCore;
     if (!boardCore.trash.has(payload.objectId)) {
+      const data = this.#resolveBlob(payload.ref);
+      const ref = payload.ref;
       boardCore.trash.set(payload.objectId, {
-        data: payload.data,
+        ref,
+        ...(data ? { data } : {}),
         // 层位边统一为数组形态（与本地删除路径的 trash 条目一致，状态校验和跨端可比）
         chunks: (payload.chunks ?? []).map((entry) => ({
           chunkId: entry.chunkId,
@@ -3987,6 +4095,7 @@ class BoardApi {
         })),
       });
     }
+    boardCore.deleteObjectBlobHash(payload.objectId);
     this.#removeObjectEffect(payload.objectId, affectedChunks);
   }
 
@@ -4104,9 +4213,11 @@ class BoardApi {
     const boardCore = this.#boardCore;
     const entry = boardCore.trash.get(objectId);
     if (!entry || boardCore.getObjectById(objectId)) return;
+    const data = entry.data ?? this.#resolveBlob(entry.ref);
+    if (!data) return;
     let obj;
     try {
-      obj = deserialize(entry.data);
+      obj = deserialize(data);
     } catch (error) {
       // 与 #addObjectEffect 同款降级：毒快照跳过效果并告警，不阻断日志回放
       console.warn(
@@ -4114,6 +4225,8 @@ class BoardApi {
       );
       return;
     }
+    const ref = entry.ref ?? boardCore.blobStore.put(data);
+    boardCore.setObjectBlobHash(obj.id, ref.hash);
     boardCore.registerObjectInstance(obj);
     this.#collectObjectChunks(obj, affectedChunks);
     // 恢复删除时刻的层位边；删除窗口期创建（或当时仍在会话中）的相交对象按后到者居上缝合
@@ -4211,14 +4324,19 @@ class BoardApi {
 
   /**
    * 应用远端到达的分子操作记录
-   * @description 同步插件的入口：先校验/去重并确保记录点名的区块共驻留，
+   * @description 同步插件的入口：先校验/去重并注入可选快照字典、确保记录点名的区块共驻留，
    * 再追加到 OperationLog。HistoryGraph、FollowGroupRegistry、当前 cursor 与投影按追加顺序
    * 更新当前组白板，目标事件的反向索引负责唤醒迟到 Undo/Redo 的关联记录。
    * @param {import("../hit/operation.js").OperationRecord[]} records - 分子操作记录
+   * @param {Object} [options] - 可选参数
+   * @param {Record<string, Object>|Map<string, Object>|Iterable<[string, Object]>} [options.blobs] - 随记录附带的快照映射
    * @returns {Promise<{ applied: number }>} 应用条数
    */
-  async applyRemoteOperations(records) {
+  async applyRemoteOperations(records, options = {}) {
     const list = this.#filterIncomingRecords(records);
+    if (options?.blobs !== undefined) {
+      this.#boardCore.blobStore.ingestObjectMap(options.blobs);
+    }
     const release = await this.#ensureRecordsCoResident(list);
     try {
       return this.#applyIncomingRecords(list);
@@ -4267,6 +4385,25 @@ class BoardApi {
   async #ensureRecordsCoResident(records) {
     if (records.length === 0) return null;
     const boardCore = this.#boardCore;
+    const hashes = new Set();
+    for (const record of records) {
+      for (const hash of collectRecordBlobHashes(record)) hashes.add(hash);
+      if (record.type === OPERATION_TYPES.UNDO || record.type === OPERATION_TYPES.REDO) {
+        const undo =
+          record.type === OPERATION_TYPES.UNDO
+            ? record
+            : boardCore.operationLog.get(record.payload?.targetUndoId);
+        if (undo) {
+          for (const targetId of getUndoTargetOperationIds(undo, boardCore.operationLog)) {
+            const target = boardCore.operationLog.get(targetId);
+            if (target) {
+              for (const hash of collectRecordBlobHashes(target)) hashes.add(hash);
+            }
+          }
+        }
+      }
+    }
+    await boardCore.ensureBlobsLoaded(hashes);
     const chunkIds = collectRecordChunkIds(boardCore, records);
     const release = await boardCore.ensureChunksResident(
       [...chunkIds],

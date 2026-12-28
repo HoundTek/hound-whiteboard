@@ -327,10 +327,12 @@ describe("CoreWorker 持久化接线", () => {
       await createStroke(host, handler, "demo/1");
       await drainIo(host, handler);
 
-      const obj = await driver.read("mem", "objects/demo%2F1.json");
-      const seg = await driver.read("mem", "hit/demo/seg-000000.jsonl");
-      const meta = await driver.read("mem", "meta/demo.json");
-      expect(obj).toContain('"demo/1"');
+      const seg = await driver.read("mem", "hit/logs/demo/seg-000000.jsonl");
+      const meta = await driver.read("mem", "hit/meta/demo.json");
+      const record = JSON.parse(seg.trim().split("\n")[0]);
+      const hash = record.payload.ref.hash;
+      const blob = await driver.read("mem", `hit/blobs/${hash.slice(0, 2)}/${hash}.json`);
+      expect(blob).toContain('"demo/1"');
       expect(seg).toContain('"demo/op-1"');
       expect(typeof meta).toBe("string");
       expect(calls).toContain("start_owner_rpc");
@@ -381,7 +383,7 @@ describe("CoreWorker 持久化接线", () => {
         source: "demo",
       });
       expect(
-        first.reads.filter((relPath) => relPath.startsWith("objects/")),
+        first.reads.filter((relPath) => relPath.startsWith("hit/blobs/")),
       ).toEqual([]);
 
       const list = await rpcCall(host, first.handler, "queryObjectList");
@@ -389,7 +391,7 @@ describe("CoreWorker 持久化接线", () => {
         { id: "demo/1", type: "StrokeObject" },
       ]);
       expect(
-        first.reads.filter((relPath) => relPath.startsWith("objects/")),
+        first.reads.filter((relPath) => relPath.startsWith("hit/blobs/")),
       ).toEqual([]);
 
       const info = await rpcCall(host, first.handler, "queryBoardInfo");
@@ -400,7 +402,7 @@ describe("CoreWorker 持久化接线", () => {
       });
       expect(data.data.points).toHaveLength(2);
       expect(
-        first.reads.some((relPath) => relPath.startsWith("objects/")),
+        first.reads.some((relPath) => relPath.startsWith("hit/blobs/")),
       ).toBe(true);
     } finally {
       await destroyRuntime(runtime, host, first.handler);
@@ -430,13 +432,13 @@ describe("CoreWorker 持久化接线", () => {
       expect(info).toMatchObject({ groupId: "main", objects: 1, trash: 0 });
       const list = await rpcCall(host, first.handler, "queryObjectList");
       expect(list.objects.map((object) => object.id)).toEqual(["demo/main"]);
-      expect(first.reads.filter((path) => path.startsWith("objects/"))).toEqual([]);
+      expect(first.reads.filter((path) => path.startsWith("hit/blobs/"))).toEqual([]);
 
       const restored = await rpcCall(host, first.handler, "queryObject", {
         objectId: "demo/main",
       });
       expect(restored.id).toBe("demo/main");
-      expect(first.reads).toContain("objects/demo%2Fmain.json");
+      expect(first.reads.some((path) => path.startsWith("hit/blobs/"))).toBe(true);
     } finally {
       await destroyRuntime(runtime, host, first.handler);
     }
@@ -519,7 +521,7 @@ describe("CoreWorker 持久化接线", () => {
         host,
         first.handler,
         () =>
-          first.reads.some((relPath) => relPath.startsWith("objects/")),
+          first.reads.some((relPath) => relPath.startsWith("hit/blobs/")),
         "区块对象载入",
       );
     } finally {
@@ -542,11 +544,14 @@ describe("CoreWorker 持久化接线", () => {
       });
       expect(response.ok).toBe(true);
       expect(typeof response.result).toBe("string");
-      const obj = await driver.read(
+      const seg = await driver.read("mem", "hit/logs/demo/seg-000000.jsonl");
+      const record = JSON.parse(seg.trim().split("\n")[0]);
+      const hash = record.payload.ref.hash;
+      const blob = await driver.read(
         "mem",
-        `objects/${encodeURIComponent(response.result)}.json`,
+        `hit/blobs/${hash.slice(0, 2)}/${hash}.json`,
       );
-      expect(obj).toContain(response.result);
+      expect(blob).toContain(response.result);
 
       const unknown = await ownerRpcCall(host, handler, "r2", "nope");
       expect(unknown.ok).toBe(false);
@@ -656,8 +661,10 @@ describe("CoreWorker 持久化接线", () => {
     expect(stopIndex).toBeGreaterThanOrEqual(0);
     expect(lastWriteIndex).toBeGreaterThanOrEqual(0);
     expect(stopIndex).toBeGreaterThan(lastWriteIndex);
-    // claim 释放前对象已完整落盘
-    expect(await driver.read("mem", "objects/demo%2F1.json")).toContain("demo/1");
+    // claim 释放前对象快照已完整落盘
+    const seg = await driver.read("mem", "hit/logs/demo/seg-000000.jsonl");
+    const hash = JSON.parse(seg.trim().split("\n")[0]).payload.ref.hash;
+    expect(await driver.read("mem", `hit/blobs/${hash.slice(0, 2)}/${hash}.json`)).toContain("demo/1");
   });
 
   test("销毁期间 owner RPC 直接拒绝", async () => {

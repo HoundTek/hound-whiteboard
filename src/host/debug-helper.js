@@ -291,11 +291,14 @@ function logHitState(boardCore, boardApi) {
   // 操作数据（id → data）
   const dataById = {};
   for (const record of log.toArray()) {
-    dataById[record.id] =
-      record.payload?.data ??
-      record.payload?.after ??
-      record.payload?.before ??
+    const ref =
+      record.payload?.ref ??
+      record.payload?.afterRef ??
+      record.payload?.beforeRef ??
+      record.payload?.restoreRef ??
       null;
+    dataById[record.id] =
+      ref?.hash ? (boardCore.blobStore?.get(ref.hash) ?? ref) : null;
   }
 
   hitDumpSeq += 1;

@@ -299,10 +299,10 @@ hwb daemon start --name board1 --path ~/boards/a --foreground`,
       examples: "hwb export --path ~/boards/a --out backup.hwb",
     },
     import: {
-      summary: "Import a .hwb as a board (format version checked; target must be empty or absent)",
+      summary: "Import a .hwb as a board (board.json checked; target must be empty or absent)",
       usage: "import <file.hwb> --path <board-dir> [--json]",
       description:
-        "Offline board creation, no daemon needed. Verifies board.json exists in the zip and its formatVersion matches the current version, then unpacks flat; the result can be held by daemon start.",
+        "Offline board creation, no daemon needed. Verifies board.json exists and is valid JSON in the zip, then unpacks flat; the result can be held by daemon start.",
       flag: { path: "Target board directory (must be empty or absent)" },
       examples: "hwb import backup.hwb --path ~/boards/b",
     },

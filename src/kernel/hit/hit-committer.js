@@ -23,6 +23,7 @@ import {
   makeSupraId,
   parseSupraId,
 } from "./operation.js";
+import { BlobStore } from "./blob-store.js";
 
 /**
  * hit 提交器
@@ -49,6 +50,12 @@ class HitCommitter {
    * @type {import("./operation-log.js").OperationLog}
    */
   #log;
+
+  /**
+   * 内容寻址对象快照仓库
+   * @type {BlobStore}
+   */
+  #blobStore;
 
   /**
    * 物理时间来源
@@ -92,12 +99,14 @@ class HitCommitter {
    * @param {Object} options - 配置项
    * @param {string} options.source - 发起者标识
    * @param {import("./operation-log.js").OperationLog} options.log - 操作日志
+   * @param {BlobStore} [options.blobStore] - 内容寻址快照仓库（缺省自建内存实例）
    * @param {() => number} [options.now] - 物理时间来源，缺省 Date.now
    * @param {number} [options.lastTime] - 本 source 已发出的最晚时间标记（恢复续号）
    */
-  constructor({ source, log, now, lastTime }) {
+  constructor({ source, log, blobStore, now, lastTime }) {
     this.#source = source;
     this.#log = log;
+    this.#blobStore = blobStore ?? new BlobStore();
     this.#now = now ?? (() => Date.now());
     this.#lastTime = lastTime ?? 0;
     // 分子/超分子序号从日志重放扫描续号：崩溃恢复后不撞号；
@@ -215,18 +224,43 @@ class HitCommitter {
   }
 
   /**
+   * 绑定的内容寻址快照仓库
+   * @type {BlobStore}
+   */
+  get blobStore() {
+    return this.#blobStore;
+  }
+
+  /**
+   * 存入快照并返回薄引用（已有 ref 时直接透传）
+   * @param {*} ref - 可选已有引用
+   * @param {*} snapshot - 可选原始对象快照
+   * @returns {import("./blob-store.js").ObjectBlobRef|undefined}
+   * @private
+   */
+  #storeSnapshotRef(ref, snapshot) {
+    if (ref !== undefined) return ref;
+    if (snapshot !== null && typeof snapshot === "object" && !Array.isArray(snapshot)) {
+      return this.#blobStore.put(snapshot);
+    }
+    return undefined;
+  }
+
+  /**
    * 提交增加对象分子操作
    * @param {Object} effect - 效果摘要
    * @param {string} effect.chunkId - 区块 id
    * @param {string} effect.objectId - 对象 id
-   * @param {Object} effect.data - 对象全量内容（可 JSON 序列化）
-   * @param {Array<{chunkId: string, below: Iterable<string>, above: Iterable<string>}>} [effect.chunks] - 提交时刻主体的层位边（创建手势物化时主体未入图则省略，重放回退后到者居上）
+   * @param {import("./blob-store.js").ObjectBlobRef} [effect.ref] - 快照内容寻址引用
+   * @param {Object} [effect.data] - 对象全量内容（自动写入 BlobStore 并换取薄引用）
+   * @param {Array<{chunkId: string, below: Iterable<string>, above: Iterable<string>}>} [effect.chunks] - 提交时刻主体的层位边
    * @param {string} [effect.supraKey] - 指定进入的超分子 key（缺省独立成录）
    * @param {string} [effect.molId] - 增量式分子 id（创建手势的 endMol 物化携带）
    * @returns {import("./operation.js").OperationRecord} 分子操作记录
    */
   commitAdd(effect) {
-    return this.#emit(createAddObjectOperation, effect);
+    const ref = this.#storeSnapshotRef(effect?.ref, effect?.data);
+    return this.#emit(createAddObjectOperation, { ...effect, ref });
   }
 
   /**
@@ -235,15 +269,23 @@ class HitCommitter {
    * @param {string} effect.chunkId - 区块 id
    * @param {string} effect.objectId - 对象 id
    * @param {string[]} effect.properties - 涉及属性的集合
-   * @param {Object} effect.before - 修改前快照
-   * @param {Object} effect.after - 修改后快照
-   * @param {{before: Array, after: Array}} [effect.chunks] - 修改前后的层位边（仅擦除回写等绕过 AOM 会话且伴随边变更的修改携带）
+   * @param {import("./blob-store.js").ObjectBlobRef} [effect.beforeRef] - 修改前快照引用
+   * @param {import("./blob-store.js").ObjectBlobRef} [effect.afterRef] - 修改后快照引用
+   * @param {Object} [effect.before] - 修改前快照（自动写入 BlobStore 并换取薄引用）
+   * @param {Object} [effect.after] - 修改后快照（自动写入 BlobStore 并换取薄引用）
+   * @param {{before: Array, after: Array}} [effect.chunks] - 修改前后的层位边
    * @param {string} [effect.supraKey] - 指定进入的超分子 key（缺省独立成录）
    * @param {string} [effect.molId] - 增量式分子 id（endMol 物化携带）
    * @returns {import("./operation.js").OperationRecord} 分子操作记录
    */
   commitModify(effect) {
-    return this.#emit(createModifyObjectOperation, effect);
+    const beforeRef = this.#storeSnapshotRef(effect?.beforeRef, effect?.before);
+    const afterRef = this.#storeSnapshotRef(effect?.afterRef, effect?.after);
+    return this.#emit(createModifyObjectOperation, {
+      ...effect,
+      beforeRef,
+      afterRef,
+    });
   }
 
   /**
@@ -251,11 +293,14 @@ class HitCommitter {
    * @param {Object} effect - 效果摘要
    * @param {string} effect.chunkId - 区块 id
    * @param {string} effect.objectId - 对象 id
+   * @param {import("./blob-store.js").ObjectBlobRef} [effect.ref] - 快照引用
+   * @param {Object} [effect.data] - 对象快照（自动写入 BlobStore 并换取薄引用）
    * @param {string} [effect.supraKey] - 指定进入的超分子 key（缺省独立成录）
    * @returns {import("./operation.js").OperationRecord} 分子操作记录
    */
   commitDelete(effect) {
-    return this.#emit(createDeleteObjectOperation, effect);
+    const ref = this.#storeSnapshotRef(effect?.ref, effect?.data);
+    return this.#emit(createDeleteObjectOperation, { ...effect, ref });
   }
 
   /**
@@ -284,7 +329,14 @@ class HitCommitter {
    * @returns {import("./operation.js").OperationRecord} 分子操作记录
    */
   commitUnchoose(effect) {
-    return this.#emit(createUnchooseObjectOperation, effect);
+    const restoreRef =
+      effect?.restoreRef !== undefined || effect?.restore !== undefined
+        ? this.#storeSnapshotRef(effect?.restoreRef, effect?.restore)
+        : undefined;
+    return this.#emit(
+      createUnchooseObjectOperation,
+      restoreRef !== undefined ? { ...effect, restoreRef } : effect,
+    );
   }
 
   /**
@@ -319,7 +371,42 @@ class HitCommitter {
    * @returns {import("./operation.js").OperationRecord} 恢复版本记录
    */
   commitRestore(effect) {
-    return this.#emit(createRestoreVersionOperation, effect);
+    const rawSnapshot = effect?.snapshot;
+    let snapshot = rawSnapshot;
+    if (rawSnapshot && typeof rawSnapshot === "object" && !Array.isArray(rawSnapshot)) {
+      const objects = Array.isArray(rawSnapshot.objects)
+        ? rawSnapshot.objects.map((entry) => {
+            if (entry && typeof entry === "object" && entry.ref !== undefined) {
+              return { id: entry.id, ref: entry.ref };
+            }
+            if (entry && typeof entry === "object" && typeof entry.id === "string") {
+              return { id: entry.id, ref: this.#blobStore.put(entry) };
+            }
+            return entry;
+          })
+        : rawSnapshot.objects;
+      const trash = Array.isArray(rawSnapshot.trash)
+        ? rawSnapshot.trash.map((entry) => {
+            if (entry && typeof entry === "object" && entry.ref !== undefined) {
+              return { id: entry.id, ref: entry.ref, chunks: entry.chunks ?? [] };
+            }
+            if (entry && typeof entry === "object" && entry.data && typeof entry.data === "object") {
+              return {
+                id: entry.id ?? entry.data.id,
+                ref: this.#blobStore.put(entry.data),
+                chunks: entry.chunks ?? [],
+              };
+            }
+            return entry;
+          })
+        : rawSnapshot.trash;
+      snapshot = {
+        objects,
+        trash,
+        chunkMetadataList: rawSnapshot.chunkMetadataList,
+      };
+    }
+    return this.#emit(createRestoreVersionOperation, { ...effect, snapshot });
   }
 
   /**

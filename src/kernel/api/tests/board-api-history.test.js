@@ -103,7 +103,9 @@ describe("历史版本预览、分支与恢复", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     const result = await a.api.createGroup();
 
@@ -116,7 +118,9 @@ describe("历史版本预览、分支与恢复", () => {
     expect(control.payload.originGroupId).toBeNull();
     expect(a.api.queryHistory().groupId).toBe(result.groupId);
     await createStroke(a.api, "a/free");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     expect(b.api.queryHistory().groupId).toBe("main");
     expect(b.boardCore.getObjectById("a/free")).toBeUndefined();
 
@@ -134,10 +138,14 @@ describe("历史版本预览、分支与恢复", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await createStroke(a.api, "a/left");
     await createStroke(b.api, "b/right");
-    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON());
+    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON(), {
+      blobs: b.boardCore.blobStore.entries(),
+    });
     expect(a.api.queryHistory().writeParentIds).toHaveLength(2);
     const logSize = a.boardCore.operationLog.size;
 
@@ -277,7 +285,9 @@ describe("历史版本预览、分支与恢复", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/1");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await a.api.addActiveObjects(["a/1"]);
     const molId = a.api.beginMol(["a/1"]);
     a.api.amendMol(molId, { "a/1": { position: { x: 200, y: 100 } } });
@@ -308,7 +318,9 @@ describe("历史版本预览、分支与恢复", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/1");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     a.api.createObject("StrokeObject", {
       id: "a/draft",
       position: { x: 0, y: 0 },
@@ -381,14 +393,20 @@ describe("历史版本预览、分支与恢复", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/1");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     await createStroke(a.api, "a/2");
     await createStroke(b.api, "b/1");
     const left = a.boardCore.operationLog.get("a/op-2");
     const right = b.boardCore.operationLog.get("b/op-1");
-    await a.api.applyRemoteOperations([right]);
-    await b.api.applyRemoteOperations([left]);
+    await a.api.applyRemoteOperations([right], {
+      blobs: b.boardCore.blobStore.entries(),
+    });
+    await b.api.applyRemoteOperations([left], {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     for (const end of [a, b]) {
       expect(end.api.queryHistory().writeParentIds).toEqual([left.id, right.id]);
@@ -403,7 +421,9 @@ describe("历史版本预览、分支与恢复", () => {
     expect(joined.parentIds).toEqual([left.id, right.id]);
     expect(a.boardCore.operationLog.toArray().some((record) => record.type === "merge-version")).toBe(false);
 
-    await b.api.applyRemoteOperations([joined]);
+    await b.api.applyRemoteOperations([joined], {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     expect(b.api.queryHistory().writeParentIds).toEqual([joined.id]);
     expect(b.boardCore.getObjectById("a/3")).toBeDefined();
   });
@@ -412,7 +432,9 @@ describe("历史版本预览、分支与恢复", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await createStroke(a.api, "a/after-v");
     await a.api.addActiveObjects(["a/after-v"]);
     const molId = a.api.beginMol(["a/after-v"]);
@@ -427,7 +449,9 @@ describe("历史版本预览、分支与恢复", () => {
     });
     expect(a.api.queryOpenMols()).toEqual([]);
     expect(a.boardCore.operationLog.getMoleculeMembers(molId)).toHaveLength(1);
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     for (const end of [a, b]) {
       expect(end.api.queryHistory().groupId).toBe(result.groupId);
       expect(end.boardCore.getObjectById("a/base")).toBeDefined();
@@ -436,7 +460,9 @@ describe("历史版本预览、分支与恢复", () => {
 
     await createStroke(a.api, "a/branch-work");
     const branchWork = a.boardCore.operationLog.toArray().at(-1);
-    await b.api.applyRemoteOperations([branchWork]);
+    await b.api.applyRemoteOperations([branchWork], {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     for (const end of [a, b]) {
       expect(end.boardCore.getObjectById("a/base")).toBeDefined();
       expect(end.boardCore.getObjectById("a/branch-work")).toBeDefined();
@@ -448,13 +474,19 @@ describe("历史版本预览、分支与恢复", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await createStroke(a.api, "a/left");
     await createStroke(b.api, "b/right");
     const left = a.boardCore.operationLog.toArray().at(-1);
     const right = b.boardCore.operationLog.toArray().at(-1);
-    await a.api.applyRemoteOperations([right]);
-    await b.api.applyRemoteOperations([left]);
+    await a.api.applyRemoteOperations([right], {
+      blobs: b.boardCore.blobStore.entries(),
+    });
+    await b.api.applyRemoteOperations([left], {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     a.api.createObject("StrokeObject", {
       id: "a/draft",
       position: { x: 0, y: 0 },
@@ -482,7 +514,9 @@ describe("历史版本预览、分支与恢复", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await createStroke(a.api, "a/left");
     await createStroke(b.api, "b/right");
     const left = a.boardCore.operationLog.toArray().at(-1);
@@ -491,8 +525,12 @@ describe("历史版本预览、分支与恢复", () => {
     const merge = await a.api.mergeVersions([]);
     expect(merge.parentIds).toEqual([left.id]);
 
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
-    await a.api.applyRemoteOperations([right]);
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
+    await a.api.applyRemoteOperations([right], {
+      blobs: b.boardCore.blobStore.entries(),
+    });
 
     const expectedParents = [merge.mergeId, right.id].sort();
     expect(a.api.queryHistory().writeParentIds).toEqual(expectedParents);
@@ -514,7 +552,9 @@ describe("历史版本预览、分支与恢复", () => {
     await createStroke(a.api, "a/base");
     await a.api.createGroup();
     await createStroke(a.api, "a/feature");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await createStroke(b.api, "b/main");
 
     const reopenedCore = new BoardCore({
@@ -522,6 +562,7 @@ describe("历史版本预览、分支与恢复", () => {
       height: 600,
       source: "reopen",
       hitRecords: b.boardCore.operationLog.toJSON(),
+      blobs: b.boardCore.blobStore.entries(),
     });
     const api = new BoardApi(reopenedCore);
     const merge = await api.mergeVersions(["a/op-3"]);
@@ -545,7 +586,9 @@ describe("历史版本预览、分支与恢复", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     const detached = await a.api.createGroup();
     await createStroke(a.api, "a/free");
@@ -554,13 +597,17 @@ describe("历史版本预览、分支与恢复", () => {
     expect(a.api.queryHistory().groupId).toBe(detached.groupId);
     expect(a.api.queryHistory().writeParentIds).toEqual([free.id]);
 
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     expect(b.api.queryHistory().groupId).toBe("main");
     expect(b.boardCore.getObjectById("a/free")).toBeUndefined();
 
     await createStroke(b.api, "b/grouped");
     const grouped = b.boardCore.operationLog.toArray().at(-1);
-    await a.api.applyRemoteOperations([grouped]);
+    await a.api.applyRemoteOperations([grouped], {
+      blobs: b.boardCore.blobStore.entries(),
+    });
     expect(a.api.queryHistory().writeParentIds).toEqual([free.id]);
     expect(a.boardCore.getObjectById("b/grouped")).toBeUndefined();
   });
@@ -570,13 +617,17 @@ describe("历史版本预览、分支与恢复", () => {
     const remote = createEnd("a");
     await createStroke(a.api, "a/base");
     const detached = await a.api.createGroup();
-    await remote.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await remote.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await createStroke(remote.api, "a/remote-main");
     const remoteMain = remote.boardCore.operationLog.toArray().find(
       (record) => record.payload?.objectId === "a/remote-main",
     );
 
-    await a.api.applyRemoteOperations([remoteMain]);
+    await a.api.applyRemoteOperations([remoteMain], {
+      blobs: remote.boardCore.blobStore.entries(),
+    });
 
     expect(a.api.queryHistory().groupId).toBe(detached.groupId);
     expect(a.api.queryHistory().writeParentIds).toEqual([detached.branchId]);
@@ -620,7 +671,9 @@ describe("历史版本预览、分支与恢复", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     const result = await a.api.createGroup("a/op-1");
     const branch = a.boardCore.operationLog.get(result.branchId);
@@ -629,7 +682,9 @@ describe("历史版本预览、分支与恢复", () => {
     expect(branch.payload.originGroupId).toBeNull();
     expect(branch.parentIds).toEqual(["a/op-1"]);
     await createStroke(a.api, "a/free");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     expect(b.api.queryHistory().groupId).toBe("main");
     expect(b.api.queryHistory().viewCursor.key).toBe("a/op-1");
     expect(b.api.queryHistory().writeParentIds).toEqual(["a/op-1"]);
@@ -640,10 +695,14 @@ describe("历史版本预览、分支与恢复", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await createStroke(b.api, "b/grouped");
     const grouped = b.boardCore.operationLog.toArray().at(-1);
-    await a.api.applyRemoteOperations([grouped]);
+    await a.api.applyRemoteOperations([grouped], {
+      blobs: b.boardCore.blobStore.entries(),
+    });
     const detached = await a.api.createGroup();
     await createStroke(a.api, "a/free");
     const free = a.boardCore.operationLog.toArray().at(-1);

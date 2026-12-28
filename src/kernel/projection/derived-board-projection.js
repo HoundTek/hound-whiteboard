@@ -12,12 +12,13 @@ import {
   normalizeLayerEdgeChunks,
 } from "../hit/operation.js";
 import { HashTrie } from "../utils/hash-trie.js";
-import { hashString } from "../utils/hash.js";
-import { canonicalJson } from "../utils/canonical-json.js";
 import { DerivedLayerProjection } from "./derived-layer-projection.js";
 import { PersistentDirectedGraph } from "../utils/persistent-directed-graph.js";
 import { PersistentMap } from "../utils/persistent-map.js";
-import { applySnapshotPatch } from "../objects/object-patch.js";
+import {
+  computeStateLeafHash,
+  summarizeSnapshotRef,
+} from "../hit/blob-store.js";
 
 /**
  * 白板应然投影
@@ -172,17 +173,17 @@ class DerivedBoardProjection {
   }
 
   /**
-   * 读取单个对象投影
+   * 读取单个对象投影（零载荷薄引用）
    * @param {string} id - 对象 id
-   * @returns {{location: "objects"|"trash"|"absent", data?: Object, chunks?: Array}} 对象投影
+   * @returns {{location: "objects"|"trash"|"absent", ref?: import("../hit/blob-store.js").ObjectBlobRef, chunks?: Array}} 对象投影
    */
   getObject(id) {
     if (this.#objects.has(id)) {
-      return { location: "objects", data: this.#objects.get(id) };
+      return { location: "objects", ref: this.#objects.get(id) };
     }
     if (this.#trash.has(id)) {
       const entry = this.#trash.get(id);
-      return { location: "trash", data: entry.data, chunks: entry.chunks };
+      return { location: "trash", ref: entry.ref, chunks: entry.chunks };
     }
     return { location: "absent" };
   }
@@ -197,14 +198,15 @@ class DerivedBoardProjection {
   }
 
   /**
-   * 导出当前纯数据快照
-   * @returns {{objects: Object[], trash: Object[], chunkMetadataList: Array}} 完整快照
+   * 导出当前零载荷薄快照
+   * @returns {{objects: Array<{id: string, ref: import("../hit/blob-store.js").ObjectBlobRef}>, trash: Array<{id: string, ref: import("../hit/blob-store.js").ObjectBlobRef, chunks: Array}>, chunkMetadataList: Array}} 完整薄快照
    */
   snapshot() {
     return {
-      objects: [...this.#objects.values()],
-      trash: [...this.#trash.values()].map((entry) => ({
-        data: entry.data,
+      objects: [...this.#objects.entries()].map(([id, ref]) => ({ id, ref })),
+      trash: [...this.#trash.entries()].map(([id, entry]) => ({
+        id,
+        ref: entry.ref,
         chunks: normalizeLayerEdgeChunks(entry.chunks) ?? [],
       })),
       chunkMetadataList: this.getGraphEntries().map(([chunkId, graph]) => ({
@@ -217,8 +219,8 @@ class DerivedBoardProjection {
   }
 
   /**
-   * 从纯数据快照恢复投影
-   * @param {{objects?: Object[], trash?: Object[], chunkMetadataList?: Array}} snapshot - 完整快照
+   * 从薄快照恢复投影
+   * @param {{objects?: Array, trash?: Array, chunkMetadataList?: Array}} snapshot - 完整薄快照
    * @returns {void}
    */
   restore(snapshot) {
@@ -226,14 +228,22 @@ class DerivedBoardProjection {
     this.#trash = new PersistentMap();
     this.#stateHashes = new HashTrie();
     this.#layer.reset();
-    for (const data of snapshot.objects ?? []) {
-      this.#objects = this.#objects.set(data.id, data);
+    for (const entry of snapshot.objects ?? []) {
+      const id = entry?.id;
+      const ref = entry?.ref ?? (entry ? summarizeSnapshotRef(entry) : null);
+      if (typeof id === "string" && ref) {
+        this.#objects = this.#objects.set(id, ref);
+      }
     }
     for (const entry of snapshot.trash ?? []) {
-      this.#trash = this.#trash.set(entry.data.id, {
-        data: entry.data,
-        chunks: normalizeLayerEdgeChunks(entry.chunks) ?? [],
-      });
+      const id = entry?.id ?? entry?.data?.id;
+      const ref = entry?.ref ?? (entry?.data ? summarizeSnapshotRef(entry.data) : null);
+      if (typeof id === "string" && ref) {
+        this.#trash = this.#trash.set(id, {
+          ref,
+          chunks: normalizeLayerEdgeChunks(entry.chunks) ?? [],
+        });
+      }
     }
     for (const metadata of snapshot.chunkMetadataList ?? []) {
       this.#layer.replaceGraph(metadata.chunkId, PersistentDirectedGraph.parse(metadata.tierGraph ?? []));
@@ -246,16 +256,19 @@ class DerivedBoardProjection {
   /**
    * 替换单个对象投影
    * @param {string} id - 对象 id
-   * @param {{location: "objects"|"trash"|"absent", data?: Object, chunks?: Array}} projection - 对象投影
+   * @param {{location: "objects"|"trash"|"absent", ref?: import("../hit/blob-store.js").ObjectBlobRef, data?: Object, chunks?: Array}} projection - 对象投影
    * @returns {void}
    */
   replaceObject(id, projection) {
     this.#objects = this.#objects.delete(id);
     this.#trash = this.#trash.delete(id);
-    if (projection.location === "objects") {
-      this.#objects = this.#objects.set(id, projection.data);
-    } else if (projection.location === "trash") {
-      this.#trash = this.#trash.set(id, { data: projection.data, chunks: projection.chunks ?? [] });
+    const ref =
+      projection.ref ??
+      (projection.data ? summarizeSnapshotRef(projection.data) : undefined);
+    if (projection.location === "objects" && ref) {
+      this.#objects = this.#objects.set(id, ref);
+    } else if (projection.location === "trash" && ref) {
+      this.#trash = this.#trash.set(id, { ref, chunks: projection.chunks ?? [] });
     }
     this.#syncObject(id);
   }
@@ -396,7 +409,7 @@ class DerivedBoardProjection {
   }
 
   /**
-   * 正放一条记录的对象数据效果
+   * 正放一条记录的对象数据效果（零载荷：仅切换 ObjectBlobRef）
    * @param {import("../hit/operation.js").OperationRecord} record - 操作记录
    * @returns {void}
    * @private
@@ -406,21 +419,18 @@ class DerivedBoardProjection {
     switch (type) {
       case OPERATION_TYPES.ADD_OBJECT:
         if (this.#objects.has(payload.objectId)) return;
-        this.#objects = this.#objects.set(payload.objectId, payload.data);
+        this.#objects = this.#objects.set(payload.objectId, payload.ref);
         this.#trash = this.#trash.delete(payload.objectId);
         this.#syncObject(payload.objectId);
         return;
       case OPERATION_TYPES.MODIFY_OBJECT:
         if (this.#objects.has(payload.objectId)) {
-          this.#objects = this.#objects.set(
-            payload.objectId,
-            applySnapshotPatch(this.#objects.get(payload.objectId), payload.after),
-          );
+          this.#objects = this.#objects.set(payload.objectId, payload.afterRef);
           this.#syncObject(payload.objectId);
         } else if (this.#trash.has(payload.objectId)) {
           this.#trash = this.#trash.set(payload.objectId, {
             ...this.#trash.get(payload.objectId),
-            data: payload.after,
+            ref: payload.afterRef,
           });
           this.#syncObject(payload.objectId);
         }
@@ -432,7 +442,7 @@ class DerivedBoardProjection {
       case OPERATION_TYPES.DELETE_OBJECT:
         if (!this.#trash.has(payload.objectId)) {
           this.#trash = this.#trash.set(payload.objectId, {
-            data: payload.data,
+            ref: payload.ref,
             chunks: normalizeLayerEdgeChunks(payload.chunks) ?? [],
           });
         }
@@ -440,11 +450,12 @@ class DerivedBoardProjection {
         this.#syncObject(payload.objectId);
         return;
       case OPERATION_TYPES.UNCHOOSE_OBJECT:
-        if (record.discard === true && payload.restore !== undefined && this.#objects.has(payload.objectId)) {
-          this.#objects = this.#objects.set(
-            payload.objectId,
-            applySnapshotPatch(this.#objects.get(payload.objectId), payload.restore),
-          );
+        if (
+          record.discard === true &&
+          payload.restoreRef !== undefined &&
+          this.#objects.has(payload.objectId)
+        ) {
+          this.#objects = this.#objects.set(payload.objectId, payload.restoreRef);
           this.#syncObject(payload.objectId);
         }
         return;
@@ -454,7 +465,7 @@ class DerivedBoardProjection {
   }
 
   /**
-   * 逆放一条记录的对象数据效果
+   * 逆放一条记录的对象数据效果（零载荷：仅切换 ObjectBlobRef）
    * @param {import("../hit/operation.js").OperationRecord} record - 操作记录
    * @returns {void}
    * @private
@@ -468,15 +479,12 @@ class DerivedBoardProjection {
         return;
       case OPERATION_TYPES.MODIFY_OBJECT:
         if (this.#objects.has(payload.objectId)) {
-          this.#objects = this.#objects.set(
-            payload.objectId,
-            applySnapshotPatch(this.#objects.get(payload.objectId), payload.before),
-          );
+          this.#objects = this.#objects.set(payload.objectId, payload.beforeRef);
           this.#syncObject(payload.objectId);
         } else if (this.#trash.has(payload.objectId)) {
           this.#trash = this.#trash.set(payload.objectId, {
             ...this.#trash.get(payload.objectId),
-            data: payload.before,
+            ref: payload.beforeRef,
           });
           this.#syncObject(payload.objectId);
         }
@@ -491,7 +499,7 @@ class DerivedBoardProjection {
       case OPERATION_TYPES.DELETE_OBJECT: {
         const entry = this.#trash.get(payload.objectId);
         if (!entry || this.#objects.has(payload.objectId)) return;
-        this.#objects = this.#objects.set(payload.objectId, entry.data);
+        this.#objects = this.#objects.set(payload.objectId, entry.ref);
         this.#trash = this.#trash.delete(payload.objectId);
         this.#syncObject(payload.objectId);
         return;
@@ -502,7 +510,7 @@ class DerivedBoardProjection {
   }
 
   /**
-   * 同步单个对象的状态哈希叶子
+   * 同步单个对象的状态哈希叶子（O(1) 仅依赖 ref.hash）
    * @param {string} id - 对象 id
    * @returns {void}
    * @private
@@ -513,10 +521,14 @@ class DerivedBoardProjection {
       this.#stateHashes.delete(id);
       return;
     }
-    const value = projection.location === "objects"
-      ? { location: "objects", data: projection.data }
-      : { location: "trash", data: projection.data, chunks: projection.chunks };
-    this.#stateHashes.set(id, hashString(canonicalJson(value)));
+    this.#stateHashes.set(
+      id,
+      computeStateLeafHash(
+        projection.location,
+        projection.ref.hash,
+        projection.chunks,
+      ),
+    );
   }
 }
 

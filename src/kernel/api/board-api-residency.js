@@ -7,6 +7,7 @@
  */
 
 import { BOARD_API_ROUTES } from "./board-api-routes.js";
+import { collectRecordBlobHashes } from "../hit/operation.js";
 import { PersistentOperationSet } from "../hit/operation-set.js";
 import {
   collectRecordChunkIds,
@@ -35,13 +36,20 @@ const OBJECT_ROUTES = {
 };
 
 /**
- * 为过渡记录准备区块驻留
+ * 为过渡记录准备区块驻留与缺失快照
  * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
  * @param {Object[]} records - 过渡记录
  * @returns {Promise<(() => void)|null>} 释放函数；缓存/无需加载时为 null
  */
-function ensureTransitionResident(boardCore, records) {
-  if (records.length === 0) return Promise.resolve(null);
+async function ensureTransitionResident(boardCore, records) {
+  if (records.length === 0) return null;
+  const hashes = new Set();
+  for (const record of records) {
+    for (const hash of collectRecordBlobHashes(record)) hashes.add(hash);
+  }
+  if (typeof boardCore.ensureBlobsLoaded === "function") {
+    await boardCore.ensureBlobsLoaded(hashes);
+  }
   const chunkIds = collectRecordChunkIds(boardCore, records);
   return boardCore.ensureChunksResident(
     [...chunkIds],

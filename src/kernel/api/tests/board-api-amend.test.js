@@ -265,10 +265,14 @@ describe("amend 分子生命周期事件", () => {
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
     await a.api.addActiveObjects(["a/base"]);
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await createStroke(a.api, "a/2");
     await createStroke(b.api, "b/1");
-    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON());
+    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON(), {
+      blobs: b.boardCore.blobStore.entries(),
+    });
     const baseParentIds = a.api.queryHistory().writeParentIds;
     expect(baseParentIds).toHaveLength(2);
 
@@ -361,7 +365,9 @@ describe("amend 分子生命周期事件", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     const aObject = a.api.createObject("StrokeObject", {
       id: "a/new",
       position: { x: 0, y: 0 },
@@ -376,14 +382,18 @@ describe("amend 分子生命周期事件", () => {
     const bMol = b.api.beginMol([bObject], { create: true });
 
     a.api.endMol(aMol);
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     const view = b.api.queryHistory().versions.find(
       (version) => version.id === b.api.queryHistory().writeParentIds[0],
     );
     expect(canApplyPreview(new Set(view.operationIds), "main", "main", ["a/op-1"])).toBe(true);
 
     b.api.endMol(bMol);
-    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON());
+    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON(), {
+      blobs: b.boardCore.blobStore.entries(),
+    });
     expect(a.boardCore.getObjectById("a/new")).toBeDefined();
     expect(a.boardCore.getObjectById("b/new")).toBeDefined();
     expect(b.boardCore.getObjectById("a/new")).toBeDefined();
@@ -394,7 +404,9 @@ describe("amend 分子生命周期事件", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/1");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await a.api.addActiveObjects(["a/1"]);
     await b.api.addActiveObjects(["a/1"]);
     const aMol = a.api.beginMol(["a/1"]);
@@ -403,14 +415,18 @@ describe("amend 分子生命周期事件", () => {
     b.api.amendMol(bMol, { "a/1": { position: { x: 200, y: 0 } } });
     a.api.endMol(aMol);
     b.api.endMol(bMol);
-    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON());
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await a.api.applyRemoteOperations(b.boardCore.operationLog.toJSON(), {
+      blobs: b.boardCore.blobStore.entries(),
+    });
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     const latestModify = a.boardCore.operationLog.toArray()
       .filter((record) => record.type === "modify-object")
       .sort(compareRecords)
       .at(-1);
-    const expectedX = latestModify.payload.after.position.x;
+    const expectedX = a.boardCore.blobStore.get(latestModify.payload.afterRef.hash).position.x;
     expect(a.boardCore.getObjectById("a/1").position.x).toBe(expectedX);
     expect(b.boardCore.getObjectById("a/1").position.x).toBe(expectedX);
   });
@@ -420,7 +436,9 @@ describe("amend 分子生命周期事件", () => {
     const b = createEnd("b");
 
     await createStroke(a.api, "a/1");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     const messages = collectAmends(b.boardCore);
 
@@ -430,7 +448,9 @@ describe("amend 分子生命周期事件", () => {
     a.api.amendMol(molId, { "a/1": { position: { x: 9, y: 9 } } });
     a.api.endMol(molId);
     await a.api.commitObjects(["a/1"]);
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON().slice(1));
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON().slice(1), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     expect(messages).toHaveLength(0);
     expect(b.boardCore.getObjectById("a/1").position.x).toBe(9);

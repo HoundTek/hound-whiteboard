@@ -184,12 +184,16 @@ describe("AOM 远程活动", () => {
 
     // a 创建对象并同步到 b
     await createStroke(a.api, "a/1");
-    await b.api.applyRemoteOperations(recordsOf(a.boardCore));
+    await b.api.applyRemoteOperations(recordsOf(a.boardCore), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     // a 选择对象（choose 记录），同步到 b
     await a.api.addActiveObjects(["a/1"]);
     const chooseRecords = recordsOf(a.boardCore).slice(1);
-    await b.api.applyRemoteOperations(chooseRecords);
+    await b.api.applyRemoteOperations(chooseRecords, {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     expect(
       b.boardCore.activeObjectManager.isRemoteActive("a/1"),
@@ -209,7 +213,9 @@ describe("AOM 远程活动", () => {
     // a 放弃选择（unchoose 记录），同步到 b 后解锁
     await a.api.discardActiveObjects(["a/1"]);
     const unchooseRecords = recordsOf(a.boardCore).slice(2);
-    await b.api.applyRemoteOperations(unchooseRecords);
+    await b.api.applyRemoteOperations(unchooseRecords, {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     expect(b.boardCore.activeObjectManager.isRemoteActive("a/1")).toBe(false);
   });
 
@@ -235,11 +241,15 @@ describe("AOM 远程活动", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/1");
-    await b.api.applyRemoteOperations(recordsOf(a.boardCore));
+    await b.api.applyRemoteOperations(recordsOf(a.boardCore), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     await a.api.addActiveObjects(["a/1"]);
     const chooseRecords = recordsOf(a.boardCore).slice(1);
-    await b.api.applyRemoteOperations(chooseRecords);
+    await b.api.applyRemoteOperations(chooseRecords, {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     expect(
       b.boardCore.activeObjectManager.isRemoteActive("a/1"),
     ).toBe(true);
@@ -253,7 +263,9 @@ describe("AOM 远程活动", () => {
     const deleteRecords = recordsOf(a.boardCore).filter(
       (record) => record.type === "delete-object",
     );
-    await b.api.applyRemoteOperations(deleteRecords);
+    await b.api.applyRemoteOperations(deleteRecords, {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     expect(b.boardCore.getObjectById("a/1")).toBeUndefined();
     expect(b.api.queryObjectList().objects).toEqual([]);
@@ -270,7 +282,9 @@ describe("AOM 远程活动", () => {
     const b = createEnd("b");
 
     await createStroke(a.api, "a/1");
-    await b.api.applyRemoteOperations(recordsOf(a.boardCore));
+    await b.api.applyRemoteOperations(recordsOf(a.boardCore), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     // 两端并发 choose 同一对象
     await a.api.addActiveObjects(["a/1"]);
@@ -279,8 +293,12 @@ describe("AOM 远程活动", () => {
     // 互喂 choose 记录：双方都忽略对方的远程登记（本地优先）
     const aChoose = recordsOf(a.boardCore).slice(1);
     const bChoose = recordsOf(b.boardCore).slice(1);
-    await a.api.applyRemoteOperations(bChoose);
-    await b.api.applyRemoteOperations(aChoose);
+    await a.api.applyRemoteOperations(bChoose, {
+      blobs: b.boardCore.blobStore.entries(),
+    });
+    await b.api.applyRemoteOperations(aChoose, {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     expect(a.boardCore.activeObjectManager.isActive("a/1")).toBe(true);
     expect(b.boardCore.activeObjectManager.isActive("a/1")).toBe(true);

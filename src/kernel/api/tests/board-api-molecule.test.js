@@ -4,6 +4,7 @@ import { BoardApi } from "../board-api.js";
 import { BoardCore } from "../../board/board-core.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";
+import { summarizeSnapshotRef } from "../../hit/blob-store.js";
 import { Vector } from "../../utils/math.js";
 
 /**
@@ -89,8 +90,8 @@ describe("增量式分子生命周期", () => {
     expect(molRecords[0].type).toBe("modify-object");
     expect(molRecords[0].molId).toBe(molId);
     // before = 手势起点快照，after = 终点折叠
-    expect(molRecords[0].payload.before.position).toEqual({ x: 0, y: 0 });
-    expect(molRecords[0].payload.after.position).toEqual({ x: 30, y: 0 });
+    expect(boardCore.blobStore.get(molRecords[0].payload.beforeRef.hash).position).toEqual({ x: 0, y: 0 });
+    expect(boardCore.blobStore.get(molRecords[0].payload.afterRef.hash).position).toEqual({ x: 30, y: 0 });
     expect(records.at(-1).id).toBe(molRecords[0].id);
   });
 
@@ -387,7 +388,7 @@ describe("撤销语义三分（场景推演）", () => {
     expect(members.map((record) => record.id)).toContain(mov2Records[0].id);
     expect(api.queryHistory().activeOperationIds).not.toContain(mov2Records[0].id);
     // mov3 的 before = mov1 后的位置
-    expect(members[3].payload.before.position).toEqual({ x: 30, y: 0 });
+    expect(boardCore.blobStore.get(members[3].payload.beforeRef.hash).position).toEqual({ x: 30, y: 0 });
 
     api.undo();
     expect(api.queryObject("s1").position).toEqual({ x: 0, y: 0 });
@@ -405,7 +406,9 @@ describe("撤销语义三分（场景推演）", () => {
 
     // 对端并发操作插入在超分子成员之间（时间标记 125 介于 mov1 与 mov2 之间）
     await createStaticStroke(bob.api, "b1", [{ x: 500, y: 500 }, { x: 510, y: 500 }]);
-    await alice.api.applyRemoteOperations(bob.boardCore.operationLog.toArray());
+    await alice.api.applyRemoteOperations(bob.boardCore.operationLog.toArray(), {
+      blobs: bob.boardCore.blobStore.entries(),
+    });
 
     dragOnce(alice.api, "s1", { x: 80, y: 0 }, "S");
     await alice.api.commitObjects(["s1"], { supraKey: "S" });
@@ -505,6 +508,15 @@ describe("恢复重建与旧日志兼容", () => {
   });
 
   test("旧日志（无 molId/supraId/discard 字段）读取为即时分子形态", async () => {
+    const legacySnapshot = {
+      type: "StrokeObject",
+      id: "o1",
+      position: { x: 0, y: 0 },
+      transform: { a: 1, b: 0, c: 0, d: 1 },
+      property: {},
+      data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+    };
+    const legacyRef = summarizeSnapshotRef(legacySnapshot);
     const legacyRecords = [
       {
         id: "alice/op-1",
@@ -518,7 +530,7 @@ describe("恢复重建与旧日志兼容", () => {
         payload: {
           chunkId: "1",
           objectId: "o1",
-          data: { type: "StrokeObject", id: "o1", position: { x: 0, y: 0 }, transform: { a: 1, b: 0, c: 0, d: 1 }, property: {}, data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] } },
+          ref: legacyRef,
           layerStackSnapshot: ["o1"],
         },
       },

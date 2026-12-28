@@ -469,6 +469,8 @@ describe("网络协调器", () => {
     try {
       // a 直接向本端日志追加未知对象类型的 add-object 记录（模拟新版本写入的载荷）：
       // 校验只看载荷结构不查对象类型表，记录合法入日志并广播
+      const futureData = { type: "FutureObject", id: "a/future-1" };
+      const futureRef = a.boardCore.blobStore.put(futureData);
       a.boardCore.operationLog.append(
         createAddObjectOperation({
           id: "a/op-1",
@@ -477,7 +479,7 @@ describe("网络协调器", () => {
           parentId: null,
           chunkId: "1",
           objectId: "a/future-1",
-          data: { type: "FutureObject", id: "a/future-1" },
+          ref: futureRef,
         }),
       );
 
@@ -524,11 +526,12 @@ describe("网络协调器", () => {
     const raw1 = await connectRawClient(server.port, "room-1", "x");
     const raw2 = await connectRawClient(server.port, "room-2", "x");
 
-    raw1.send({ type: "records", records: [op1] });
+    const remoteBlobs = Object.fromEntries(remote.boardCore.blobStore.entries());
+    raw1.send({ type: "records", records: [op1], blobs: remoteBlobs });
     await until(() => shared.boardCore.operationLog.has("x/op-1"), "通道一接入 op-1");
-    raw2.send({ type: "records", records: [op1, op2] });
+    raw2.send({ type: "records", records: [op1, op2], blobs: remoteBlobs });
     await until(() => shared.boardCore.operationLog.has("x/op-2"), "通道二接入 op-2");
-    raw2.send({ type: "records", records: [op1, op2] });
+    raw2.send({ type: "records", records: [op1, op2], blobs: remoteBlobs });
 
     expect(logIds(shared.boardCore)).toEqual(["x/op-1", "x/op-2"]);
     expect(second.pendingCount).toBe(0);
@@ -591,12 +594,13 @@ describe("网络协调器", () => {
     await createStroke(x.api, "x/2", 20);
     const [op1, op2] = x.boardCore.operationLog.toJSON();
 
+    const xBlobs = Object.fromEntries(x.boardCore.blobStore.entries());
     const raw = await connectRawClient(server.port, "board-1", "x");
-    raw.send({ type: "records", records: [op2] });
+    raw.send({ type: "records", records: [op2], blobs: xBlobs });
     await until(() => a.coordinator.pendingCount === 1, "op-2 入缓冲");
     expect(a.boardCore.getObjectById("x/2")).toBeUndefined();
 
-    raw.send({ type: "records", records: [op1] });
+    raw.send({ type: "records", records: [op1], blobs: xBlobs });
     await until(
       () =>
         a.boardCore.getObjectById("x/1") != null &&
@@ -1574,7 +1578,7 @@ describe("网络协调器", () => {
       .at(-1);
     for (const end of [a, b]) {
       expect(end.boardCore.getObjectById("a/first").position.x)
-        .toBe(winningModify.payload.after.position.x);
+        .toBe(a.boardCore.blobStore.get(winningModify.payload.afterRef.hash).position.x);
     }
 
     await Promise.all([a.coordinator.close(), b.coordinator.close()]);
@@ -2020,7 +2024,9 @@ describe("网络协调器", () => {
     const a = createEnd("a");
     const b = createEnd("b");
     await createStroke(a.api, "a/base");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     await b.api.createGroup();
 
     // A 继续在 main 组作画：B 只收日志不物化
@@ -2034,6 +2040,7 @@ describe("网络协调器", () => {
       onReject: (error, record) => rejections.push({ error, record }),
     });
     try {
+      b.boardCore.blobStore.ingestObjectMap(a.boardCore.blobStore.entries());
       await ingestor.ingest(addRecords);
       expect(b.boardCore.getObjectById("a/new")).toBeUndefined();
 
@@ -2044,6 +2051,7 @@ describe("网络协调器", () => {
       const idsAfterAdd = new Set(b.boardCore.operationLog.toJSON().map((r) => r.id));
       const modifyRecords = a.boardCore.operationLog.toJSON().filter((r) => !idsAfterAdd.has(r.id));
 
+      b.boardCore.blobStore.ingestObjectMap(a.boardCore.blobStore.entries());
       await expect(ingestor.ingest(modifyRecords)).resolves.toEqual({
         applied: modifyRecords.length,
         pending: 0,
@@ -2147,7 +2155,8 @@ describe("网络协调器", () => {
     expect(a.coordinator.pendingCount).toBe(1);
     expect(a.boardCore.operationLog.has(branch.id)).toBe(false);
 
-    raw.send({ type: "records", records: [target] });
+    const targetBlobs = Object.fromEntries(targetEnd.boardCore.blobStore.entries());
+    raw.send({ type: "records", records: [target], blobs: targetBlobs });
     await until(
       () => a.boardCore.operationLog.has(target.id) && a.boardCore.operationLog.has(branch.id),
       "目标到达后接入 branch",

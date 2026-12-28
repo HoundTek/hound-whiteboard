@@ -59,7 +59,9 @@ describe("日志重放自愈（效果层分歧修复）", () => {
     A.api.endSupra("S");
 
     // B 全量应用 = f(日志) 参照；无分歧时两端校验和相等
-    await B.api.applyRemoteOperations(A.boardCore.operationLog.toJSON());
+    await B.api.applyRemoteOperations(A.boardCore.operationLog.toJSON(), {
+      blobs: A.boardCore.blobStore.entries(),
+    });
     const wantHash = B.api.queryStateHash();
     expect(A.api.queryStateHash()).toBe(wantHash);
 
@@ -185,7 +187,9 @@ describe("日志重放自愈（效果层分歧修复）", () => {
     const B = createEnd("b");
     await createStaticStroke(A.api, "a/1");
     await A.api.deleteObjects(["a/1"]);
-    await B.api.applyRemoteOperations(A.boardCore.operationLog.toJSON());
+    await B.api.applyRemoteOperations(A.boardCore.operationLog.toJSON(), {
+      blobs: A.boardCore.blobStore.entries(),
+    });
     const wantHash = B.api.queryStateHash();
     expect(A.api.queryStateHash()).toBe(wantHash);
 
@@ -243,8 +247,8 @@ describe("日志重放自愈（效果层分歧修复）", () => {
     const modify = A.boardCore.operationLog.toJSON().find(
       (record) => record.type === "modify-object",
     );
-    expect(modify.payload.before.data.points).toHaveLength(2);
-    expect(modify.payload.after.data.points).toHaveLength(3);
+    expect(A.boardCore.blobStore.get(modify.payload.beforeRef.hash).data.points).toHaveLength(2);
+    expect(A.boardCore.blobStore.get(modify.payload.afterRef.hash).data.points).toHaveLength(3);
   });
 
   test("无修改的命名选择不妨碍其它对象修复且保留持有", async () => {
@@ -336,7 +340,9 @@ describe("历史校验和（驻留无关）", () => {
     const A = createEnd("a");
     const B = createEnd("b");
     await createStaticStroke(A.api, "a/1");
-    await B.api.applyRemoteOperations(A.boardCore.operationLog.toJSON());
+    await B.api.applyRemoteOperations(A.boardCore.operationLog.toJSON(), {
+      blobs: A.boardCore.blobStore.entries(),
+    });
     expect(A.api.queryHistoryHash()).toBe(B.api.queryHistoryHash());
 
     // 对象实例离场（驻留变化）不影响历史校验和

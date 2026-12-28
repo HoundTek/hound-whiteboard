@@ -103,7 +103,8 @@ describe("发射管线", () => {
       layerStackSnapshot: ["obj-1"],
     });
     expect(modify.type).toBe("modify-object");
-    expect(modify.payload.before).toEqual({ x: 0 });
+    expect(committer.blobStore.get(modify.payload.beforeRef.hash)).toEqual({ x: 0 });
+    expect(committer.blobStore.get(modify.payload.afterRef.hash)).toEqual({ x: 1 });
     expect(committer.commitDelete({ chunkId: "1", objectId: "obj-1", data: { id: "obj-1" }, chunks: [] }).type).toBe("delete-object");
     expect(committer.commitChoose({ chunkId: "1", objectId: "obj-2" }).type).toBe("choose-object");
     expect(committer.commitUnchoose({ chunkId: "1", objectId: "obj-3" }).type).toBe("unchoose-object");

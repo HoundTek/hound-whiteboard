@@ -283,7 +283,7 @@ async function cmdExport(flags) {
  * @returns {Promise<void>}
  *
  * @description
- * 离线建板操作，不接 daemon；校验 zip 内 board.json 与 formatVersion 后平铺解压。
+ * 离线建板操作，不接 daemon；校验 zip 内存在合法 board.json 后平铺解压。
  */
 async function cmdImport(args, flags) {
   const zipFile = args[0];

@@ -84,7 +84,9 @@ describe("DerivedBoardProjection 层序", () => {
     const b = createEnd("b");
     await createStroke(a.api, "x");
     await createStroke(a.api, "y");
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON());
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON(), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
 
     const projection = new DerivedBoardProjection({ width: 800, height: 600 });
     projection.rebuild(activeRecords(a.boardCore));
@@ -95,14 +97,18 @@ describe("DerivedBoardProjection 层序", () => {
     apiMove(a.api, "x", 1000);
     await a.api.commitObjects(["x"]);
     const delta = a.boardCore.operationLog.toJSON().slice(deltaStart);
-    await b.api.applyRemoteOperations(delta);
+    await b.api.applyRemoteOperations(delta, {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     projection.rebuild(activeRecords(a.boardCore));
     expect(graphSignatures(projection)).toEqual(graphSignatures(b.boardCore));
 
     const before = activeRecords(a.boardCore);
     const undoStart = a.boardCore.operationLog.size;
     a.api.undo();
-    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON().slice(undoStart));
+    await b.api.applyRemoteOperations(a.boardCore.operationLog.toJSON().slice(undoStart), {
+      blobs: a.boardCore.blobStore.entries(),
+    });
     const after = activeRecords(a.boardCore);
     let diverge = 0;
     while (before[diverge]?.id === after[diverge]?.id) diverge += 1;

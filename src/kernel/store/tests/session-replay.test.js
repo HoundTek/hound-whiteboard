@@ -195,31 +195,31 @@ describe("会话录制回放一致性", () => {
 
     await createStaticStroke(apiB, "b/base", 100);
     const base = b.operationLog.get("b/op-1");
-    await apiA.applyRemoteOperations([base]);
+    await apiA.applyRemoteOperations([base], { blobs: b.blobStore.entries() });
     const feature = await apiA.branchFromVersion(base.id);
     const branch = a.operationLog.get(feature.branchId);
-    await apiB.applyRemoteOperations([branch]);
+    await apiB.applyRemoteOperations([branch], { blobs: a.blobStore.entries() });
 
     await createStaticStroke(apiA, "a/left", 200);
     await createStaticStroke(apiB, "b/right", 300);
     const left = a.operationLog.get("a/op-2");
     const right = b.operationLog.get("b/op-2");
-    await apiA.applyRemoteOperations([right]);
-    await apiB.applyRemoteOperations([left]);
+    await apiA.applyRemoteOperations([right], { blobs: b.blobStore.entries() });
+    await apiB.applyRemoteOperations([left], { blobs: a.blobStore.entries() });
     expect(apiA.queryHistory().writeParentIds).toEqual([left.id, right.id].sort());
 
     const successor = await apiA.branchFromVersion(left.id);
     const successorBranch = a.operationLog.get(successor.branchId);
-    await apiB.applyRemoteOperations([successorBranch]);
+    await apiB.applyRemoteOperations([successorBranch], { blobs: a.blobStore.entries() });
     await createStaticStroke(apiA, "a/successor-left", 400);
     await createStaticStroke(apiB, "b/successor-right", 500);
     const successorLeft = a.operationLog.get("a/op-4");
     const successorRight = b.operationLog.get("b/op-3");
-    await apiA.applyRemoteOperations([successorRight]);
-    await apiB.applyRemoteOperations([successorLeft]);
+    await apiA.applyRemoteOperations([successorRight], { blobs: b.blobStore.entries() });
+    await apiB.applyRemoteOperations([successorLeft], { blobs: a.blobStore.entries() });
     const mergeResult = await apiA.mergeVersions([successorRight.id]);
     const merge = a.operationLog.get(mergeResult.mergeId);
-    await apiB.applyRemoteOperations([merge]);
+    await apiB.applyRemoteOperations([merge], { blobs: a.blobStore.entries() });
     await journaler.flush();
     await journaler.detach();
 

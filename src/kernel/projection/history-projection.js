@@ -203,7 +203,12 @@ class HistoryProjection {
   #includeLayerDependencies(objectIds, baseProjection, records, spatialIndex) {
     const snapshots = [];
     for (const record of records) {
-      snapshots.push(record.payload?.data, record.payload?.before, record.payload?.after);
+      snapshots.push(
+        record.payload?.ref,
+        record.payload?.beforeRef,
+        record.payload?.afterRef,
+        record.payload?.restoreRef,
+      );
       if (record.type === OPERATION_TYPES.UNDO || record.type === OPERATION_TYPES.REDO) {
         const undo = record.type === OPERATION_TYPES.UNDO
           ? record
@@ -211,7 +216,12 @@ class HistoryProjection {
         if (undo) {
           for (const targetId of getUndoTargetOperationIds(undo, this.#log)) {
             const target = this.#log.get(targetId);
-            snapshots.push(target?.payload?.data, target?.payload?.before, target?.payload?.after);
+            snapshots.push(
+              target?.payload?.ref,
+              target?.payload?.beforeRef,
+              target?.payload?.afterRef,
+              target?.payload?.restoreRef,
+            );
           }
         }
       }
@@ -236,7 +246,7 @@ class HistoryProjection {
       for (const chunkId of covered) {
         for (const objectId of spatialIndex.query(chunkId, rect)) {
           if (objectIds.has(objectId)) continue;
-          const otherRect = getSerializedObjectWorldRect(baseProjection.getObject(objectId).data);
+          const otherRect = getSerializedObjectWorldRect(baseProjection.getObject(objectId).ref);
           if (otherRect && intersectsRanges(rect, otherRect)) objectIds.add(objectId);
         }
       }
@@ -398,7 +408,7 @@ class HistoryProjection {
     const projection = new DerivedBoardProjection({
       width: this.#width,
       height: this.#height,
-      getSnapshot: (objectId) => this.#analysisForObject(objectId, operationSet, workBySource).data,
+      getSnapshot: (objectId) => this.#analysisForObject(objectId, operationSet, workBySource).ref,
     });
     projection.rebuild(records);
     return projection.getGraph(chunkId);
@@ -543,8 +553,13 @@ class HistoryProjection {
     const ids = new Set();
     if (typeof record.payload?.objectId === "string") ids.add(record.payload.objectId);
     if (record.type === OPERATION_TYPES.RESTORE_VERSION) {
-      for (const data of record.payload.snapshot?.objects ?? []) ids.add(data.id);
-      for (const entry of record.payload.snapshot?.trash ?? []) ids.add(entry.data.id);
+      for (const entry of record.payload.snapshot?.objects ?? []) {
+        if (typeof entry?.id === "string") ids.add(entry.id);
+      }
+      for (const entry of record.payload.snapshot?.trash ?? []) {
+        const id = entry?.id ?? entry?.data?.id;
+        if (typeof id === "string") ids.add(id);
+      }
     }
     if (record.type === OPERATION_TYPES.UNDO || record.type === OPERATION_TYPES.REDO) {
       const undo = record.type === OPERATION_TYPES.UNDO ? record : this.#log.get(record.payload.targetUndoId);
@@ -580,16 +595,21 @@ class HistoryProjection {
       addChunks(record.payload.chunks.before);
       addChunks(record.payload.chunks.after);
     }
-    for (const snapshot of [record.payload?.data, record.payload?.before, record.payload?.after]) {
-      if (!snapshot) continue;
+    for (const refOrSnapshot of [
+      record.payload?.ref,
+      record.payload?.beforeRef,
+      record.payload?.afterRef,
+      record.payload?.restoreRef,
+    ]) {
+      if (!refOrSnapshot) continue;
       try {
-        const rect = getSerializedObjectWorldRect(snapshot);
+        const rect = getSerializedObjectWorldRect(refOrSnapshot);
         if (!rect) continue;
         for (const id of ChunkObjectManager.calculateCoveredChunkIdsForRange(rect, this.#width, this.#height)) {
           ids.add(id);
         }
       } catch {
-        // 非完整对象快照不包含几何时，仅使用显式区块字段
+        // 缺少几何范围时仅使用显式区块字段
       }
     }
     if (record.type === OPERATION_TYPES.RESTORE_VERSION) {

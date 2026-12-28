@@ -98,7 +98,7 @@ async function setupEnds() {
 
 describe("远端回放共驻留", () => {
   test("区块完整卸载后，远端 MODIFY 与层位边仍能落到静态图", async () => {
-    const { coreB, apiB, delta } = await setupEnds();
+    const { coreA, coreB, apiB, delta } = await setupEnds();
     const chunkId = [...coreB.chunkLoaded.entries()].find(
       ([, { chunk }]) => chunk?.objectManager?.staticGraph?.hasNode("a/y"),
     )[0];
@@ -114,7 +114,9 @@ describe("远端回放共驻留", () => {
     expect(chunk.objectManager).toBeUndefined();
     expect(coreB.getObjectById("a/y")).toBeUndefined();
 
-    const { applied } = await apiB.applyRemoteOperations(delta);
+    const { applied } = await apiB.applyRemoteOperations(delta, {
+      blobs: coreA.blobStore.entries(),
+    });
     expect(applied).toBeGreaterThan(0);
     expect(coreB.getObjectById("a/y")).toBeDefined();
     expect(coreB.getObjectById("a/y").property.width).toBe(4);

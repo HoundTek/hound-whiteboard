@@ -6,6 +6,12 @@
  * SPDX-License-Identifier: MIT
  */
 
+import {
+  isValidBlobRef,
+  normalizeBlobRef,
+  summarizeSnapshotRef,
+} from "./blob-store.js";
+
 /**
  * 分子操作类型
  * @typedef {"add-object" | "modify-object" | "delete-object" | "choose-object" | "unchoose-object" | "undo" | "redo" | "close-supra" | "branch-group" | "merge-version" | "restore-version"} OperationType
@@ -248,19 +254,91 @@ function normalizeLayerEdgeChunks(chunks) {
 }
 
 /**
- * 构造增加对象操作记录
+ * 将输入（ObjectBlobRef 或对象快照）归一化为薄引用
+ * @param {*} ref - 显式引用
+ * @param {*} snapshot - 对象快照（缺省 ref 时自动提取）
+ * @returns {import("./blob-store.js").ObjectBlobRef|undefined}
+ * @private
+ */
+function _resolveBlobRef(ref, snapshot) {
+  if (ref !== undefined) {
+    return isValidBlobRef(ref) ? normalizeBlobRef(ref) : ref;
+  }
+  if (snapshot !== null && typeof snapshot === "object" && !Array.isArray(snapshot)) {
+    return summarizeSnapshotRef(snapshot);
+  }
+  return undefined;
+}
+
+/**
+ * 归一化 restore-version 快照为薄引用结构
+ * @param {*} snapshot - 原始快照
+ * @returns {*} 归一化后的薄快照
+ * @private
+ */
+function _normalizeRestoreSnapshot(snapshot) {
+  if (snapshot === null || typeof snapshot !== "object" || Array.isArray(snapshot)) {
+    return snapshot;
+  }
+  const objects = Array.isArray(snapshot.objects)
+    ? snapshot.objects.map((entry) => {
+        if (entry && typeof entry === "object" && entry.ref !== undefined) {
+          return {
+            id: entry.id,
+            ref: isValidBlobRef(entry.ref) ? normalizeBlobRef(entry.ref) : entry.ref,
+          };
+        }
+        if (entry && typeof entry === "object" && typeof entry.id === "string") {
+          return {
+            id: entry.id,
+            ref: summarizeSnapshotRef(entry),
+          };
+        }
+        return entry;
+      })
+    : snapshot.objects;
+  const trash = Array.isArray(snapshot.trash)
+    ? snapshot.trash.map((entry) => {
+        if (entry && typeof entry === "object" && entry.ref !== undefined) {
+          return {
+            id: entry.id,
+            ref: isValidBlobRef(entry.ref) ? normalizeBlobRef(entry.ref) : entry.ref,
+            chunks: normalizeLayerEdgeChunks(entry.chunks) ?? [],
+          };
+        }
+        if (entry && typeof entry === "object" && entry.data && typeof entry.data === "object") {
+          return {
+            id: entry.id ?? entry.data.id,
+            ref: summarizeSnapshotRef(entry.data),
+            chunks: normalizeLayerEdgeChunks(entry.chunks) ?? [],
+          };
+        }
+        return entry;
+      })
+    : snapshot.trash;
+  return {
+    objects,
+    trash,
+    chunkMetadataList: snapshot.chunkMetadataList,
+  };
+}
+
+/**
+ * 构造增加对象操作记录（薄记录：载荷仅含内容寻址 ref 与层位边）
  * @param {Object} fields - 公共属性，同 _buildRecord 的 fields
  * @param {string} fields.chunkId - 区块 id
  * @param {string} fields.objectId - 对象 id
- * @param {Object} fields.data - 对象全量内容（可 JSON 序列化）
- * @param {Array<{chunkId: string, below: Iterable<string>, above: Iterable<string>}>} [fields.chunks] - 提交时刻主体在各覆盖区块的层位边（撤销与层位修复的依据；创建手势物化时主体未入图则省略，重放回退后到者居上）
+ * @param {import("./blob-store.js").ObjectBlobRef} [fields.ref] - 对象快照内容寻址引用
+ * @param {Object} [fields.data] - 对象全量内容（未传 ref 时自动提取薄引用）
+ * @param {Array<{chunkId: string, below: Iterable<string>, above: Iterable<string>}>} [fields.chunks] - 提交时刻主体在各覆盖区块的层位边
  * @returns {OperationRecord} 增加对象操作记录
  */
 function createAddObjectOperation(fields) {
+  const ref = _resolveBlobRef(fields.ref, fields.data);
   return _buildRecord({ ...fields, type: OPERATION_TYPES.ADD_OBJECT }, {
     chunkId: fields.chunkId,
     objectId: fields.objectId,
-    data: fields.data,
+    ref,
     ...(fields.chunks !== undefined
       ? { chunks: normalizeLayerEdgeChunks(fields.chunks) }
       : {}),
@@ -268,21 +346,25 @@ function createAddObjectOperation(fields) {
 }
 
 /**
- * 构造修改对象操作记录
+ * 构造修改对象操作记录（薄记录：载荷仅含 beforeRef / afterRef 与可选层位边）
  * @param {Object} fields - 公共属性，同 _buildRecord 的 fields；properties 承载涉及属性集合
  * @param {string} fields.chunkId - 区块 id
  * @param {string} fields.objectId - 对象 id
- * @param {Object} fields.before - 修改前快照，undo 用前快照回退（可 JSON 序列化）
- * @param {Object} fields.after - 修改后快照，协作用后快照传播（可 JSON 序列化）
- * @param {{before: Array, after: Array}} [fields.chunks] - 修改前后的层位边（仅绕过 AOM 会话直接改静态图且伴随边变更时携带，如擦除回写；手势会话的层位变化由 choose/unchoose 记录承载）
+ * @param {import("./blob-store.js").ObjectBlobRef} [fields.beforeRef] - 修改前快照引用
+ * @param {import("./blob-store.js").ObjectBlobRef} [fields.afterRef] - 修改后快照引用
+ * @param {Object} [fields.before] - 修改前快照（未传 beforeRef 时自动提取薄引用）
+ * @param {Object} [fields.after] - 修改后快照（未传 afterRef 时自动提取薄引用）
+ * @param {{before: Array, after: Array}} [fields.chunks] - 修改前后的层位边
  * @returns {OperationRecord} 修改对象操作记录
  */
 function createModifyObjectOperation(fields) {
+  const beforeRef = _resolveBlobRef(fields.beforeRef, fields.before);
+  const afterRef = _resolveBlobRef(fields.afterRef, fields.after);
   return _buildRecord({ ...fields, type: OPERATION_TYPES.MODIFY_OBJECT }, {
     chunkId: fields.chunkId,
     objectId: fields.objectId,
-    before: fields.before,
-    after: fields.after,
+    beforeRef,
+    afterRef,
     ...(fields.chunks !== undefined
       ? {
           chunks: {
@@ -295,20 +377,22 @@ function createModifyObjectOperation(fields) {
 }
 
 /**
- * 构造删除对象操作记录
- * @description 记录携带对象快照与层位边：接收端凭以重建 trash 条目（撤销删除可恢复），复制的是效果而非重执行。
+ * 构造删除对象操作记录（薄记录：载荷仅含 ref 与层位边）
+ * @description 接收端凭 ref 与层位边重建轻量 trash 指针（撤销删除可从 BlobStore 恢复）。
  * @param {Object} fields - 公共属性，同 _buildRecord 的 fields
  * @param {string} fields.chunkId - 区块 id
  * @param {string} fields.objectId - 对象 id
- * @param {Object} fields.data - 对象序列化快照
+ * @param {import("./blob-store.js").ObjectBlobRef} [fields.ref] - 对象快照引用
+ * @param {Object} [fields.data] - 对象序列化快照（未传 ref 时自动提取薄引用）
  * @param {Array<{chunkId: string, below: Iterable<string>, above: Iterable<string>}>} [fields.chunks] - 层位边（归一化为数组）
  * @returns {OperationRecord} 删除对象操作记录
  */
 function createDeleteObjectOperation(fields) {
+  const ref = _resolveBlobRef(fields.ref, fields.data);
   return _buildRecord({ ...fields, type: OPERATION_TYPES.DELETE_OBJECT }, {
     chunkId: fields.chunkId,
     objectId: fields.objectId,
-    data: fields.data,
+    ref,
     chunks: normalizeLayerEdgeChunks(fields.chunks) ?? [],
   });
 }
@@ -345,13 +429,17 @@ function createChooseObjectOperation(fields) {
  * @returns {OperationRecord} 取消选择操作记录
  */
 function createUnchooseObjectOperation(fields) {
+  const restoreRef =
+    fields.restoreRef !== undefined || fields.restore !== undefined
+      ? _resolveBlobRef(fields.restoreRef, fields.restore)
+      : undefined;
   return _buildRecord({ ...fields, type: OPERATION_TYPES.UNCHOOSE_OBJECT }, {
     chunkId: fields.chunkId,
     objectId: fields.objectId,
     // 命名选择名；匿名选择不记录
     ...(fields.choice !== undefined ? { choice: fields.choice } : {}),
-    // discard 型闭合的还原点：选择前快照（仅 discard 时携带）
-    ...(fields.restore !== undefined ? { restore: fields.restore } : {}),
+    // discard 型闭合的还原点：选择前快照引用（仅 discard 时携带）
+    ...(restoreRef !== undefined ? { restoreRef } : {}),
     ...(fields.chunks !== undefined
       ? { chunks: normalizeLayerEdgeChunks(fields.chunks) }
       : {}),
@@ -417,7 +505,7 @@ function createCloseSupraOperation(fields) {
 function createRestoreVersionOperation(fields) {
   return _buildRecord({ ...fields, type: OPERATION_TYPES.RESTORE_VERSION }, {
     targetVersionId: fields.targetVersionId,
-    snapshot: fields.snapshot,
+    snapshot: _normalizeRestoreSnapshot(fields.snapshot),
   });
 }
 
@@ -596,8 +684,8 @@ function _validatePayload(record, errors) {
     case OPERATION_TYPES.ADD_OBJECT:
       requireString("chunkId");
       requireString("objectId");
-      if (payload.data === undefined) {
-        errors.push("add-object 载荷缺 data");
+      if (!isValidBlobRef(payload.ref)) {
+        errors.push("add-object 载荷缺合法 ref");
       }
       _validateLayerStackSnapshot(payload, errors);
       _validateLayerEdgeChunks(payload.chunks, errors, "add-object");
@@ -605,17 +693,8 @@ function _validatePayload(record, errors) {
     case OPERATION_TYPES.MODIFY_OBJECT:
       requireString("chunkId");
       requireString("objectId");
-      if (payload.before === undefined || payload.after === undefined) {
-        errors.push("modify-object 载荷缺 before/after 快照");
-      } else if (
-        payload.before === null ||
-        typeof payload.before !== "object" ||
-        Array.isArray(payload.before) ||
-        payload.after === null ||
-        typeof payload.after !== "object" ||
-        Array.isArray(payload.after)
-      ) {
-        errors.push("modify-object 载荷的 before/after 必须是对象快照");
+      if (!isValidBlobRef(payload.beforeRef) || !isValidBlobRef(payload.afterRef)) {
+        errors.push("modify-object 载荷缺合法 beforeRef/afterRef");
       }
       _validateLayerStackSnapshot(payload, errors);
       if (payload.chunks !== undefined) {
@@ -630,8 +709,8 @@ function _validatePayload(record, errors) {
     case OPERATION_TYPES.DELETE_OBJECT:
       requireString("chunkId");
       requireString("objectId");
-      if (payload.data === null || typeof payload.data !== "object") {
-        errors.push("delete-object 载荷缺 data 快照");
+      if (!isValidBlobRef(payload.ref)) {
+        errors.push("delete-object 载荷缺合法 ref");
       }
       if (!Array.isArray(payload.chunks)) {
         errors.push("delete-object 载荷缺 chunks 层位边");
@@ -648,6 +727,13 @@ function _validatePayload(record, errors) {
         typeof payload.choice !== "string"
       ) {
         errors.push(`${type} 载荷的 choice 必须是字符串`);
+      }
+      if (
+        type === OPERATION_TYPES.UNCHOOSE_OBJECT &&
+        payload.restoreRef !== undefined &&
+        !isValidBlobRef(payload.restoreRef)
+      ) {
+        errors.push("unchoose-object 载荷的 restoreRef 非法");
       }
       _validateLayerEdgeChunks(payload.chunks, errors, type);
       break;
@@ -685,8 +771,24 @@ function _validatePayload(record, errors) {
       if (payload.snapshot === null || typeof payload.snapshot !== "object" || Array.isArray(payload.snapshot)) {
         errors.push("restore-version 载荷的 snapshot 必须是完整对象快照");
       } else {
-        if (!Array.isArray(payload.snapshot.objects)) errors.push("restore-version 快照缺 objects 数组");
-        if (!Array.isArray(payload.snapshot.trash)) errors.push("restore-version 快照缺 trash 数组");
+        if (!Array.isArray(payload.snapshot.objects)) {
+          errors.push("restore-version 快照缺 objects 数组");
+        } else if (
+          payload.snapshot.objects.some(
+            (entry) => !entry || typeof entry.id !== "string" || !isValidBlobRef(entry.ref),
+          )
+        ) {
+          errors.push("restore-version 快照的 objects 条目须含 id 与合法 ref");
+        }
+        if (!Array.isArray(payload.snapshot.trash)) {
+          errors.push("restore-version 快照缺 trash 数组");
+        } else if (
+          payload.snapshot.trash.some(
+            (entry) => !entry || typeof entry.id !== "string" || !isValidBlobRef(entry.ref),
+          )
+        ) {
+          errors.push("restore-version 快照的 trash 条目须含 id 与合法 ref");
+        }
         if (!Array.isArray(payload.snapshot.chunkMetadataList)) {
           errors.push("restore-version 快照缺 chunkMetadataList 数组");
         }
@@ -768,6 +870,40 @@ function normalizeOperationRecord(record) {
   };
 }
 
+/**
+ * 收集单条薄操作记录引用的全部内容寻址 blob 哈希
+ * @param {OperationRecord} record - 操作记录
+ * @returns {Set<string>} 引用的哈希集合
+ */
+function collectRecordBlobHashes(record) {
+  const hashes = new Set();
+  const payload = record?.payload;
+  if (!payload || typeof payload !== "object") return hashes;
+  const addRef = (ref) => {
+    if (ref && typeof ref.hash === "string") hashes.add(ref.hash);
+  };
+  switch (record.type) {
+    case OPERATION_TYPES.ADD_OBJECT:
+    case OPERATION_TYPES.DELETE_OBJECT:
+      addRef(payload.ref);
+      break;
+    case OPERATION_TYPES.MODIFY_OBJECT:
+      addRef(payload.beforeRef);
+      addRef(payload.afterRef);
+      break;
+    case OPERATION_TYPES.UNCHOOSE_OBJECT:
+      addRef(payload.restoreRef);
+      break;
+    case OPERATION_TYPES.RESTORE_VERSION:
+      for (const entry of payload.snapshot?.objects ?? []) addRef(entry?.ref);
+      for (const entry of payload.snapshot?.trash ?? []) addRef(entry?.ref);
+      break;
+    default:
+      break;
+  }
+  return hashes;
+}
+
 export {
   OPERATION_TYPES,
   WHITEBOARD_OPERATION_TYPES,
@@ -795,4 +931,5 @@ export {
   validateOperation,
   normalizeOperationRecord,
   normalizeLayerEdgeChunks,
+  collectRecordBlobHashes,
 };

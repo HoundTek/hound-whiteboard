@@ -148,7 +148,9 @@ function createVirtualSyncNetwork(options = {}) {
     const delay = resolveDelay(spec, from.source, to.source, record);
     schedule(now + delay, async () => {
       if (to.boardCore.operationLog.has(record.id)) return;
-      await to.api.applyRemoteOperations([record]);
+      await to.api.applyRemoteOperations([record], {
+        blobs: from.boardCore.blobStore.entries(),
+      });
     });
   };
 
@@ -243,14 +245,17 @@ function createVirtualSyncNetwork(options = {}) {
     seeding = true;
     try {
       for (const [source, action] of steps) {
-        await action(requirePeer(source));
+        const sender = requirePeer(source);
+        await action(sender);
         const records = seedBuffer.splice(0);
         for (const target of peerMap.values()) {
           const missing = records.filter(
             (record) => !target.boardCore.operationLog.has(record.id),
           );
           if (missing.length > 0) {
-            await target.api.applyRemoteOperations(missing);
+            await target.api.applyRemoteOperations(missing, {
+              blobs: sender.boardCore.blobStore.entries(),
+            });
           }
         }
       }

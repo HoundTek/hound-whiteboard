@@ -185,8 +185,9 @@ describe("hit commit 边界", () => {
     expect(add.type).toBe("add-object");
     expect(add.payload.objectId).toBe("s1");
     expect(add.payload.chunkId).not.toBe("");
-    expect(add.payload.data.type).toBe("StrokeObject");
-    expect(add.payload.data.data.points).toHaveLength(5);
+    const addData = boardCore.blobStore.get(add.payload.ref.hash);
+    expect(addData.type).toBe("StrokeObject");
+    expect(addData.data.points).toHaveLength(5);
     // 提交时刻的层位边随记录落位（新对象入图，无边但有归属区块条目）
     expect(add.payload.chunks).toBeDefined();
     expect(
@@ -217,8 +218,8 @@ describe("hit commit 边界", () => {
       "close-supra",
     ]);
     const [, , modify] = boardCore.operationLog.toArray();
-    expect(modify.payload.before.position).toEqual({ x: 0, y: 0 });
-    expect(modify.payload.after.position).toEqual({ x: 50, y: 50 });
+    expect(boardCore.blobStore.get(modify.payload.beforeRef.hash).position).toEqual({ x: 0, y: 0 });
+    expect(boardCore.blobStore.get(modify.payload.afterRef.hash).position).toEqual({ x: 50, y: 50 });
     expect(modify.properties).toContain("position");
     // modify+unchoose 同属内部匿名超分子
     expect(modify.supraId).toMatch(/^core\/supra-\d+$/);
@@ -254,7 +255,7 @@ describe("hit commit 边界", () => {
       "close-supra",
     ]);
     const [, , modify] = boardCore.operationLog.toArray();
-    expect(modify.payload.before.position).toEqual({ x: 0, y: 0 });
+    expect(boardCore.blobStore.get(modify.payload.beforeRef.hash).position).toEqual({ x: 0, y: 0 });
   });
 
   test("选择后未修改直接提交，只产生取消选择", async () => {
@@ -349,8 +350,8 @@ describe("hit commit 边界", () => {
     const records = boardCore.operationLog.toArray();
     expect(recordTypes(boardCore)).toEqual(["add-object", "modify-object"]);
     const [, modify] = records;
-    expect(modify.payload.before.data.points).toHaveLength(5);
-    expect(modify.payload.after.data.points).toHaveLength(4);
+    expect(boardCore.blobStore.get(modify.payload.beforeRef.hash).data.points).toHaveLength(5);
+    expect(boardCore.blobStore.get(modify.payload.afterRef.hash).data.points).toHaveLength(4);
     expect(modify.supraOpId).toBeNull();
     expect(modify.supraId).toMatch(/^core\/supra-\d+$/);
   });

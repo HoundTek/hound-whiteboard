@@ -199,6 +199,9 @@ function createRelayServer(options = {}) {
           type: "records",
           source: ws.source,
           records: message.records,
+          ...(message.blobs && typeof message.blobs === "object" && !Array.isArray(message.blobs)
+            ? { blobs: message.blobs }
+            : {}),
         });
         return;
       case "aom":
@@ -247,6 +250,9 @@ function createRelayServer(options = {}) {
           type: "respond-init",
           source: ws.source,
           records: message.records,
+          ...(message.blobs && typeof message.blobs === "object" && !Array.isArray(message.blobs)
+            ? { blobs: message.blobs }
+            : {}),
           ...(Array.isArray(message.openMols)
             ? { openMols: message.openMols }
             : {}),

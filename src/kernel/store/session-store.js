@@ -1,6 +1,6 @@
 /**
  * @file 会话存储
- * @description 白板会话的存储布局语义：板元数据、对象快照、trash 留存与操作日志段文件的读写编排，仅依赖注入的 SessionDriver。
+ * @description 类 Git 白板会话存储布局语义：板配置、不可变内容寻址 blobs、薄操作日志流、per-source 元数据、区块物化索引与轻量 trash 指针的读写编排，仅依赖注入的 SessionDriver。
  * @module kernel/store/session-store
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
@@ -23,30 +23,28 @@
  */
 
 import { parseOperationId } from "../hit/operation.js";
-
-/** 板文件格式版本 */
-const FORMAT_VERSION = 1;
+import { isValidBlobHash } from "../hit/blob-store.js";
 
 /** 板元数据文件名 */
 const BOARD_META_FILE = "board.json";
 
-/** 活动对象目录名 */
-const OBJECTS_DIR = "objects";
-
-/** trash 目录名 */
-const TRASH_DIR = "trash";
-
-/** 操作日志目录名 */
+/** 仓库本体目录名 */
 const HIT_DIR = "hit";
 
+/** 内容寻址对象快照目录名 */
+const HIT_BLOBS_DIR = "hit/blobs";
+
+/** 薄操作日志流目录名 */
+const HIT_LOGS_DIR = "hit/logs";
+
 /** per-source 元数据目录名 */
-const META_DIR = "meta";
+const HIT_META_DIR = "hit/meta";
 
-/** 区块元数据目录名 */
+/** trash 轻量指针目录名 */
+const TRASH_DIR = "trash";
+
+/** 区块物化索引目录名 */
 const CHUNKS_DIR = "chunks";
-
-/** 类型索引扫描的每批文件数（限制峰值内存） */
-const OBJECT_INDEX_BATCH_SIZE = 64;
 
 /** 日志段文件名前缀 */
 const SEGMENT_PREFIX = "seg-";
@@ -61,9 +59,6 @@ const SEGMENT_SEQ_WIDTH = 6;
  * 对象 id 编码为文件名
  * @param {string} objectId - 对象 id
  * @returns {string} 文件名（含 .json 后缀）
- *
- * @description
- * 对象 id 含「/」（如 demo/1），需编码后方可作为文件名单段使用。
  */
 function encodeObjectFileName(objectId) {
   return `${encodeURIComponent(objectId)}.json`;
@@ -117,9 +112,6 @@ function parseSegmentSeq(fileName) {
  * 来源标识编码为流目录名
  * @param {string} source - 记录来源
  * @returns {string} 目录名
- *
- * @description
- * source 可能含路径不安全字符，编码后方可作为目录名单段使用。
  */
 function encodeSourceDirName(source) {
   return encodeURIComponent(source);
@@ -158,9 +150,6 @@ function parseJson(content) {
  * @param {Object|null} boardMeta - board.json 内容
  * @param {Object<string, Object>} sourceMeta - 来源到分片的映射
  * @returns {Object|null} 归并后的板元数据
- *
- * @description
- * 计数表按 key 并入（分片覆盖板级同名 key），lastTime 取全源最大值。
  */
 function mergeSourceMeta(boardMeta, sourceMeta) {
   if (boardMeta === null && Object.keys(sourceMeta).length === 0) return null;
@@ -189,14 +178,28 @@ function mergeSourceMeta(boardMeta, sourceMeta) {
  * @returns {Object} 会话存储操作面
  *
  * @description
- * 布局：board.json（板级元数据，创建时写一次后只读）、meta/{source}.json（per-source 元数据分片）、
- * objects/{id}.json（活动对象快照）、trash/{id}.json（trash 条目，含层位边）、
- * chunks/{chunkId}.json（区块层叠图与覆盖索引）、
- * hit/{source}/seg-{NNNNNN}.jsonl（per-source 操作日志流，一行一条记录，各写端只写自己的流）。
+ * 类 Git 布局：
+ * - board.json：板级配置（boardConfig），创建后只读，不带版本号包袱
+ * - hit/blobs/{aa}/{hash}.json：不可变内容寻址对象快照（唯一数据源）
+ * - hit/logs/{source}/seg-{NNNNNN}.jsonl：per-source 薄操作日志流
+ * - hit/meta/{source}.json：per-source 计数与时间水位
+ * - chunks/{chunkId}.json：区块物化索引（tierGraph / objectCoverIndex / objectTypes / objectHashes）
+ * - trash/{id}.json：轻量 trash 指针（{ id, ref, chunks }）
  */
 function createSessionStore(driver) {
-  /** @type {Set<string>} 已建好的日志流目录（本实例内避免重复 mkdir） */
-  const knownSegmentDirs = new Set();
+  /** @type {Set<string>} 已建好的目录（本实例内避免重复 mkdir） */
+  const knownDirs = new Set();
+
+  /**
+   * 确保相对目录已创建
+   * @param {string} dir - 相对目录路径
+   * @returns {Promise<void>}
+   */
+  const ensureDir = async (dir) => {
+    if (knownDirs.has(dir)) return;
+    await driver.mkdir(dir);
+    knownDirs.add(dir);
+  };
 
   /**
    * 读取目录下全部段文件的记录
@@ -223,58 +226,25 @@ function createSessionStore(driver) {
       segments.length === 0 ? 0 : segments[segments.length - 1].seq + 1;
     return { records, nextSeq };
   };
+
   /**
-   * 读取目录下全部对象数据
+   * 读取目录下全部 JSON 文件
    * @param {string} dir - 目录相对路径
-   * @returns {Promise<Object[]>} 对象数据数组（跳过缺失与损坏文件）
+   * @returns {Promise<Object[]>}
    */
-  const readAllObjectsIn = async (dir) => {
+  const readAllJsonIn = async (dir) => {
     const entries = await driver.ls(dir);
     const files = entries
       .filter((entry) => entry.isFile)
       .map((entry) => entry.name)
       .filter((name) => decodeObjectFileName(name) !== null);
-    const objects = await Promise.all(
+    const items = await Promise.all(
       files.map(async (name) => {
         const data = parseJson(await driver.read(`${dir}/${name}`));
         return data && typeof data === "object" ? data : null;
       }),
     );
-    return objects.filter((data) => data !== null);
-  };
-
-  /**
-   * 读取目录下全部对象的 id 与类型
-   * @param {string} dir - 目录相对路径
-   * @returns {Promise<Array<{id: string, type: string|null}>>} 类型索引（跳过缺失与损坏文件）
-   *
-   * @description
-   * 分批解析对象文件，只保留 id/type，避免一次性持有全部对象数据；
-   * 供部分驻留的 owner 在不加载对象实例的情况下回答对象清单。
-   */
-  const readObjectTypeIndexIn = async (dir) => {
-    const entries = await driver.ls(dir);
-    const files = entries
-      .filter((entry) => entry.isFile)
-      .map((entry) => entry.name)
-      .filter((name) => decodeObjectFileName(name) !== null);
-    const index = [];
-    for (let offset = 0; offset < files.length; offset += OBJECT_INDEX_BATCH_SIZE) {
-      const batch = files.slice(offset, offset + OBJECT_INDEX_BATCH_SIZE);
-      const items = await Promise.all(
-        batch.map(async (name) => {
-          const data = parseJson(await driver.read(`${dir}/${name}`));
-          if (!data || typeof data !== "object") return null;
-          if (typeof data.id !== "string" || data.id === "") return null;
-          return {
-            id: data.id,
-            type: typeof data.type === "string" ? data.type : null,
-          };
-        }),
-      );
-      index.push(...items.filter((item) => item !== null));
-    }
-    return index;
+    return items.filter((data) => data !== null);
   };
 
   /**
@@ -302,31 +272,26 @@ function createSessionStore(driver) {
 
     /**
      * 创建白板目录骨架
-     * @param {Object} [meta={}] - 初始板元数据（并入骨架）
+     * @param {Object} [meta={}] - 初始板配置（并入 board.json）
      * @returns {Promise<boolean>} 是否成功
-     *
-     * @description
-     * 幂等：目录与元数据文件已存在时不覆盖已有元数据。
      */
     async create(meta = {}) {
       if (await driver.exists(BOARD_META_FILE)) return true;
       const dirsReady = await Promise.all([
-        driver.mkdir(OBJECTS_DIR),
-        driver.mkdir(TRASH_DIR),
         driver.mkdir(HIT_DIR),
-        driver.mkdir(META_DIR),
+        driver.mkdir(HIT_BLOBS_DIR),
+        driver.mkdir(HIT_LOGS_DIR),
+        driver.mkdir(HIT_META_DIR),
+        driver.mkdir(TRASH_DIR),
         driver.mkdir(CHUNKS_DIR),
       ]);
       if (!dirsReady.every(Boolean)) return false;
-      return driver.write(
-        BOARD_META_FILE,
-        JSON.stringify({ formatVersion: FORMAT_VERSION, ...meta }),
-      );
+      return driver.write(BOARD_META_FILE, JSON.stringify({ ...meta }));
     },
 
     /**
-     * 读取板元数据
-     * @returns {Promise<Object|null>} 板元数据，缺失或损坏时为 null
+     * 读取板配置
+     * @returns {Promise<Object|null>} 板配置，缺失或损坏时为 null
      */
     async readMeta() {
       const meta = parseJson(await driver.read(BOARD_META_FILE));
@@ -334,37 +299,27 @@ function createSessionStore(driver) {
     },
 
     /**
-     * 重写板元数据
-     * @param {Object} meta - 板元数据
+     * 重写板配置
+     * @param {Object} meta - 板配置
      * @returns {Promise<boolean>} 是否成功
      */
     async writeMeta(meta) {
       if (!meta || typeof meta !== "object") return false;
-      return driver.write(
-        BOARD_META_FILE,
-        JSON.stringify({ formatVersion: FORMAT_VERSION, ...meta }),
-      );
+      return driver.write(BOARD_META_FILE, JSON.stringify({ ...meta }));
     },
 
     /**
-     * 写入某来源的元数据分片（per-source，原子写）
+     * 写入某来源的元数据分片（hit/meta/{source}.json，原子写）
      * @param {string} source - 来源标识
      * @param {Object} meta - 元数据分片（lastTime 与本端 id 计数）
      * @returns {Promise<boolean>} 是否成功
-     *
-     * @description
-     * 各写端只写自己的分片（布局 v2：board.json 创建时写一次后只读，
-     * 计数与时间水位随 source 分片，多写者零冲突）。
      */
     async writeSourceMeta(source, meta) {
       if (typeof source !== "string" || source === "") return false;
       if (!meta || typeof meta !== "object") return false;
-      if (!knownSegmentDirs.has(META_DIR)) {
-        await driver.mkdir(META_DIR);
-        knownSegmentDirs.add(META_DIR);
-      }
+      await ensureDir(HIT_META_DIR);
       return atomicWrite(
-        `${META_DIR}/${encodeSourceDirName(source)}.json`,
+        `${HIT_META_DIR}/${encodeSourceDirName(source)}.json`,
         JSON.stringify(meta),
       );
     },
@@ -374,29 +329,81 @@ function createSessionStore(driver) {
      * @returns {Promise<Object<string, Object>>} 来源到分片的映射（损坏文件跳过）
      */
     async readAllSourceMeta() {
-      const entries = await driver.ls(META_DIR);
+      const entries = await driver.ls(HIT_META_DIR);
       const out = {};
       for (const entry of entries) {
         if (!entry.isFile || !entry.name.endsWith(".json")) continue;
         const source = decodeSourceDirName(entry.name.slice(0, -".json".length));
         if (source === null) continue;
-        const meta = parseJson(await driver.read(`${META_DIR}/${entry.name}`));
+        const meta = parseJson(await driver.read(`${HIT_META_DIR}/${entry.name}`));
         if (meta && typeof meta === "object") out[source] = meta;
       }
       return out;
     },
 
     /**
-     * 追加一段操作日志段（per-source 流）
-     * @param {string} source - 记录来源（决定流目录，各写端只写自己的流）
-     * @param {number} seq - 期望的流内段序号（已占用时递增到空位，自愈多写者时序差）
+     * 写入不可变内容寻址对象快照（hit/blobs/{aa}/{hash}.json，幂等原子写）
+     * @param {string} hash - 64 位小写十六进制哈希
+     * @param {Object} data - 对象序列化快照
+     * @returns {Promise<boolean>} 是否成功
+     */
+    async writeBlob(hash, data) {
+      if (!isValidBlobHash(hash) || !data || typeof data !== "object") {
+        return false;
+      }
+      const bucketDir = `${HIT_BLOBS_DIR}/${hash.slice(0, 2)}`;
+      const rel = `${bucketDir}/${hash}.json`;
+      if (await driver.exists(rel)) return true;
+      await ensureDir(bucketDir);
+      return atomicWrite(rel, JSON.stringify(data));
+    },
+
+    /**
+     * 按内容哈希读取单个不可变对象快照
+     * @param {string} hash - 64 位小写十六进制哈希
+     * @returns {Promise<Object|null>}
+     */
+    async readBlob(hash) {
+      if (!isValidBlobHash(hash)) return null;
+      const rel = `${HIT_BLOBS_DIR}/${hash.slice(0, 2)}/${hash}.json`;
+      const data = parseJson(await driver.read(rel));
+      return data && typeof data === "object" ? data : null;
+    },
+
+    /**
+     * 读取 hit/blobs/ 下全部已落盘的内容寻址快照
+     * @returns {Promise<Array<[string, Object]>>} [hash, snapshot] 条目列表
+     */
+    async readAllBlobs() {
+      const buckets = await driver.ls(HIT_BLOBS_DIR);
+      const out = [];
+      for (const bucket of buckets) {
+        if (!bucket.isDir || !/^[0-9a-f]{2}$/.test(bucket.name)) continue;
+        const bucketPath = `${HIT_BLOBS_DIR}/${bucket.name}`;
+        const files = await driver.ls(bucketPath);
+        const batch = await Promise.all(
+          files
+            .filter((entry) => entry.isFile && entry.name.endsWith(".json"))
+            .map(async (entry) => {
+              const hash = entry.name.slice(0, -".json".length);
+              if (!isValidBlobHash(hash)) return null;
+              const data = parseJson(await driver.read(`${bucketPath}/${entry.name}`));
+              return data && typeof data === "object" ? [hash, data] : null;
+            }),
+        );
+        for (const item of batch) {
+          if (item !== null) out.push(item);
+        }
+      }
+      return out;
+    },
+
+    /**
+     * 追加一段薄操作日志段（hit/logs/{source}/seg-{NNNNNN}.jsonl）
+     * @param {string} source - 记录来源
+     * @param {number} seq - 期望的流内段序号
      * @param {Object[]} records - 操作记录数组
      * @returns {Promise<number|boolean>} 实际使用的段序号；失败为 false
-     *
-     * @description
-     * 段内容为 JSONL：一行一条序列化记录。原子写：先写临时文件再 mv 就位，
-     * 崩溃不会留下撕裂段（多写者共板时的兜底）。归并按操作 id 序号定序，
-     * 段序号只承担文件唯一性与粗序，占用冲突时递增避让不改变归并结果。
      */
     async appendSegment(source, seq, records) {
       if (typeof source !== "string" || source === "") return false;
@@ -404,11 +411,8 @@ function createSessionStore(driver) {
         return false;
       }
       if (records.length === 0) return seq;
-      const dir = `${HIT_DIR}/${encodeSourceDirName(source)}`;
-      if (!knownSegmentDirs.has(dir)) {
-        await driver.mkdir(dir);
-        knownSegmentDirs.add(dir);
-      }
+      const dir = `${HIT_LOGS_DIR}/${encodeSourceDirName(source)}`;
+      await ensureDir(dir);
       let actual = seq;
       let rel = `${dir}/${segmentFileName(actual)}`;
       while (await driver.exists(rel)) {
@@ -424,17 +428,10 @@ function createSessionStore(driver) {
 
     /**
      * 读取全部操作记录（per-source 流归并）
-     * @returns {Promise<{records: Object[], nextSegmentSeqBySource: Object<string, number>}>} 归并后的记录数组与各源流的下一个可用段序号
-     *
-     * @description
-     * 归并规则：各源流（目录名升序、流内序号升序）的全部记录按 record.source 分组、
-     * 组内按操作 id 序号升序、按 id 去重（同 id 首现保留），组按 source 字典序拼接。
-     * 产出确定性的 append 序，满足操作日志 per-source 序号连续与时间单调的准入校验；
-     * 树重建（f(日志)）自身按 (时间, author) 定序，与 append 序无关。损坏的段内行跳过。
-     * hit/ 下的散文件（非流目录）一律不读。
+     * @returns {Promise<{records: Object[], nextSegmentSeqBySource: Object<string, number>}>}
      */
     async readAllRecords() {
-      const entries = await driver.ls(HIT_DIR);
+      const entries = await driver.ls(HIT_LOGS_DIR);
       const streamDirs = entries
         .filter((entry) => entry.isDir)
         .map((entry) => decodeSourceDirName(entry.name))
@@ -444,12 +441,11 @@ function createSessionStore(driver) {
       const nextSegmentSeqBySource = {};
       for (const source of streamDirs) {
         const { records, nextSeq } = await readSegmentsIn(
-          `${HIT_DIR}/${encodeSourceDirName(source)}`,
+          `${HIT_LOGS_DIR}/${encodeSourceDirName(source)}`,
         );
         streams.push({ source, records });
         nextSegmentSeqBySource[source] = nextSeq;
       }
-      // 归并：按 source 分组、组内按操作序号升序、按 id 去重
       const seen = new Set();
       const bySource = new Map();
       const ingest = (record) => {
@@ -457,8 +453,7 @@ function createSessionStore(driver) {
           if (seen.has(record.id)) return;
           seen.add(record.id);
         }
-        const source =
-          typeof record.source === "string" ? record.source : "";
+        const source = typeof record.source === "string" ? record.source : "";
         let group = bySource.get(source);
         if (group === undefined) {
           group = [];
@@ -483,74 +478,65 @@ function createSessionStore(driver) {
     },
 
     /**
-     * 写入活动对象快照
-     * @param {Object} objectData - 对象序列化数据（必须含字符串 id）
-     * @returns {Promise<boolean>} 是否成功
-     */
-    async writeObject(objectData) {
-      if (!objectData || typeof objectData.id !== "string") return false;
-      return atomicWrite(
-        `${OBJECTS_DIR}/${encodeObjectFileName(objectData.id)}`,
-        JSON.stringify(objectData),
-      );
-    },
-
-    /**
-     * 读取全部活动对象快照
-     * @returns {Promise<Object[]>} 对象数据数组
-     */
-    async readAllObjects() {
-      return readAllObjectsIn(OBJECTS_DIR);
-    },
-
-    /**
-     * 读取对象类型索引（不加载对象实例）
-     * @returns {Promise<Array<{id: string, type: string|null}>>} `{id, type}` 列表（跳过损坏文件）
+     * 读取对象类型索引（直接汇总 chunks/*.json，无需扫描对象文件）
+     * @returns {Promise<Array<{id: string, type: string|null}>>}
      */
     async readObjectTypeIndex() {
-      return readObjectTypeIndexIn(OBJECTS_DIR);
+      const chunks = await this.readAllChunkMetadata();
+      const map = new Map();
+      for (const chunk of chunks) {
+        for (const [id, type] of chunk.objectTypes ?? []) {
+          if (typeof id === "string" && id !== "") {
+            map.set(id, typeof type === "string" ? type : null);
+          }
+        }
+      }
+      return [...map.entries()].map(([id, type]) => ({ id, type }));
     },
 
     /**
-     * 读取全部 trash 对象数据
-     * @returns {Promise<Object[]>} 对象数据数组
+     * 读取全部轻量 trash 指针
+     * @returns {Promise<Object[]>}
      */
     async readAllTrash() {
-      return readAllObjectsIn(TRASH_DIR);
+      return readAllJsonIn(TRASH_DIR);
     },
 
     /**
-     * 写入 trash 条目
-     * @param {Object} entry - trash 条目（含 data 与 chunks 层位边）
+     * 写入轻量 trash 指针（{ id, ref, chunks }）
+     * @param {Object} entry - trash 指针条目
      * @returns {Promise<boolean>} 是否成功
      */
     async writeTrashEntry(entry) {
-      if (!entry?.data || typeof entry.data.id !== "string") return false;
+      const id = entry?.id ?? entry?.data?.id;
+      if (typeof id !== "string" || id === "") return false;
+      await ensureDir(TRASH_DIR);
       return atomicWrite(
-        `${TRASH_DIR}/${encodeObjectFileName(entry.data.id)}`,
+        `${TRASH_DIR}/${encodeObjectFileName(id)}`,
         JSON.stringify(entry),
       );
     },
 
     /**
-     * 移除活动对象文件（已不存在视为成功）
+     * 移除 trash 指针文件（已不存在视为成功）
      * @param {string} objectId - 对象 id
      * @returns {Promise<boolean>} 是否成功
      */
-    async removeObject(objectId) {
-      const rel = `${OBJECTS_DIR}/${encodeObjectFileName(objectId)}`;
+    async removeTrashObject(objectId) {
+      const rel = `${TRASH_DIR}/${encodeObjectFileName(objectId)}`;
       if (!(await driver.exists(rel))) return true;
       return driver.rm(rel);
     },
 
     /**
-     * 写入区块元数据
+     * 写入区块物化索引（含 objectHashes）
      * @param {number} chunkId - 区块 id
-     * @param {{tierGraph: any[], objectCoverIndex: any[], objectTypes?: Array<[string, string|null]>}} metadata - 区块元数据
+     * @param {{tierGraph: any[], objectCoverIndex: any[], objectTypes?: Array<[string, string|null]>, objectHashes?: Array<[string, string]>}} metadata - 区块元数据
      * @returns {Promise<boolean>} 是否成功
      */
     async writeChunkMetadata(chunkId, metadata) {
       if (!Number.isInteger(chunkId) || !metadata) return false;
+      await ensureDir(CHUNKS_DIR);
       return driver.write(
         `${CHUNKS_DIR}/${chunkId}.json`,
         JSON.stringify({
@@ -561,13 +547,16 @@ function createSessionStore(driver) {
           objectTypes: Array.isArray(metadata.objectTypes)
             ? metadata.objectTypes
             : [],
+          objectHashes: Array.isArray(metadata.objectHashes)
+            ? metadata.objectHashes
+            : [],
         }),
       );
     },
 
     /**
-     * 读取全部区块元数据
-     * @returns {Promise<Array<{chunkId: number, tierGraph: any[], objectCoverIndex: any[], objectTypes: Array<[string, string|null]>}>>} 区块元数据列表
+     * 读取全部区块物化索引
+     * @returns {Promise<Array<{chunkId: number, tierGraph: any[], objectCoverIndex: any[], objectTypes: Array<[string, string|null]>, objectHashes: Array<[string, string]>}>>}
      */
     async readAllChunkMetadata() {
       const entries = await driver.ls(CHUNKS_DIR);
@@ -588,6 +577,9 @@ function createSessionStore(driver) {
             objectTypes: Array.isArray(data.objectTypes)
               ? data.objectTypes
               : [],
+            objectHashes: Array.isArray(data.objectHashes)
+              ? data.objectHashes
+              : [],
           };
         }),
       );
@@ -596,23 +588,9 @@ function createSessionStore(driver) {
 
     /**
      * 聚合读取全部会话数据（打开既有板）
-     * @returns {Promise<Object>} 会话数据（meta、sourceMeta、records、nextSegmentSeqBySource、chunkMetadataList、objects、trash）
-     *
-     * @description
-     * meta 归并：board.json（boardConfig / formatVersion 与存量兜底字段）+ 全部
-     * meta/<source>.json 分片——计数表按 key 并入（分片覆盖板级同名字段），lastTime 取最大值。
-     */
-    /**
-     * 聚合读取全部会话数据（打开既有板）
      * @param {{ includeObjects?: boolean }} [options={}] - 读取选项
-     * @param {boolean} [options.includeObjects=true] - 是否读取对象快照；false 时只返回类型索引
-     * @returns {Object} 会话数据（meta、sourceMeta、records、nextSegmentSeqBySource、chunkMetadataList、objects、objectIndex、trash）；chunkMetadataList 项含可选 objectTypes
-     *
-     * @description
-     * meta 归并：board.json（boardConfig / formatVersion 与存量兜底字段）+ 全部
-     * meta/<source>.json 分片——计数表按 key 并入（分片覆盖板级同名字段），lastTime 取最大值。
-     * `includeObjects:false` 供部分驻留 owner 使用：不读对象数据，类型索引留待首次查询时
-     * 经 `readObjectTypeIndex()` 构建。
+     * @param {boolean} [options.includeObjects=true] - 是否按 chunks objectHashes 水合活对象实例
+     * @returns {Promise<Object>}
      */
     async loadAll({ includeObjects = true } = {}) {
       const [
@@ -620,16 +598,29 @@ function createSessionStore(driver) {
         sourceMeta,
         { records, nextSegmentSeqBySource },
         chunkMetadataList,
-        objects,
         trash,
+        blobs,
       ] = await Promise.all([
         this.readMeta(),
         this.readAllSourceMeta(),
         this.readAllRecords(),
         this.readAllChunkMetadata(),
-        includeObjects ? this.readAllObjects() : Promise.resolve([]),
         this.readAllTrash(),
+        includeObjects ? this.readAllBlobs() : Promise.resolve([]),
       ]);
+      const objects = [];
+      if (includeObjects) {
+        const blobMap = new Map(blobs);
+        const seenIds = new Set();
+        for (const chunk of chunkMetadataList) {
+          for (const [objectId, hash] of chunk.objectHashes ?? []) {
+            if (seenIds.has(objectId)) continue;
+            seenIds.add(objectId);
+            const data = blobMap.get(hash);
+            if (data) objects.push(data);
+          }
+        }
+      }
       const merged = mergeSourceMeta(meta, sourceMeta);
       return {
         meta: merged,
@@ -638,20 +629,10 @@ function createSessionStore(driver) {
         nextSegmentSeqBySource,
         chunkMetadataList,
         objects,
+        blobs,
         objectIndex: null,
         trash,
       };
-    },
-
-    /**
-     * 移除 trash 对象文件（已不存在视为成功）
-     * @param {string} objectId - 对象 id
-     * @returns {Promise<boolean>} 是否成功
-     */
-    async removeTrashObject(objectId) {
-      const rel = `${TRASH_DIR}/${encodeObjectFileName(objectId)}`;
-      if (!(await driver.exists(rel))) return true;
-      return driver.rm(rel);
     },
   };
 }

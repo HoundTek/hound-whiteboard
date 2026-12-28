@@ -80,6 +80,7 @@ async function openBoardSession(rootPath, options = {}) {
     rootPath,
     source: options.source ?? "cli",
     hitRecords: session.records.length ? session.records : undefined,
+    blobs: session.blobs,
     lastTime: meta?.lastTime ?? 0,
     coreIdCounters: meta?.coreIdCounters ?? {},
     objectIdCounters: meta?.objectIdCounters ?? {},

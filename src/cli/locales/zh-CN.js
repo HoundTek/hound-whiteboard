@@ -295,10 +295,10 @@ hwb daemon start --name board1 --path ~/boards/a --foreground`,
       examples: "hwb export --path ~/boards/a --out backup.hwb",
     },
     import: {
-      summary: "导入 .hwb 建板（校验格式版本，目标须为空/不存在）",
+      summary: "导入 .hwb 建板（校验 board.json，目标须为空/不存在）",
       usage: "import <文件.hwb> --path <板目录> [--json]",
       description:
-        "离线建板操作，不接 daemon。校验 zip 内 board.json 存在且 formatVersion 与当前版本一致后平铺解压；导入后即可被 daemon start 持有。",
+        "离线建板操作，不接 daemon。校验 zip 内存在合法 board.json 后平铺解压；导入后即可被 daemon start 持有。",
       flag: { path: "目标板目录（须为空或不存在）" },
       examples: "hwb import backup.hwb --path ~/boards/b",
     },

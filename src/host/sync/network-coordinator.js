@@ -5,7 +5,10 @@
  * @author Zhou Chenyu
  */
 
-import { parseOperationId } from "../../kernel/hit/operation.js";
+import {
+  collectRecordBlobHashes,
+  parseOperationId,
+} from "../../kernel/hit/operation.js";
 import {
   createRemoteRecordIngestor,
   maxSeqBySource,
@@ -275,13 +278,45 @@ function createNetworkCoordinator(options) {
    * 同一同步行程连续产生的记录（如超分子成员随闭合连续物化）合批同批到达；
    * 成员本就独立有效，合批只为同批美观。
    */
+  /**
+   * 打包一批薄记录引用的去重 blob 快照字典
+   * @param {Object[]} records - 薄记录列表
+   * @returns {Record<string, Object>|undefined}
+   */
+  const packBlobsForRecords = (records) => {
+    const blobStore = boardCore.blobStore;
+    if (!blobStore || !Array.isArray(records) || records.length === 0) {
+      return undefined;
+    }
+    const hashes = new Set();
+    for (const record of records) {
+      for (const hash of collectRecordBlobHashes(record)) hashes.add(hash);
+    }
+    return blobStore.exportObjectMap(hashes);
+  };
+
+  /**
+   * 校验并写入远端附带的 blob 快照字典到本端 BlobStore
+   * @param {Record<string, Object>|undefined} blobs - 哈希到快照映射
+   * @returns {void}
+   */
+  const ingestBlobs = (blobs) => {
+    boardCore.blobStore?.ingestObjectMap(blobs);
+  };
+
   const scheduleSend = () => {
     if (sendScheduled) return;
     sendScheduled = true;
     queueMicrotask(() => {
       sendScheduled = false;
       if (outbox.length === 0) return;
-      send({ type: "records", records: outbox.splice(0) });
+      const records = outbox.splice(0);
+      const blobs = packBlobsForRecords(records);
+      send({
+        type: "records",
+        records,
+        ...(blobs ? { blobs } : {}),
+      });
     });
   };
   /**
@@ -737,6 +772,7 @@ function createNetworkCoordinator(options) {
         onAwareness?.({ source: message.source, data: { kind: "peer-left" } });
         return;
       case "records":
+        ingestBlobs(message.blobs);
         void ingestRecords(message.records);
         return;
       case "aom":
@@ -756,15 +792,18 @@ function createNetworkCoordinator(options) {
         const records = filterGapRecords(message.lastSeen);
         // 增量请求无缺口时不回应（降噪）；全量请求（无 lastSeen）总是回应
         if (message.lastSeen && records.length === 0) return;
+        const blobs = packBlobsForRecords(records);
         send({
           type: "respond-init",
           to: message.source,
           records,
+          ...(blobs ? { blobs } : {}),
           openMols: openMolsWithPreviews(),
         });
         return;
       }
       case "respond-init":
+        ingestBlobs(message.blobs);
         void ingestRecords(message.records);
         return;
       case "digest":
@@ -900,7 +939,12 @@ function createNetworkCoordinator(options) {
      */
     sendRecords(records) {
       if (!Array.isArray(records) || records.length === 0) return;
-      send({ type: "records", records });
+      const blobs = packBlobsForRecords(records);
+      send({
+        type: "records",
+        records,
+        ...(blobs ? { blobs } : {}),
+      });
     },
 
     /**

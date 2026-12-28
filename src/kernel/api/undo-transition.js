@@ -161,15 +161,22 @@ function collectRecordChunkIds(boardCore, records) {
     switch (record?.type) {
       case OPERATION_TYPES.ADD_OBJECT:
       case OPERATION_TYPES.DELETE_OBJECT:
-        addSnapshotCover(payload.data);
+        addSnapshotCover(payload.ref);
         break;
       case OPERATION_TYPES.MODIFY_OBJECT:
-        addSnapshotCover(payload.before);
-        addSnapshotCover(payload.after);
+        addSnapshotCover(payload.beforeRef);
+        addSnapshotCover(payload.afterRef);
+        break;
+      case OPERATION_TYPES.UNCHOOSE_OBJECT:
+        addSnapshotCover(payload.restoreRef);
         break;
       case OPERATION_TYPES.RESTORE_VERSION:
-        for (const snapshot of payload.snapshot?.objects ?? []) addSnapshotCover(snapshot);
-        for (const entry of payload.snapshot?.trash ?? []) addSnapshotCover(entry.data);
+        for (const entry of payload.snapshot?.objects ?? []) {
+          addSnapshotCover(entry?.ref ?? entry);
+        }
+        for (const entry of payload.snapshot?.trash ?? []) {
+          addSnapshotCover(entry?.ref ?? entry?.data);
+        }
         for (const metadata of payload.snapshot?.chunkMetadataList ?? []) addChunkId(metadata.chunkId);
         break;
       default:

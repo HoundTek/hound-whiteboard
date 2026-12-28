@@ -45,24 +45,30 @@ function createEnd(source) {
  * @param {?string} parentId - 父节点 id（创建时的本地视角）
  * @returns {import("../../hit/operation.js").OperationRecord} 分子操作记录
  */
-const add = (source, n, time, parentId = null) =>
-  createAddObjectOperation({
+const testBlobs = new Map();
+
+const add = (source, n, time, parentId = null) => {
+  const data = {
+    type: "StrokeObject",
+    id: `${source}${n}`,
+    position: { x: 0, y: 0 },
+    transform: { a: 1, b: 0, c: 0, d: 1 },
+    property: { width: 2 },
+    data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+  };
+  const record = createAddObjectOperation({
     id: makeOperationId(source, n),
     source,
     time,
     parentId,
     chunkId: "1",
     objectId: `${source}${n}`,
-    data: {
-      type: "StrokeObject",
-      id: `${source}${n}`,
-      position: { x: 0, y: 0 },
-      transform: { a: 1, b: 0, c: 0, d: 1 },
-      property: { width: 2 },
-      data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
-    },
+    data,
     layerStackSnapshot: [],
   });
+  testBlobs.set(record.payload.ref.hash, data);
+  return record;
+};
 
 /**
  * 撤销记录
@@ -106,7 +112,7 @@ const redo = (source, n, time, targetUndoId) =>
  */
 const feed = async (api, records) => {
   for (const record of records) {
-    await api.applyRemoteOperations([record]);
+    await api.applyRemoteOperations([record], { blobs: testBlobs });
   }
 };
 
@@ -299,7 +305,9 @@ describe("重做与并发新增的投递交错（回归）", () => {
       .toJSON()
       .filter((r) => !seen.has(r.id));
     if (fresh.length > 0) {
-      await to.api.applyRemoteOperations(JSON.parse(JSON.stringify(fresh)));
+      await to.api.applyRemoteOperations(JSON.parse(JSON.stringify(fresh)), {
+        blobs: from.boardCore.blobStore.entries(),
+      });
     }
   };
 
@@ -353,7 +361,9 @@ describe("远端会话全序列应用（实时双端驱动）", () => {
         .toJSON()
         .filter((r) => !seen.has(r.id));
       if (fresh.length > 0) {
-        await to.api.applyRemoteOperations(JSON.parse(JSON.stringify(fresh)));
+        await to.api.applyRemoteOperations(JSON.parse(JSON.stringify(fresh)), {
+        blobs: from.boardCore.blobStore.entries(),
+      });
       }
     };
 
@@ -409,7 +419,9 @@ describe("远端会话全序列应用（实时双端驱动）", () => {
         .toJSON()
         .filter((r) => !seen.has(r.id));
       if (fresh.length > 0) {
-        await to.api.applyRemoteOperations(JSON.parse(JSON.stringify(fresh)));
+        await to.api.applyRemoteOperations(JSON.parse(JSON.stringify(fresh)), {
+        blobs: from.boardCore.blobStore.entries(),
+      });
       }
     };
 
@@ -487,7 +499,9 @@ describe("远端修改的区块归属同步", () => {
       .toJSON()
       .filter((r) => !seen.has(r.id));
     if (fresh.length > 0) {
-      await to.api.applyRemoteOperations(JSON.parse(JSON.stringify(fresh)));
+      await to.api.applyRemoteOperations(JSON.parse(JSON.stringify(fresh)), {
+        blobs: from.boardCore.blobStore.entries(),
+      });
     }
   };
 
@@ -551,16 +565,16 @@ describe("远端记录写入边界", () => {
   test("已有记录幂等，同 ID 不同内容显式拒绝", async () => {
     const A = createEnd("a");
     const record = add("a", 1, 100);
-    expect(await A.api.applyRemoteOperations([record])).toEqual({ applied: 1 });
+    expect(await A.api.applyRemoteOperations([record], { blobs: testBlobs })).toEqual({ applied: 1 });
     const before = A.boardCore.getObjectById("a1").serialize();
 
-    expect(await A.api.applyRemoteOperations([record])).toEqual({ applied: 0 });
+    expect(await A.api.applyRemoteOperations([record], { blobs: testBlobs })).toEqual({ applied: 0 });
     expect(A.boardCore.operationLog.size).toBe(1);
     expect(A.boardCore.getObjectById("a1").serialize()).toEqual(before);
 
     const conflict = JSON.parse(JSON.stringify(record));
-    conflict.payload.data.position.x = 999;
-    await expect(A.api.applyRemoteOperations([conflict])).rejects.toThrow(
+    conflict.payload.ref.hash = "0".repeat(64);
+    await expect(A.api.applyRemoteOperations([conflict], { blobs: testBlobs })).rejects.toThrow(
       "内容冲突",
     );
     expect(A.boardCore.getObjectById("a1").serialize()).toEqual(before);
@@ -570,15 +584,15 @@ describe("远端记录写入边界", () => {
     const A = createEnd("a");
     const first = add("a", 1, 100);
     const invalid = add("a", 2, 200, "a/op-1");
-    delete invalid.payload.data;
+    delete invalid.payload.ref;
 
     await expect(
-      A.api.applyRemoteOperations([first, invalid]),
-    ).rejects.toThrow("data");
+      A.api.applyRemoteOperations([first, invalid], { blobs: testBlobs }),
+    ).rejects.toThrow("ref");
     expect(A.boardCore.operationLog.size).toBe(0);
     expect(A.boardCore.getObjectById("a1") == null).toBe(true);
 
-    expect(await A.api.applyRemoteOperations([first])).toEqual({ applied: 1 });
+    expect(await A.api.applyRemoteOperations([first], { blobs: testBlobs })).toEqual({ applied: 1 });
     expect(A.boardCore.getObjectById("a1")).toBeDefined();
   });
 
@@ -589,8 +603,8 @@ describe("远端记录写入边界", () => {
     first.supraOpId = "a/op-1";
     second.supraOpId = "a/op-1";
 
-    await A.api.applyRemoteOperations([first]);
-    await A.api.applyRemoteOperations([second]);
+    await A.api.applyRemoteOperations([first], { blobs: testBlobs });
+    await A.api.applyRemoteOperations([second], { blobs: testBlobs });
     expect(A.boardCore.historyGraph.getMergedOperationSet().ids()).toEqual(["a/op-1", "a/op-2"]);
     expect(A.boardCore.getObjectById("a1")).toBeDefined();
     expect(A.boardCore.getObjectById("a2")).toBeDefined();
@@ -604,9 +618,9 @@ describe("远端记录写入边界", () => {
     b2.parentId = "c/op-1";
     const canonical = createEnd("canonical");
     const divergent = createEnd("divergent");
-    await canonical.api.applyRemoteOperations([b1, a1, c1, b2]);
-    await divergent.api.applyRemoteOperations([b1, c1, b2]);
-    await divergent.api.applyRemoteOperations([a1]);
+    await canonical.api.applyRemoteOperations([b1, a1, c1, b2], { blobs: testBlobs });
+    await divergent.api.applyRemoteOperations([b1, c1, b2], { blobs: testBlobs });
+    await divergent.api.applyRemoteOperations([a1], { blobs: testBlobs });
 
     expect(divergent.boardCore.operationLog.toJSON().map((r) => r.id).sort()).toEqual(
       canonical.boardCore.operationLog.toJSON().map((r) => r.id).sort(),
@@ -627,7 +641,7 @@ describe("远端记录写入边界", () => {
       persistenceAdapter: createDefaultPersistenceAdapter(),
     });
     const api = new BoardApi(boardCore);
-    await api.applyRemoteOperations([add("a", 1, 200)]);
+    await api.applyRemoteOperations([add("a", 1, 200)], { blobs: testBlobs });
     api.createObject("StrokeObject", {
       id: "a/local",
       position: { x: 0, y: 0 },
@@ -645,12 +659,12 @@ describe("远端记录写入边界", () => {
     const record = add("b", 1, 100);
     record.operationSetRoot = "bad-root";
 
-    await expect(api.applyRemoteOperations([record])).rejects.toThrow("操作集根不匹配");
+    await expect(api.applyRemoteOperations([record], { blobs: testBlobs })).rejects.toThrow("操作集根不匹配");
     expect(boardCore.operationLog.has("b/op-1")).toBe(false);
     expect(boardCore.historyGraph.getVersion("b/op-1")).toBeUndefined();
 
     record.operationSetRoot = null;
-    await api.applyRemoteOperations([record]);
+    await api.applyRemoteOperations([record], { blobs: testBlobs });
     expect(boardCore.operationLog.has("b/op-1")).toBe(true);
     expect(boardCore.getObjectById("b1")).toBeDefined();
   });

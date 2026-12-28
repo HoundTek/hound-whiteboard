@@ -7,9 +7,8 @@
  */
 
 import { HashTrie } from "../utils/hash-trie.js";
-import { hashString } from "../utils/hash.js";
-import { canonicalJson } from "../utils/canonical-json.js";
 import { updateLayerGraphHash } from "../board/layer-edges.js";
+import { computeBlobHash, computeStateLeafHash } from "../hit/blob-store.js";
 
 /**
  * 白板物化摘要
@@ -184,7 +183,7 @@ class MaterializedBoardProjection {
   }
 
   /**
-   * 捕获单个对象的实际状态
+   * 捕获单个对象的实际状态（与 DerivedBoardProjection 共享 computeStateLeafHash）
    * @param {string} id - 对象 id
    * @returns {void}
    * @private
@@ -192,11 +191,15 @@ class MaterializedBoardProjection {
   #captureObject(id) {
     const obj = this.#boardCore.getObjectById(id);
     if (obj) {
-      this.#set(id, { location: "objects", data: obj.serialize() });
+      this.#setHash(id, computeStateLeafHash("objects", computeBlobHash(obj.serialize())));
       return;
     }
     if (this.#boardCore.trash.has(id)) {
-      this.#set(id, { location: "trash", ...this.#boardCore.trash.get(id) });
+      const entry = this.#boardCore.trash.get(id);
+      const hash = entry?.ref?.hash ?? (entry?.data ? computeBlobHash(entry.data) : null);
+      if (hash) {
+        this.#setHash(id, computeStateLeafHash("trash", hash, entry.chunks));
+      }
       return;
     }
     const legallyUnloaded = this.#boardCore.isObjectLegallyUnloaded(id);
@@ -208,17 +211,6 @@ class MaterializedBoardProjection {
       return;
     }
     this.#delete(id);
-  }
-
-  /**
-   * 写入规范化对象状态
-   * @param {string} id - 对象 id
-   * @param {Object} value - 状态值
-   * @returns {void}
-   * @private
-   */
-  #set(id, value) {
-    this.#setHash(id, hashString(canonicalJson(value)));
   }
 
   /**
