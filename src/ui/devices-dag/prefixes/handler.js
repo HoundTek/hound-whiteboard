@@ -12,6 +12,7 @@
  */
 
 import { SignalPacket } from "../dag-core/signal.js";
+import { HandlerContext } from "../dag-core/dag-context.js";
 import { isPlainObject } from "./utils.js";
 
 /**
@@ -57,11 +58,15 @@ function createPrefixNodeHandler(options = {}) {
       context.patchState?.({ ...initialState });
     }
 
+    if (context instanceof HandlerContext) {
+      return handle(packet, context);
+    }
+
     return handle(packet, {
       ...context,
-      state: context.getState?.() ?? {},
+      state: context.getState?.() ?? context.state ?? {},
       getState() {
-        return context.getState?.() ?? {};
+        return context.getState?.() ?? context.state ?? {};
       },
     });
   };

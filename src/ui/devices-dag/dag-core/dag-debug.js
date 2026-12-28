@@ -11,31 +11,52 @@ import { DevicesDAG } from "./dag.js";
 import { DevicesDAGNode } from "./dag-node-edge.js";
 
 /**
+ * 格式化节点状态中的可读标量摘要
+ * @description
+ * 提取节点 state 中的原始值（string / number / boolean）及数组长度摘要，
+ * 过滤空字符串与空值，键名按字典序排列保证输出稳定。
+ * @param {Object|null|undefined} state - 节点状态对象
+ * @returns {string} 格式化后的摘要文本（无内容时返回空字符串）
+ */
+function formatStateSummary(state) {
+  if (!state || typeof state !== "object") return "";
+  const entries = [];
+  for (const key of Object.keys(state).sort()) {
+    const value = state[key];
+    if (value === undefined || value === null || value === "") continue;
+    if (
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      const display =
+        typeof value === "string" && value.length > 32
+          ? `${value.slice(0, 29)}...`
+          : value;
+      entries.push(`${key}=${display}`);
+    } else if (Array.isArray(value)) {
+      entries.push(`${key}=[${value.length}]`);
+    }
+  }
+  return entries.join(", ");
+}
+
+/**
  * 将 DevicesDAG 转换为树状字符串
  * @description
- * 从根节点开始 DFS 遍历，输出类似如下格式：
- * ```text
- * /
- * ├── keyboard#1
- * │   ├── code#2
- * │   │   ├── KeyW#3 [handler] [default=wasd]
- * │   │   │   └── wasd#4 [handler] [tool] [in=4]
- * │   │   ├── KeyA#5 [handler] [default=wasd]
- * │   │   │   └── wasd#4 [handler] [tool] [in=4]
- * │   │   ├── KeyS#6 [handler] [default=wasd]
- * │   │   │   └── wasd#4 [handler] [tool] [in=4]
- * │   │   └── KeyD#7 [handler] [default=wasd]
- * │   │       └── wasd#4 [handler] [tool] [in=4]
- * │   └── wasd-move#8 [handler] [tool]
- * └── mouse#9
- *     └── primary#10
- *         └── tool#11 [handler] [tool]
- * ```
- * @param {DevicesDAG} dag
+ * 从根节点开始 DFS 遍历，输出树状拓扑与节点语义/状态摘要：
+ * - 多入边节点若有下游子树，仅在首次访问时展开，后续入边折叠为 `(shared #id)`
+ * - 节点 state 中的原始值键值自动展示在 `{...}` 中
+ * - 传入 `{ expandWrappers: true }` 时，对提供 `getDebugInfo()` 的 tool/wrapper 额外输出内部调试摘要
+ * @param {DevicesDAG} dag - 设备图实例
+ * @param {Object} [options={}] - 格式化选项
+ * @param {boolean} [options.expandWrappers=false] - 是否展开 wrapper/tool 的 `getDebugInfo()` 摘要
  * @returns {string}
  */
-function dagToString(dag) {
+function dagToString(dag, options = {}) {
+  const expandWrappers = Boolean(options.expandWrappers);
   const lines = [];
+  const expandedNodes = new Set();
 
   /**
    * 递归遍历节点
@@ -51,6 +72,13 @@ function dagToString(dag) {
     const handler = node.getHandler?.() ?? node.handler;
     const defaultRoute = node.getDefaultRoute?.() ?? node.defaultRoute ?? "";
     const semantics = node.getSemantics?.() ?? node.semantics ?? {};
+    const edges = Array.from(node.outEdges?.entries?.() ?? []).sort(
+      ([a], [b]) => a.localeCompare(b),
+    );
+    const alreadyExpanded = expandedNodes.has(node.id);
+    const collapseSubtree = alreadyExpanded && edges.length > 0;
+    expandedNodes.add(node.id);
+
     // viewport / prefix / tool 作为独立标签展示，其余语义归入 [...]
     const isViewport = !!semantics.viewport;
     const isPrefix = !!semantics.prefix;
@@ -74,27 +102,32 @@ function dagToString(dag) {
       defaultRoute ? `[default=${defaultRoute}]` : "",
       restKeys.length ? `[${restKeys.join(",")}]` : "",
       node.inEdges?.size > 1 ? `[in=${node.inEdges.size}]` : "",
+      collapseSubtree ? `(shared #${node.id})` : "",
     ];
 
-    // 关键编排状态摘要
-    const state = node.state ?? {};
-    const stateKeys = ["phase", "routeTarget", "activeChild"];
-    const stateSummary = stateKeys
-      .filter(
-        (k) => state[k] !== undefined && state[k] !== null && state[k] !== "",
-      )
-      .map((k) => `${k}=${state[k]}`)
-      .join(", ");
+    const stateSummary = formatStateSummary(node.state);
     if (stateSummary) {
       parts.push(`{${stateSummary}}`);
     }
 
     lines.push(parts.filter(Boolean).join(" "));
 
-    const edges = Array.from(node.outEdges?.entries?.() ?? []).sort(
-      ([a], [b]) => a.localeCompare(b),
-    );
     const childPrefix = prefix + (path === "/" ? "" : isLast ? "    " : "│   ");
+
+    if (
+      expandWrappers &&
+      !alreadyExpanded &&
+      typeof node._toolInstance?.getDebugInfo === "function"
+    ) {
+      try {
+        const debugInfo = node._toolInstance.getDebugInfo();
+        lines.push(`${childPrefix}debug: ${JSON.stringify(debugInfo)}`);
+      } catch {
+        lines.push(`${childPrefix}debug: (unavailable)`);
+      }
+    }
+
+    if (collapseSubtree) return;
 
     edges.forEach(([edgeName, edge], i) => {
       const childPath = path === "/" ? `/${edgeName}` : `${path}/${edgeName}`;
@@ -232,8 +265,18 @@ function mermaidNodeLabel(node) {
 /**
  * 将路由追踪数组格式化为可读文本
  * @description
- * 每行一个节点，显示路径、深度、动作和包数量。
- * @param {Array<{path: string, depth: number, hadHandler: boolean, action: string, nextSegment?: string, packetsCount: number, deferredCount: number}>} trace - 路由追踪数组
+ * 每行一个节点，显示路径、深度、动作、包数量以及输入/输出信号类型变换。
+ * @param {Array<{
+ *   path: string,
+ *   depth: number,
+ *   hadHandler: boolean,
+ *   action: string,
+ *   nextSegment?: string,
+ *   packetsCount: number,
+ *   deferredCount: number,
+ *   inTypes?: string[],
+ *   outTypes?: string[],
+ * }>} trace - 路由追踪数组
  * @returns {string} 格式化后的追踪文本
  */
 function traceToString(trace) {
@@ -250,6 +293,11 @@ function traceToString(trace) {
     if (entry.nextSegment) parts.push(`→${entry.nextSegment}`);
     if (entry.packetsCount > 0) parts.push(`pkts=${entry.packetsCount}`);
     if (entry.deferredCount > 0) parts.push(`deferred=${entry.deferredCount}`);
+    if (Array.isArray(entry.inTypes) || Array.isArray(entry.outTypes)) {
+      const inLabel = `[${(entry.inTypes ?? []).join(",")}]`;
+      const outLabel = `[${(entry.outTypes ?? []).join(",")}]`;
+      parts.push(`signals=${inLabel}→${outLabel}`);
+    }
     return parts.join(" ");
   });
 

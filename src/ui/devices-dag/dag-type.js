@@ -44,7 +44,8 @@
  * @property {() => any} getState - 重读节点最新状态
  * @property {(nextState: Object) => Object} setState - 全量写入节点状态
  * @property {(partial: Object) => Object} patchState - 浅合并写入节点状态
- * @property {(to: string, signals?: Array<SignalPacket>) => DevicesDAGHandlerResult} routeToChild - 路由到子节点
+ * @property {(to: string, signals?: Array<Object>) => DevicesDAGHandlerResult} routeToChild - 路由到指定相对子路径
+ * @property {(signals?: Array<Object>) => DevicesDAGHandlerResult} forward - 沿默认出边或当前剩余路径继续下传信号
  * @property {() => DevicesDAGHandlerResult} stop - 终止当前链路
  * @property {(type: string, value: any, extra?: Object) => SignalPacket} signal - 构造标准信号 { type, context: { value, ...extra } }
  * @property {(pathOrId?: string|number) => any} getNodeState - 读取任意节点状态
@@ -55,7 +56,6 @@
  * 设备图处理器输出
  * @typedef {Object} DevicesDAGHandlerResult
  * @property {SignalPacket[]} packets - 继续路由到后继节点的信号包列表
- * @property {string} [redirect] - 覆盖 dispatcher 原本要走的下一段出边名
  * @property {boolean} [stop] - 强制终止当前链路路由
  */
 

@@ -13,9 +13,16 @@
  */
 
 import { isPlainObject, normalizeHandlerResult } from "./dag-utils.js";
-import { wouldCreateCycle, applyNodeDefinitionToNode } from "./dag-utils.js";
-import { createHandlerContext, snapshotServices } from "./dag-context.js";
+import { applyNodeDefinitionToNode } from "./dag-utils.js";
+import { validateSubDAGDefinition } from "./dag-validator.js";
+import {
+  createHandlerContext,
+  snapshotServices,
+  hasOwnKeys,
+  EMPTY_FROZEN_OBJECT,
+} from "./dag-context.js";
 import { SignalPacket } from "./signal.js";
+import { assertValidSignalPacket } from "./signal-types.js";
 import { normalizePath, joinPath } from "../../../kernel/utils/path.js";
 import { Logger } from "../../../kernel/utils/log/logger.js";
 import { logBus } from "../../../kernel/utils/log/log-bus.js";
@@ -28,24 +35,27 @@ const nodeLog = new Logger("DevicesDAGNode", "WARN", logBus);
 
 /**
  * 合并上下文层并禁止覆盖已有键
- * @param {Object} baseLayer - 既有上下文层
- * @param {Object} patchLayer - 待合并上下文层
+ * @description
+ * 当本节点未声明任何键时直接复用父层冻结引用（零拷贝）；
+ * 仅在存在新增键时执行冲突检查与一次浅合并，并冻结结果供下游无拷贝复用。
+ * @param {Readonly<Object>} baseLayer - 既有上下文层（已冻结快照）
+ * @param {Object|null|undefined} patchLayer - 待合并上下文层
  * @param {Object} [options={}] - 合并选项
  * @param {Object} [options.forbidden={}] - 不允许冲突的其它上下文层
  * @param {string} [options.label="Context"] - 错误信息标签
- * @returns {{ layer: Object, changed: boolean }} 合并结果与是否发生变更
+ * @returns {{ layer: Readonly<Object>, changed: boolean }} 合并结果与是否发生变更
  */
-function mergeContextLayer(baseLayer = {}, patchLayer = {}, options = {}) {
-  const forbidden = isPlainObject(options.forbidden) ? options.forbidden : {};
-  const label = typeof options.label === "string" ? options.label : "Context";
-  const nextLayer = { ...baseLayer };
-  let changed = false;
-
-  if (!isPlainObject(patchLayer)) {
-    return { layer: nextLayer, changed };
+function mergeContextLayer(baseLayer = EMPTY_FROZEN_OBJECT, patchLayer, options = {}) {
+  if (!isPlainObject(patchLayer) || !hasOwnKeys(patchLayer)) {
+    return { layer: baseLayer, changed: false };
   }
 
-  for (const key of Object.keys(patchLayer)) {
+  const forbidden = isPlainObject(options.forbidden) ? options.forbidden : EMPTY_FROZEN_OBJECT;
+  const label = typeof options.label === "string" ? options.label : "Context";
+  const nextLayer = { ...baseLayer };
+
+  for (const key in patchLayer) {
+    if (!Object.prototype.hasOwnProperty.call(patchLayer, key)) continue;
     if (Object.prototype.hasOwnProperty.call(nextLayer, key)) {
       throw new Error(
         `[DevicesDAG] ${label} key "${key}" already exists. Cannot override. This should have been caught at assembly time.`,
@@ -57,10 +67,52 @@ function mergeContextLayer(baseLayer = {}, patchLayer = {}, options = {}) {
       );
     }
     nextLayer[key] = patchLayer[key];
-    changed = true;
   }
 
-  return { layer: nextLayer, changed };
+  return { layer: Object.freeze(nextLayer), changed: true };
+}
+
+/**
+ * 提取信号包中的信号类型名列表（仅在 trace 启用时调用）
+ * @param {Array<{type?: string}>|undefined} signals - 信号列表
+ * @returns {string[]}
+ */
+function extractSignalTypes(signals) {
+  if (!Array.isArray(signals) || signals.length === 0) return [];
+  return signals.map((s) => s?.type ?? "?");
+}
+
+/**
+ * 合并多个信号包中的信号类型名列表（仅在 trace 启用时调用）
+ * @param {SignalPacket[]} packets - 信号包列表
+ * @returns {string[]}
+ */
+function extractPacketsSignalTypes(packets) {
+  if (!Array.isArray(packets) || packets.length === 0) return [];
+  const types = [];
+  for (const p of packets) {
+    if (!Array.isArray(p?.signals)) continue;
+    for (const s of p.signals) {
+      types.push(s?.type ?? "?");
+    }
+  }
+  return types;
+}
+
+/**
+ * 拼接下一跳节点路径（单段名快速路径）
+ * @param {string} basePath - 当前节点路径
+ * @param {string} segment - 单段边名（已由 normalizePath 规整）
+ * @returns {string}
+ */
+function appendRouteSegment(basePath, segment) {
+  if (!basePath) {
+    return segment === "/" ? "/" : `/${segment}`;
+  }
+  if (basePath === "/") {
+    return segment === "/" ? "/" : `/${segment}`;
+  }
+  return `${basePath}/${segment}`;
 }
 
 /**
@@ -274,6 +326,9 @@ class DevicesDAGNode {
 
     const { rootNodeId = 0, nodes, edges = [] } = subDAGDef;
 
+    // 与 DevicesDAG.mountSubDAG 共用同一套结构与无环预检
+    validateSubDAGDefinition(nodes, edges, { rootNodeId });
+
     /** @type {Map<number, DevicesDAGNode>} */
     const idMap = new Map();
 
@@ -286,25 +341,9 @@ class DevicesDAGNode {
     }
 
     for (const edgeDef of edges) {
-      const { name, fromNodeId, toNodeId } = edgeDef ?? {};
-      if (typeof name !== "string" || !name) {
-        throw new Error(`Sub-dag edge name must be a non-empty string.`);
-      }
+      const { name, fromNodeId, toNodeId } = edgeDef;
       const fromNode = idMap.get(fromNodeId);
       const toNode = idMap.get(toNodeId);
-      if (!fromNode || !toNode) {
-        throw new Error(
-          `Sub-dag edge "${name}" references unknown node id (${fromNodeId} → ${toNodeId}).`,
-        );
-      }
-      if (fromNode.outEdges.has(name)) {
-        throw new Error(
-          `Duplicate edge name "${name}" from sub-dag node ${fromNodeId}.`,
-        );
-      }
-      if (wouldCreateCycle(fromNode, toNode)) {
-        throw new Error(`Edge "${name}" would create a cycle in sub-dag.`);
-      }
       const edge = new DevicesDAGEdge(name, fromNode, toNode);
       fromNode.outEdges.set(name, edge);
       toNode.inEdges.add(edge);
@@ -321,7 +360,7 @@ class DevicesDAGNode {
    * 流程（各阶段由对应私有方法承担）：
    * 1. {@link DevicesDAGNode#_invoke} — 构造 handlerContext、调用 handler、归一化结果
    * 2. 合并静态服务与累积上下文（禁止覆盖已有键），处理 `stop` / `explicitPackets` 终止分支
-   * 3. {@link DevicesDAGNode#_route} — 处理 `redirect`，根据 `result.to` / `defaultRoute` / 剩余路径确定下一跳
+   * 3. {@link DevicesDAGNode#_route} — 根据 `packets[0].to` / `defaultRoute` / 剩余路径确定下一跳
    * 4. 沿 `outEdges` 递归调用 `child.dispatch()`
    * 5. {@link DevicesDAGNode#_drainDeferred} — 额外信号包通过 `_routeFrom()` 延迟分发
    *
@@ -337,7 +376,8 @@ class DevicesDAGNode {
    * @param {boolean} [options.strict=false] - strict 模式下 handler 报错直接抛出
    * @param {Array|null} [options.trace=null] - 路由追踪收集器，传入数组时自动记录遍历路径
    * @param {(packet: SignalPacket) => SignalPacket[]} [options.edgeNotFoundFallback] - 边不存在时的回退
-   * @param {string[]|null} [options.remainingSegments=null] - 剩余路径段（用于边查找，独立于 packet.to）
+   * @param {string[]|null} [options.remainingSegments=null] - 剩余路径段数组（配合 segmentIndex 避免逐跳切片分配）
+   * @param {number} [options.segmentIndex=0] - remainingSegments 当前游标位置
    * @returns {{ packets: SignalPacket[], services?: Object }} 分发结果
    */
   dispatch(packet, options = {}) {
@@ -351,21 +391,21 @@ class DevicesDAGNode {
       trace = null,
       edgeNotFoundFallback = null,
       remainingSegments = null,
+      segmentIndex = 0,
     } = options;
 
     const inheritedServices = snapshotServices(services);
-
     const { layer: mergedServices, changed: servicesChanged } =
-      mergeContextLayer(inheritedServices, this.getServices(), {
+      mergeContextLayer(inheritedServices, this.services, {
         label: "Service context",
       });
 
     const pkt = SignalPacket.from(packet);
-    const hasHandler =
-      typeof (this.getHandler?.() ?? this.handler) === "function";
+    const handler = this.handler;
+    const hasHandler = typeof handler === "function";
 
     // 1. 调用 handler 并规整结果
-    const result = this._invoke(pkt, {
+    const result = this._invoke(pkt, handler, {
       path,
       services: mergedServices,
       depth,
@@ -387,78 +427,105 @@ class DevicesDAGNode {
 
     // 2. 终止分支
     if (result.stop) {
-      this._trace(trace, {
-        path,
-        depth,
-        hadHandler: hasHandler,
-        action: "stop",
-        packetsCount: result.packets.length,
-        deferredCount: 0,
-      });
+      if (trace) {
+        this._trace(trace, {
+          path,
+          depth,
+          hadHandler: hasHandler,
+          action: "stop",
+          packetsCount: result.packets.length,
+          deferredCount: 0,
+          inTypes: extractSignalTypes(pkt.signals),
+          outTypes: extractPacketsSignalTypes(result.packets),
+        });
+      }
       return buildReturn(result.packets);
     }
 
     if (result.explicitPackets && result.packets.length === 0) {
-      this._trace(trace, {
-        path,
-        depth,
-        hadHandler: hasHandler,
-        action: "stop-empty",
-        packetsCount: 0,
-        deferredCount: 0,
-      });
+      if (trace) {
+        this._trace(trace, {
+          path,
+          depth,
+          hadHandler: hasHandler,
+          action: "stop-empty",
+          packetsCount: 0,
+          deferredCount: 0,
+          inTypes: extractSignalTypes(pkt.signals),
+          outTypes: [],
+        });
+      }
       return buildReturn([]);
     }
 
     // 3. 路由决策：确定下一跳路径段、主包、终结包与延迟包
+    const initialSegments =
+      remainingSegments !== null
+        ? remainingSegments
+        : normalizePath(pkt.to || "");
+    const initialIndex = remainingSegments !== null ? segmentIndex : 0;
+
     const routing = this._route(result, {
       path,
-      routeSegments: remainingSegments ?? normalizePath(pkt.to || ""),
+      routeSegments: initialSegments,
+      segmentIndex: initialIndex,
       currentPacket: pkt,
     });
 
-    /**
-     * 分发延迟信号包并收集其结果
-     * @returns {SignalPacket[]}
-     */
+    const hasDeferred = routing.deferredPackets.length > 0;
     const drainDeferred = () =>
-      this._drainDeferred(routing.deferredPackets, {
-        path,
-        services: mergedServices,
-        depth: depth + 1,
-        maxDepth,
-        dag,
-        strict,
-        trace,
-      });
+      hasDeferred
+        ? this._drainDeferred(routing.deferredPackets, {
+            path,
+            services: mergedServices,
+            depth: depth + 1,
+            maxDepth,
+            dag,
+            strict,
+            trace,
+          })
+        : [];
 
     // 4. 无剩余路径段 → 叶子节点
-    if (routing.routeSegments.length === 0) {
-      this._trace(trace, {
-        path,
-        depth,
-        hadHandler: hasHandler,
-        action: "leaf",
-        packetsCount: routing.finalPackets.length,
-        deferredCount: routing.deferredPackets.length,
-      });
-      return buildReturn([...routing.finalPackets, ...drainDeferred()]);
+    if (routing.segmentIndex >= routing.routeSegments.length) {
+      if (trace) {
+        this._trace(trace, {
+          path,
+          depth,
+          hadHandler: hasHandler,
+          action: "leaf",
+          packetsCount: routing.finalPackets.length,
+          deferredCount: routing.deferredPackets.length,
+          inTypes: extractSignalTypes(pkt.signals),
+          outTypes: extractPacketsSignalTypes(routing.finalPackets),
+        });
+      }
+      const packets = hasDeferred
+        ? [...routing.finalPackets, ...drainDeferred()]
+        : routing.finalPackets;
+      return buildReturn(packets);
     }
 
-    const firstSegment = routing.routeSegments[0];
+    const firstSegment = routing.routeSegments[routing.segmentIndex];
     const edge = this.outEdges.get(firstSegment);
 
     if (!edge) {
-      this._trace(trace, {
-        path,
-        depth,
-        hadHandler: hasHandler,
-        action: "edge-not-found",
-        nextSegment: firstSegment,
-        packetsCount: routing.finalPackets.length,
-        deferredCount: routing.deferredPackets.length,
-      });
-      const allCollected = [...routing.finalPackets, ...drainDeferred()];
+      if (trace) {
+        this._trace(trace, {
+          path,
+          depth,
+          hadHandler: hasHandler,
+          action: "edge-not-found",
+          nextSegment: firstSegment,
+          packetsCount: routing.finalPackets.length,
+          deferredCount: routing.deferredPackets.length,
+          inTypes: extractSignalTypes(pkt.signals),
+          outTypes: extractPacketsSignalTypes(routing.finalPackets),
+        });
+      }
+      const allCollected = hasDeferred
+        ? [...routing.finalPackets, ...drainDeferred()]
+        : routing.finalPackets;
       if (allCollected.length > 0) {
         return buildReturn(allCollected);
       }
@@ -468,15 +535,19 @@ class DevicesDAGNode {
       return buildReturn(fallback);
     }
 
-    this._trace(trace, {
-      path,
-      depth,
-      hadHandler: hasHandler,
-      action: result.redirect ? "redirect" : "route",
-      nextSegment: firstSegment,
-      packetsCount: result.packets.length,
-      deferredCount: routing.deferredPackets.length,
-    });
+    if (trace) {
+      this._trace(trace, {
+        path,
+        depth,
+        hadHandler: hasHandler,
+        action: "route",
+        nextSegment: firstSegment,
+        packetsCount: result.packets.length,
+        deferredCount: routing.deferredPackets.length,
+        inTypes: extractSignalTypes(pkt.signals),
+        outTypes: extractSignalTypes(routing.currentPacket.signals),
+      });
+    }
 
     const nextDepth = depth + 1;
     if (nextDepth > maxDepth) {
@@ -487,7 +558,7 @@ class DevicesDAGNode {
 
     // 5. 沿出边递归到子节点
     const childResult = edge.target.dispatch(routing.currentPacket, {
-      path: joinPath(path, firstSegment),
+      path: appendRouteSegment(path, firstSegment),
       services: mergedServices,
       depth: nextDepth,
       maxDepth,
@@ -495,15 +566,21 @@ class DevicesDAGNode {
       strict,
       trace,
       edgeNotFoundFallback,
-      remainingSegments: routing.routeSegments.slice(1),
+      remainingSegments: routing.routeSegments,
+      segmentIndex: routing.segmentIndex + 1,
     });
 
+    const mergedPackets =
+      routing.finalPackets.length === 0 && !hasDeferred
+        ? childResult.packets
+        : [
+            ...routing.finalPackets,
+            ...childResult.packets,
+            ...drainDeferred(),
+          ];
+
     return {
-      packets: [
-        ...routing.finalPackets,
-        ...childResult.packets,
-        ...drainDeferred(),
-      ],
+      packets: mergedPackets,
       services:
         childResult.services || (servicesChanged ? mergedServices : undefined),
     };
@@ -512,13 +589,14 @@ class DevicesDAGNode {
   /**
    * 调用本节点 handler 并规整其结果
    * @description
-   * 无 handler 的节点（如 ghost）返回透传结果，将信号原样交给后续路由。
+   * 无 handler 的节点（如 ghost）返回透传标记，避免热路径构造多余 SignalPacket。
    * handler 抛错时 strict 模式直接抛出，否则记录错误并按无结果处理；
    * 返回 Promise 的 async handler 在 strict 模式抛错，否则告警并忽略。
    * @param {SignalPacket} pkt - 输入信号包
+   * @param {Function|null} handler - 当前节点处理器
    * @param {Object} options - 调用选项
    * @param {string} options.path - 当前节点路径
-   * @param {Object} options.services - 合并后的静态服务上下文
+   * @param {Readonly<Object>} options.services - 合并后的静态服务上下文
    * @param {number} options.depth - 当前递归深度
    * @param {number} options.maxDepth - 最大分发深度
    * @param {Object|null} options.dag - 所属 DAG 实例
@@ -527,13 +605,17 @@ class DevicesDAGNode {
    * @returns {import("../dag-type.js").DevicesDAGHandlerResult} 规整后的 handler 结果
    * @private
    */
-  _invoke(pkt, { path, services, depth, maxDepth, dag, strict, trace }) {
-    const handler = this.getHandler?.() ?? this.handler;
+  _invoke(pkt, handler, { path, services, depth, maxDepth, dag, strict, trace }) {
     if (typeof handler !== "function") {
       return {
-        packets: [new SignalPacket("", pkt.signals)],
+        packets: [],
         explicitPackets: false,
+        passthrough: true,
       };
+    }
+
+    if (strict) {
+      assertValidSignalPacket(pkt, path);
     }
 
     const handlerContext = this._buildHandlerContext(pkt, {
@@ -572,8 +654,8 @@ class DevicesDAGNode {
   /**
    * 根据 handler 结果决策下一跳路由
    * @description
-   * 依次处理 `redirect` 改写、主包/延迟包拆分、`defaultRoute` 兜底，
-   * 产出继续下钻所需的路径段、当前包，以及不再下钻的终结包与延迟包。
+   * 依次处理主包/延迟包拆分与 `defaultRoute` 兜底，
+   * 产出继续下钻所需的路径段与游标、当前包，以及不再下钻的终结包与延迟包。
    * 所有 `to` 必须是相对路径，绝对路径直接抛错。
    *
    * 主包 `to` 为空时的语义（按优先级）：
@@ -585,22 +667,37 @@ class DevicesDAGNode {
    * @param {import("../dag-type.js").DevicesDAGHandlerResult} result - 规整后的 handler 结果
    * @param {Object} options - 路由选项
    * @param {string} options.path - 当前节点路径（用于错误信息）
-   * @param {string[]} options.routeSegments - 剩余路径段
+   * @param {string[]} options.routeSegments - 剩余路径段数组
+   * @param {number} options.segmentIndex - routeSegments 当前游标
    * @param {SignalPacket} options.currentPacket - 当前信号包
-   * @returns {{ routeSegments: string[], currentPacket: SignalPacket, finalPackets: SignalPacket[], deferredPackets: SignalPacket[] }}
+   * @returns {{ routeSegments: string[], segmentIndex: number, currentPacket: SignalPacket, finalPackets: SignalPacket[], deferredPackets: SignalPacket[] }}
    * @private
    */
-  _route(result, { path, routeSegments, currentPacket }) {
+  _route(result, { path, routeSegments, segmentIndex, currentPacket }) {
     const finalPackets = [];
     const deferredPackets = [];
 
-    if (result.redirect) {
-      if (result.redirect.startsWith("/")) {
-        throw new Error(
-          `Handler at "${path}" returned an absolute redirect "${result.redirect}". Redirect must be a relative path.`,
-        );
+    // 无 handler 透传快路径：仅在走 defaultRoute 或已到叶子时创建空 to 的 SignalPacket
+    if (result.passthrough) {
+      if (this.defaultRoute) {
+        return {
+          routeSegments: normalizePath(this.defaultRoute),
+          segmentIndex: 0,
+          currentPacket: new SignalPacket("", currentPacket.signals),
+          finalPackets,
+          deferredPackets,
+        };
       }
-      routeSegments = normalizePath(result.redirect);
+      if (segmentIndex >= routeSegments.length) {
+        finalPackets.push(new SignalPacket("", currentPacket.signals));
+      }
+      return {
+        routeSegments,
+        segmentIndex,
+        currentPacket,
+        finalPackets,
+        deferredPackets,
+      };
     }
 
     if (result.packets.length > 0) {
@@ -613,11 +710,13 @@ class DevicesDAGNode {
           );
         }
         routeSegments = normalizePath(primaryPacket.to);
+        segmentIndex = 0;
         currentPacket = primaryPacket;
       } else if (this.defaultRoute) {
         routeSegments = normalizePath(this.defaultRoute);
+        segmentIndex = 0;
         currentPacket = primaryPacket;
-      } else if (routeSegments.length === 0) {
+      } else if (segmentIndex >= routeSegments.length) {
         finalPackets.push(primaryPacket);
       } else if (primaryPacket.signals !== currentPacket.signals) {
         // 主包 to 为空：就地替换信号，保留原路由信息沿剩余路径继续
@@ -628,8 +727,8 @@ class DevicesDAGNode {
       }
 
       // 额外包在主包路由决策之后处理：无 to 的包沿主包生效路径延迟分发
-      for (const extraPkt of result.packets.slice(1)) {
-        const p = SignalPacket.from(extraPkt);
+      for (let i = 1; i < result.packets.length; i++) {
+        const p = SignalPacket.from(result.packets[i]);
         if (p.to) {
           if (p.to.startsWith("/")) {
             throw new Error(
@@ -637,21 +736,32 @@ class DevicesDAGNode {
             );
           }
           deferredPackets.push(p);
-        } else if (routeSegments.length > 0) {
+        } else if (segmentIndex < routeSegments.length) {
+          const remaining =
+            segmentIndex === 0
+              ? routeSegments
+              : routeSegments.slice(segmentIndex);
           deferredPackets.push(
-            new SignalPacket(joinPath(routeSegments), p.signals),
+            new SignalPacket(joinPath(remaining), p.signals),
           );
         } else {
           finalPackets.push(p);
         }
       }
     } else if (!result.explicitPackets) {
-      if (routeSegments.length === 0 && this.defaultRoute) {
+      if (segmentIndex >= routeSegments.length && this.defaultRoute) {
         routeSegments = normalizePath(this.defaultRoute);
+        segmentIndex = 0;
       }
     }
 
-    return { routeSegments, currentPacket, finalPackets, deferredPackets };
+    return {
+      routeSegments,
+      segmentIndex,
+      currentPacket,
+      finalPackets,
+      deferredPackets,
+    };
   }
 
   /**
@@ -725,8 +835,7 @@ class DevicesDAGNode {
     }
 
     const child = edge.target;
-    const childPath = joinPath(path, firstSegment);
-    const childRemaining = segments.slice(1);
+    const childPath = appendRouteSegment(path, firstSegment);
     const nextDepth = depth + 1;
     if (nextDepth > maxDepth) {
       throw new Error(
@@ -742,7 +851,8 @@ class DevicesDAGNode {
       dag,
       strict,
       trace,
-      remainingSegments: childRemaining,
+      remainingSegments: segments,
+      segmentIndex: 1,
     });
   }
 

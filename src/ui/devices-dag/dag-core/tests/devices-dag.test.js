@@ -599,13 +599,13 @@ describe("DevicesDAG", () => {
       expect(bHandler).not.toHaveBeenCalled();
     });
 
-    test("handler 返回 redirect 应覆盖下一段路由", () => {
+    test("handler 返回 ctx.routeToChild 应覆盖下一段路由", () => {
       const dag = new DevicesDAG();
       dag.ensureNode("/a/x");
       dag.ensureNode("/a/y");
       dag.configureNode("/a", {
-        handler() {
-          return { redirect: "y" };
+        handler(pkt, ctx) {
+          return ctx.routeToChild("y", pkt.signals);
         },
       });
       const xHandler = jest.fn();
@@ -616,6 +616,32 @@ describe("DevicesDAG", () => {
       dag.dispatch({ to: "/a/x", signals: [{ type: "test" }] });
       expect(xHandler).not.toHaveBeenCalled();
       expect(yHandler).toHaveBeenCalled();
+    });
+
+    test("handler 返回 ctx.forward 应在有 defaultRoute 时走默认出边、无 defaultRoute 时沿剩余路径续传", () => {
+      const dag = new DevicesDAG();
+      dag.ensureNode("/a/b/c");
+      dag.configureNode("/a", {
+        handler(pkt, ctx) {
+          return ctx.forward([{ type: "transformed" }]);
+        },
+      });
+      dag.configureNode("/a/b", {
+        defaultRoute: "c",
+        handler(pkt, ctx) {
+          return ctx.forward(pkt.signals);
+        },
+      });
+
+      const received = [];
+      dag.configureNode("/a/b/c", {
+        handler(pkt) {
+          received.push(pkt.signals.map((s) => s.type));
+        },
+      });
+
+      dag.dispatch({ to: "/a/b", signals: [{ type: "raw" }] });
+      expect(received).toEqual([["transformed"]]);
     });
   });
 
@@ -916,22 +942,21 @@ describe("DevicesDAG", () => {
       expect(collected).toContainEqual(["y-leaf"]);
     });
 
-    test("redirect 后再遇到 packets.to 应覆盖 redirect 的路径", () => {
+    test("handler 返回 packets[0].to 应改写后续剩余路径", () => {
       const dag = new DevicesDAG();
-      dag.ensureNode("/a/redirect-target");
+      dag.ensureNode("/a/original-target");
       dag.ensureNode("/a/packet-target");
 
       dag.configureNode("/a", {
         handler() {
           return {
-            redirect: "redirect-target",
             packets: [{ to: "packet-target", signals: [{ type: "final" }] }],
           };
         },
       });
 
       const calls = [];
-      dag.configureNode("/a/redirect-target", {
+      dag.configureNode("/a/original-target", {
         handler: jest.fn(),
       });
       dag.configureNode("/a/packet-target", {
@@ -940,37 +965,10 @@ describe("DevicesDAG", () => {
         },
       });
 
-      dag.dispatch({ to: "/a/original", signals: [] });
+      dag.dispatch({ to: "/a/original-target", signals: [] });
 
-      // packets[0].to 覆盖了 redirect
-      expect(dag.getNode("/a/redirect-target").handler).not.toHaveBeenCalled();
+      expect(dag.getNode("/a/original-target").handler).not.toHaveBeenCalled();
       expect(calls).toEqual([["final"]]);
-    });
-
-    test("仅 redirect 无 packets 时应正确修改后续路径", () => {
-      const dag = new DevicesDAG();
-      dag.ensureNode("/a/redirect-target");
-      dag.ensureNode("/a/original-target");
-
-      dag.configureNode("/a", {
-        handler() {
-          return { redirect: "redirect-target" };
-        },
-      });
-
-      const calls = [];
-      dag.configureNode("/a/redirect-target", {
-        handler(pkt) {
-          calls.push(pkt.signals.map((s) => s.type));
-        },
-      });
-      dag.configureNode("/a/original-target", { handler: jest.fn() });
-
-      dag.dispatch({
-        to: "/a/original-target",
-        signals: [{ type: "rerouted" }],
-      });
-      expect(calls).toEqual([["rerouted"]]);
     });
 
     test("stop 时返回的 packets 应一并收入最终结果", () => {
@@ -1100,16 +1098,13 @@ describe("DevicesDAG", () => {
       expect(finalServices[0]).toEqual({ layerA: 1, layerB: 2 });
     });
 
-    test("redirect 后 handler 返回 packets.to 应正确变更路径", () => {
+    test("handler 返回多段 packets.to 应沿新子路径直达目标节点", () => {
       const dag = new DevicesDAG();
-      dag.ensureNode("/a/redirected/leaf");
       dag.ensureNode("/a/packet-override/leaf");
 
       dag.configureNode("/a", {
         handler() {
-          // redirect 先作用于 segments，但 packets[0].to 会立即覆盖
           return {
-            redirect: "redirected/leaf",
             packets: [
               { to: "packet-override/leaf", signals: [{ type: "final" }] },
             ],
@@ -1128,18 +1123,16 @@ describe("DevicesDAG", () => {
       expect(calls).toEqual([["final"]]);
     });
 
-    test("handler 返回包含 stop/redirect/packets 的混合格式", () => {
+    test("handler 返回包含 stop 与 packets 的混合格式应立即终止并返回结果包", () => {
       const dag = new DevicesDAG();
       dag.ensureNode("/a/b");
       dag.ensureNode("/a/c");
 
-      // 混合：redirect 修改路径 + 但 stop 会终止
       dag.configureNode("/a", {
         handler() {
           return {
-            redirect: "c",
             stop: true,
-            packets: [{ signals: [{ type: "stopped" }] }],
+            packets: [{ to: "c", signals: [{ type: "stopped" }] }],
           };
         },
       });
@@ -1150,7 +1143,6 @@ describe("DevicesDAG", () => {
       dag.configureNode("/a/c", { handler: cHandler });
 
       const result = dag.dispatch({ to: "/a/b", signals: [{ type: "t" }] });
-      // stop 先于 redirect 生效 → redirect 不会执行
       expect(bHandler).not.toHaveBeenCalled();
       expect(cHandler).not.toHaveBeenCalled();
       expect(result.packets[0].signals.map((s) => s.type)).toEqual(["stopped"]);
@@ -1220,7 +1212,7 @@ describe("DevicesDAG", () => {
       expect(calls).toEqual([["forwarded"]]);
     });
 
-    test("handler 返回裸对象（无 packets/stop/redirect/context 标记）应视为信号包", () => {
+    test("handler 返回裸对象（无 packets/stop 标记）应视为信号包", () => {
       const dag = new DevicesDAG();
       dag.ensureNode("/a/b");
 
@@ -2276,6 +2268,61 @@ describe("DevicesDAG", () => {
       });
 
       expect(result.trace).toBeUndefined();
+    });
+  });
+
+  describe("HandlerContext 一致性与只读服务透传", () => {
+    test("umount 钩子应收到与 dispatch 同构的 HandlerContext（含 getState/patchState/signalPacket=null 与跨节点守卫）", () => {
+      const dag = new DevicesDAG({ strict: true });
+      dag.ensureNode("/other");
+      dag.configureNode("/a/b", {
+        handler(pkt, ctx) {
+          ctx.patchState({ count: 7 });
+          return ctx.stop();
+        },
+        umount(ctx) {
+          expect(ctx.signalPacket).toBeNull();
+          expect(ctx.path).toBe("/a/b");
+          expect(ctx.getState()).toEqual({ count: 7 });
+          expect(ctx.state).toEqual({ count: 7 });
+          expect(ctx.services.reason).toBe("cleanup");
+          expect(() => ctx.setNodeState("/other", { leak: true })).toThrow(
+            /cross-node/,
+          );
+          ctx.patchState({ disposed: true });
+          expect(ctx.getState()).toEqual({ count: 7, disposed: true });
+        },
+      });
+
+      dag.dispatch({ to: "/a/b", signals: [{ type: "t" }] });
+      expect(dag.unmount("/a/b", { reason: "cleanup" })).toBe(true);
+    });
+
+    test("无新 services 声明的下游节点应复用冻结的父级 services 引用", () => {
+      const dag = new DevicesDAG();
+      const seenServices = [];
+      dag.configureNode("/vp", {
+        services: { marker: "v1" },
+      });
+      dag.configureNode("/vp/a", {
+        handler(pkt, ctx) {
+          seenServices.push(ctx.services);
+          return ctx.routeToChild("b", pkt.signals);
+        },
+      });
+      dag.configureNode("/vp/a/b", {
+        handler(pkt, ctx) {
+          seenServices.push(ctx.services);
+          return ctx.stop();
+        },
+      });
+
+      dag.dispatch({ to: "/vp/a", signals: [{ type: "t" }] });
+
+      expect(seenServices).toHaveLength(2);
+      expect(seenServices[0]).toBe(seenServices[1]);
+      expect(Object.isFrozen(seenServices[0])).toBe(true);
+      expect(seenServices[0].marker).toBe("v1");
     });
   });
 });

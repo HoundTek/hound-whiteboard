@@ -54,9 +54,7 @@ function isSubDAGDefinition(value) {
 function normalizeHandlerResult(rawResult, options = {}) {
   if (
     isPlainObject(rawResult) &&
-    (Array.isArray(rawResult.packets) ||
-      "stop" in rawResult ||
-      "redirect" in rawResult)
+    (Array.isArray(rawResult.packets) || "stop" in rawResult)
   ) {
     return {
       ...rawResult,
@@ -73,22 +71,10 @@ function normalizeHandlerResult(rawResult, options = {}) {
   }
 
   if (Array.isArray(rawResult)) {
-    const packets = [];
-    for (const item of rawResult) {
-      if (
-        isPlainObject(item) &&
-        (Array.isArray(item.packets) ||
-          "stop" in item ||
-          "redirect" in item)
-      ) {
-        packets.push(
-          ...SignalPacket.normalizeResult(item.packets ?? [], options),
-        );
-      } else {
-        packets.push(SignalPacket.from(item, options));
-      }
-    }
-    return { packets, explicitPackets: true };
+    return {
+      packets: rawResult.map((item) => SignalPacket.from(item, options)),
+      explicitPackets: true,
+    };
   }
 
   return {

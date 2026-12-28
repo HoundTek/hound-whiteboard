@@ -27,8 +27,12 @@ import { SignalPacket } from "./signal.js";
 import { CounterPool } from "../../../kernel/utils/counter-pool.js";
 import { isPlainObject, isSubDAGDefinition } from "./dag-utils.js";
 import { wouldCreateCycle, applyNodeDefinitionToNode } from "./dag-utils.js";
-import { DevicesDAGNode } from "./dag-node-edge.js";
-import { DevicesDAGEdge } from "./dag-node-edge.js";
+import {
+  validateSubDAGDefinition,
+  assertServiceConsistency,
+} from "./dag-validator.js";
+import { DevicesDAGNode, DevicesDAGEdge } from "./dag-node-edge.js";
+import { createHandlerContext, EMPTY_FROZEN_OBJECT } from "./dag-context.js";
 import { dagToString } from "./dag-debug.js";
 import { Logger } from "../../../kernel/utils/log/logger.js";
 import { logBus } from "../../../kernel/utils/log/log-bus.js";
@@ -475,41 +479,12 @@ class DevicesDAG {
 
   /**
    * 检查全图服务上下文无冲突
-   * @description
-   * 服务冲突的定义：同一 key 被两个存在可达关系的节点重复声明
-   * （dispatch 时服务沿路径累积，重复 key 会导致后者无法合并）。
-   * 无环图中等价于：对每个声明 services 的节点，其可达下游不得再声明同名 key。
-   * 本检查在装配期（configureNode / mount / addEdge / mountSubDAG）自动执行，
-   * 冲突时抛错，由调用方负责回滚。
+   * @description 委托 {@link assertServiceConsistency}（dag-validator.js 的共享校验实现）。
    * @throws {Error} 当存在服务 key 冲突时
    * @private
    */
   _assertServiceConsistency() {
-    for (const source of this._nodes.values()) {
-      if (!isPlainObject(source.services)) continue;
-      if (Object.keys(source.services).length === 0) continue;
-
-      // DFS 可达下游，检查 key 交集
-      const visited = new Set([source.id]);
-      const stack = [...source.outEdges.values()].map((edge) => edge.target);
-      while (stack.length > 0) {
-        const node = stack.pop();
-        if (visited.has(node.id)) continue;
-        visited.add(node.id);
-        if (isPlainObject(node.services)) {
-          for (const key of Object.keys(node.services)) {
-            if (Object.prototype.hasOwnProperty.call(source.services, key)) {
-              throw new Error(
-                `Service context key "${key}" conflicts: declared at "${source.path ?? `#${source.id}`}" and again at reachable "${node.path ?? `#${node.id}`}".`,
-              );
-            }
-          }
-        }
-        for (const edge of node.outEdges.values()) {
-          stack.push(edge.target);
-        }
-      }
-    }
+    assertServiceConsistency(this._nodes.values());
   }
 
   /**
@@ -830,8 +805,13 @@ class DevicesDAG {
     const { rootPath = "/", rootNodeId = 0, nodes, edges = [] } = subDAGDef;
     const targetRootPath = joinPath(basePath, rootPath);
 
-    // 阶段 0：纯校验（零副作用）
-    this._validateSubDAGMount(targetRootPath, rootNodeId, nodes, edges);
+    // 阶段 0：纯校验（零副作用），与 DevicesDAGNode.createGraph 共用校验实现
+    validateSubDAGDefinition(nodes, edges, {
+      rootNodeId,
+      targetRootPath,
+      existingRoot: this.getNode(targetRootPath) ?? null,
+      mountedToolInstances: this._mountedToolInstances,
+    });
 
     /** @type {Map<number, DevicesDAGNode>} */
     const idMap = new Map();
@@ -913,119 +893,6 @@ class DevicesDAG {
 
     this._mountedSubDAGDefs.add(trackDef);
     return mountedNodes;
-  }
-
-  /**
-   * 挂载子图前的纯校验（零副作用）
-   * @description
-   * 把所有可预见的挂载失败前置到任何副作用产生之前：
-   * - 边引用的局部 id 必须存在，边名必须是非空字符串
-   * - 同一源节点的边名不得重复（定义内重复或与既有出边冲突）
-   * - 子图内部不得成环（新节点不可达自既有图，环只能出现在定义内部）
-   * - `def.tool` 不得已挂载在本 DAG 中
-   * - 根节点已存在且已有 handler 时，定义不得再提供 handler / tool
-   * @param {string} targetRootPath - 子图根的目标路径
-   * @param {number} rootNodeId - 子图根节点局部 id
-   * @param {Map<number, SubDAGNodeDefinition>|undefined} nodes - 节点定义
-   * @param {SubDAGEdgeDefinition[]} edges - 边定义列表
-   * @private
-   */
-  _validateSubDAGMount(targetRootPath, rootNodeId, nodes, edges) {
-    const existingRoot = this.getNode(targetRootPath);
-
-    if (nodes) {
-      for (const [localId, nodeDef] of nodes) {
-        if (!nodeDef) continue;
-        if (nodeDef.tool && this._mountedToolInstances.has(nodeDef.tool)) {
-          throw new Error(
-            `Tool instance is already mounted in this DAG (sub-dag node ${localId}). A tool instance cannot be mounted more than once.`,
-          );
-        }
-        if (
-          localId === rootNodeId &&
-          existingRoot?.handler &&
-          (nodeDef.handler != null || nodeDef.tool)
-        ) {
-          throw new Error(
-            `Cannot mount sub-dag at "${targetRootPath}": root node already has a handler.`,
-          );
-        }
-      }
-    }
-
-    /** @type {Map<number, Set<number>>} 定义内邻接表（局部 id → 后继局部 id） */
-    const localAdjacency = new Map();
-    /** @type {Map<number, Set<string>>} 定义内边名表（局部 id → 已用边名） */
-    const edgeNamesBySource = new Map();
-
-    for (const edgeDef of edges) {
-      const { name, fromNodeId, toNodeId } = edgeDef ?? {};
-      if (typeof name !== "string" || !name) {
-        throw new Error(`Sub-dag edge name must be a non-empty string.`);
-      }
-      if (!nodes?.has(fromNodeId) || !nodes?.has(toNodeId)) {
-        throw new Error(
-          `Sub-dag edge "${name}" references unknown node id (${fromNodeId} → ${toNodeId}).`,
-        );
-      }
-      // 与既有出边冲突（仅根节点可能预先存在）
-      if (fromNodeId === rootNodeId && existingRoot?.outEdges.has(name)) {
-        throw new Error(
-          `Edge "${name}" already exists from node at "${targetRootPath}".`,
-        );
-      }
-      const names = edgeNamesBySource.get(fromNodeId) ?? new Set();
-      if (names.has(name)) {
-        throw new Error(
-          `Duplicate edge name "${name}" from sub-dag node ${fromNodeId}.`,
-        );
-      }
-      names.add(name);
-      edgeNamesBySource.set(fromNodeId, names);
-
-      const targets = localAdjacency.get(fromNodeId) ?? new Set();
-      targets.add(toNodeId);
-      localAdjacency.set(fromNodeId, targets);
-    }
-
-    this._assertLocalDefAcyclic(localAdjacency, nodes);
-  }
-
-  /**
-   * 检查子图定义内部是否成环（三色 DFS）
-   * @param {Map<number, Set<number>>} localAdjacency - 定义内邻接表
-   * @param {Map<number, SubDAGNodeDefinition>|undefined} nodes - 节点定义
-   * @private
-   */
-  _assertLocalDefAcyclic(localAdjacency, nodes) {
-    if (!nodes) return;
-
-    const WHITE = 0;
-    const GRAY = 1;
-    const BLACK = 2;
-    /** @type {Map<number, number>} */
-    const color = new Map();
-
-    /**
-     * @param {number} id - 局部节点 id
-     * @returns {boolean} 发现回边（成环）则返回 true
-     */
-    const visit = (id) => {
-      color.set(id, GRAY);
-      for (const next of localAdjacency.get(id) ?? []) {
-        const nextColor = color.get(next) ?? WHITE;
-        if (nextColor === GRAY) return true;
-        if (nextColor === WHITE && visit(next)) return true;
-      }
-      color.set(id, BLACK);
-      return false;
-    };
-
-    for (const id of nodes.keys()) {
-      if ((color.get(id) ?? WHITE) === WHITE && visit(id)) {
-        throw new Error(`Sub-dag definition contains a cycle.`);
-      }
-    }
   }
 
   /**
@@ -1120,7 +987,7 @@ class DevicesDAG {
 
     return this._ghost.dispatch(new SignalPacket(to, startPacket.signals), {
       path: "",
-      services: {},
+      services: EMPTY_FROZEN_OBJECT,
       depth: 0,
       maxDepth: this._maxDispatchDepth,
       strict: this._strict,
@@ -1132,11 +999,12 @@ class DevicesDAG {
 
   /**
    * 生成设备图的树状字符串表示（委托 dag-debug.js）
-   * @see {@link module:core/devices-dag/dag-debug.dagToString}
+   * @see {@link module:ui/devices-dag/dag-core/dag-debug.dagToString}
+   * @param {Object} [options={}] - 格式化选项（透传给 dagToString）
    * @returns {string}
    */
-  toString() {
-    return dagToString(this);
+  toString(options = {}) {
+    return dagToString(this, options);
   }
 
   /**
@@ -1214,21 +1082,16 @@ class DevicesDAG {
       this._umountSubgraph(edge.target, context, visited, childPath);
     }
 
-    // 执行卸载钩子
+    // 执行卸载钩子（与 dispatch / wrapper 共用标准 handlerContext 工厂）
     if (typeof root.umount === "function") {
-      const handlerContext = {
-        node: root,
-        dag: this,
+      const handlerContext = createHandlerContext(root, null, {
         path: nodePath,
-        semantics: { ...root.semantics },
-        defaultRoute: root.defaultRoute,
-        resolvedDefaultRoutePath: "",
+        services: context,
         depth: 0,
-        signalPacket: undefined,
-        services: { ...context },
-        getNodeState: (pathOrId) => this.getNodeState(pathOrId),
-        setNodeState: (pathOrId, state) => this.setNodeState(pathOrId, state),
-      };
+        maxDepth: this._maxDispatchDepth,
+        dag: this,
+        strict: this._strict,
+      });
       try {
         root.umount(handlerContext);
       } catch (error) {
