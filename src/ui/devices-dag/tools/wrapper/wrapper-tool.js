@@ -7,7 +7,12 @@
 
 import { SignalPacket } from "../../dag-core/signal.js";
 import { DevicesDAGNode } from "../../dag-core/dag-node-edge.js";
-import { createHandlerContext } from "../../dag-core/dag-context.js";
+import {
+  createHandlerContext,
+  hasOwnKeys,
+  EMPTY_FROZEN_OBJECT,
+} from "../../dag-core/dag-context.js";
+import { isPlainObject } from "../../dag-core/dag-utils.js";
 import { Tool } from "../tool.js";
 
 /**
@@ -122,18 +127,63 @@ class WrapperTool extends Tool {
   }
 
   /**
+   * 声明向指定槽位派生的只读会话级服务（子类钩子）
+   * @description
+   * 默认返回 null（直接沿用父上下文 services，零拷贝）。
+   * 子类需要向槽位透传会话级上下文（如 handoff 的 `supraKey`）时覆写本钩子，
+   * 避免手写 `{ ...parentContext, services: ... }` 破坏父上下文原型链。
+   * @param {string} scopeId - 槽位标识
+   * @param {import("../../dag-type.js").DevicesDAGHandlerContext} [parentContext={}] - 父级处理器上下文
+   * @returns {Object|null} 附加到槽位的只读服务键值对，或 null
+   * @protected
+   */
+  _getSlotExtraServices(scopeId, parentContext = {}) {
+    void scopeId;
+    void parentContext;
+    return null;
+  }
+
+  /**
+   * 合并父上下文服务与槽位会话级派生服务
+   * @param {string} scopeId - 槽位标识
+   * @param {import("../../dag-type.js").DevicesDAGHandlerContext} [parentContext={}] - 父级处理器上下文
+   * @param {Object|null} [extraServices=null] - 显式传入的附加服务（优先于 `_getSlotExtraServices`）
+   * @returns {Readonly<Object>} 合并后的只读服务快照
+   * @private
+   */
+  _resolveSlotServices(scopeId, parentContext = {}, extraServices = null) {
+    const baseServices = parentContext?.services ?? EMPTY_FROZEN_OBJECT;
+    const derived =
+      extraServices !== null && extraServices !== undefined
+        ? extraServices
+        : this._getSlotExtraServices(scopeId, parentContext);
+
+    if (!isPlainObject(derived) || !hasOwnKeys(derived)) {
+      return baseServices;
+    }
+
+    return Object.freeze({
+      ...baseServices,
+      ...derived,
+    });
+  }
+
+  /**
    * 将信号包分发到指定槽位
    * @description
    * services 从父上下文透传并缓存为最近一次 services（供完成回调使用）；
+   * 若存在会话级派生服务（经 `extraServices` 参数或 `_getSlotExtraServices` 钩子提供），
+   * 自动与父 services 合并为冻结快照下传，不污染父上下文。
    * strict、maxDepth、trace 与父上下文共享，depth 在槽位入口递增一级；
    * 子上下文路径为 `${parentContext.path}/${scopeId}`，仅作标识用途。
    * @param {string} scopeId - 槽位标识
    * @param {SignalPacket|Object} packet - 输入信号包
    * @param {import("../../dag-type.js").DevicesDAGHandlerContext} [parentContext={}] - 父级处理器上下文
+   * @param {Object|null} [extraServices=null] - 可选的槽位附加只读服务
    * @returns {*} dispatch 结果
    * @protected
    */
-  _dispatchToSlot(scopeId, packet, parentContext = {}) {
+  _dispatchToSlot(scopeId, packet, parentContext = {}, extraServices = null) {
     const slot = this.#slots.get(scopeId);
     if (!slot) {
       return undefined;
@@ -144,8 +194,13 @@ class WrapperTool extends Tool {
     }
 
     const execution = parentContext?.execution ?? {};
+    const services = this._resolveSlotServices(
+      scopeId,
+      parentContext,
+      extraServices,
+    );
     return slot.node.dispatch(SignalPacket.from(packet), {
-      services: parentContext?.services,
+      services,
       path: `${parentContext?.path ?? ""}/${scopeId}`,
       depth: (parentContext?.depth ?? 0) + 1,
       maxDepth: execution.maxDepth,
@@ -159,17 +214,23 @@ class WrapperTool extends Tool {
    * @description
    * 复用共享的 handler context 工厂，字段与真实 DAG 一致；`dag` 恒为 null，
    * `signalPacket` 为 null，`depth` 为 0，状态读写落在槽位 shell 节点自身 state 上。
+   * 自动合并 `_getSlotExtraServices` 或显式 `extraServices` 提供的会话级派生服务。
    * strict、maxDepth、trace 从父上下文继承，保证生命周期直调与信号分发策略一致。
    * 用于在信号分发之外直接调用子工具的生命周期方法（如 `endAction` / `cancelAction` / `discardAction`），
    * 保证子工具在这些路径上的状态读写与信号流程中一致。
    * @param {string} scopeId - 槽位标识
    * @param {import("../../dag-type.js").DevicesDAGHandlerContext} [parentContext={}] - 父级处理器上下文
+   * @param {Object|null} [extraServices=null] - 可选的槽位附加只读服务
    * @returns {Object} 槽位作用域上下文
    * @protected
    */
-  _buildSlotContext(scopeId, parentContext = {}) {
+  _buildSlotContext(scopeId, parentContext = {}, extraServices = null) {
     const slot = this.#slots.get(scopeId);
-    const services = parentContext?.services ?? {};
+    const services = this._resolveSlotServices(
+      scopeId,
+      parentContext,
+      extraServices,
+    );
     const path = `${parentContext?.path ?? ""}/${scopeId}`;
     if (!slot) {
       return { services, path };

@@ -358,4 +358,44 @@ describe("WrapperTool", () => {
     expect(slotEntry).toBeDefined();
     expect(slotEntry.depth).toBe(wrapperEntry.depth + 1);
   });
+
+  test("_dispatchToSlot 与 _buildSlotContext 应自动合并 _getSlotExtraServices 且不污染父 services", () => {
+    class ScopedWrapper extends TestWrapper {
+      _getSlotExtraServices(scopeId) {
+        return { scopedSlot: scopeId, supraKey: "s1" };
+      }
+    }
+
+    const wrapper = new ScopedWrapper();
+    const toolA = new StateWritingTool(1);
+    wrapper._addSlot("a", toolA);
+
+    const parentServices = { board: { id: "b1" } };
+    const parentCtx = { services: parentServices, path: "/wf/scoped" };
+
+    wrapper._dispatchToSlot(
+      "a",
+      { signals: [{ type: "position", context: { value: { x: 1, y: 2 } } }] },
+      parentCtx,
+    );
+
+    expect(toolA.calls).toHaveLength(1);
+    const receivedServices = toolA.calls[0].context.services;
+    expect(receivedServices.board).toBe(parentServices.board);
+    expect(receivedServices.scopedSlot).toBe("a");
+    expect(receivedServices.supraKey).toBe("s1");
+    expect(Object.isFrozen(receivedServices)).toBe(true);
+    expect(parentServices.supraKey).toBeUndefined();
+
+    const builtCtx = wrapper._buildSlotContext("a", parentCtx);
+    expect(builtCtx.services.board).toBe(parentServices.board);
+    expect(builtCtx.services.supraKey).toBe("s1");
+    expect(Object.isFrozen(builtCtx.services)).toBe(true);
+
+    const overrideCtx = wrapper._buildSlotContext("a", parentCtx, {
+      supraKey: "override",
+    });
+    expect(overrideCtx.services.supraKey).toBe("override");
+    expect(overrideCtx.services.scopedSlot).toBeUndefined();
+  });
 });

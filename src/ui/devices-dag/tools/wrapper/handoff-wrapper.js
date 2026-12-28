@@ -83,46 +83,13 @@ class HandoffWrapperTool extends WrapperTool {
   }
 
   /**
-   * 分发信号包到槽位（注入会话超分子 key）
-   * @param {string} scopeId - 槽位标识
-   * @param {import("../../dag-type.js").SignalPacket|Object} packet - 输入信号包
-   * @param {import("../../dag-type.js").DevicesDAGHandlerContext} [parentContext={}] - 父上下文
-   * @returns {*} 分发结果
+   * 向槽位派生会话超分子 key（供基座自动合并进槽位 services）
+   * @description 会话超分子开启期间，所有子槽位分发与生命周期调用自动携带 `supraKey`。
+   * @returns {{ supraKey: string }|null}
    * @protected
    */
-  _dispatchToSlot(scopeId, packet, parentContext = {}) {
-    // 会话超分子 key 经 services 透传：子工具的提交随之指定归属
-    return super._dispatchToSlot(
-      scopeId,
-      packet,
-      this.#sessionKey === null
-        ? parentContext
-        : {
-            ...parentContext,
-            services: {
-              ...parentContext?.services,
-              supraKey: this.#sessionKey,
-            },
-          },
-    );
-  }
-
-  /**
-   * 构造槽位作用域上下文（注入会话超分子 key）
-   * @param {string} scopeId - 槽位标识
-   * @param {import("../../dag-type.js").DevicesDAGHandlerContext} [parentContext={}] - 父上下文
-   * @returns {Object} 槽位作用域上下文
-   * @protected
-   */
-  _buildSlotContext(scopeId, parentContext = {}) {
-    const slotContext = super._buildSlotContext(scopeId, parentContext);
-    if (this.#sessionKey !== null) {
-      slotContext.services = {
-        ...slotContext.services,
-        supraKey: this.#sessionKey,
-      };
-    }
-    return slotContext;
+  _getSlotExtraServices() {
+    return this.#sessionKey === null ? null : { supraKey: this.#sessionKey };
   }
 
   /**
