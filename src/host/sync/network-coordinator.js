@@ -911,12 +911,31 @@ function createNetworkCoordinator(options) {
   const handleMessage = (message) => {
     if (state === "closed") return;
     switch (message.type) {
-      case "joined":
+      case "joined": {
         if (state !== "connecting") return;
         state = "joined";
         boardCore.setBlobResolver?.(fetchRemoteBlobs);
-        if (Array.isArray(message.peers) && message.peers.length > 0) {
-          sendRequestInit(localLastSeen());
+        const hubLastSeen = message.hub?.lastSeen;
+        const localSeen = localLastSeen();
+        // 类 git push：将本地有而 Sync Hub 尚缺的离线记录推给中心裸仓
+        if (hubLastSeen && typeof hubLastSeen === "object") {
+          const toPush = filterGapRecords(hubLastSeen);
+          if (toPush.length > 0) {
+            send({ type: "records", records: toPush });
+          }
+        }
+        // 类 git pull：Hub 水位领先本端，或房间已有其他在线成员时拉取缺口与在途分子
+        const hubAhead =
+          hubLastSeen &&
+          typeof hubLastSeen === "object" &&
+          Object.entries(hubLastSeen).some(
+            ([src, seq]) => typeof seq === "number" && seq > (localSeen[src] ?? 0),
+          );
+        const hasPeers = Array.isArray(message.peers) && message.peers.length > 0;
+        if (hubAhead || hasPeers) {
+          sendRequestInit(localSeen);
+        }
+        if (hasPeers) {
           rebroadcastLocalActivity();
         }
         if (digestTimer !== null) clearInterval(digestTimer);
@@ -924,6 +943,7 @@ function createNetworkCoordinator(options) {
           send({ type: "digest", digest: localDigest() });
         }, digestIntervalMs);
         return;
+      }
       case "peer-joined":
         // 同 source 新会话不得继承旧连接残留的活动锁与预览状态
         clearRemoteMolsForSource(message.source);
@@ -955,6 +975,8 @@ function createNetworkCoordinator(options) {
         // 只在 request-init 上对账：握手双方都会发 request-init（joined/peer-joined），
         // 单向覆盖已完备；respond-init 的 openMols 仅供协议完备，不再对账（避免同一清单触发重复重放）。
         reconcileOpenMols(message.openMols, message.source);
+        // Sync Hub 已单跳回答薄日志缺口时，各在线端不再重复发送 respond-init（消除 N 倍广播放大）
+        if (message.recordsHandledByHub === true) return;
         const records = filterGapRecords(message.lastSeen);
         // 增量请求无缺口时不回应（降噪）；全量请求（无 lastSeen）总是回应
         if (message.lastSeen && records.length === 0) return;

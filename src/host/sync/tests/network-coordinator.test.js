@@ -1830,7 +1830,9 @@ describe("网络协调器", () => {
     expect(frames).toHaveLength(1);
     expect(frames[0].baseParentIds).toEqual(baseParentIds);
     const respond = raw.messages.find((message) => message.type === "respond-init");
-    expect(respond.openMols.find((mol) => mol.molId === molId).baseParentIds).toEqual(baseParentIds);
+    expect(respond.source).toBe("__hub__");
+    expect(respond.records.length).toBeGreaterThanOrEqual(3);
+    expect(a.api.queryOpenMols().find((mol) => mol.molId === molId).baseParentIds).toEqual(baseParentIds);
     await raw.close();
   });
 
@@ -2215,7 +2217,9 @@ describe("网络协调器", () => {
       frame.baseParentIds[0] === "a/op-2"
     )).toBe(true);
     const respond = raw.messages.find((message) => message.type === "respond-init");
-    expect(respond.openMols).toEqual(expect.arrayContaining([
+    expect(respond.source).toBe("__hub__");
+    expect(respond.records.length).toBeGreaterThanOrEqual(2);
+    expect(a.api.queryOpenMols()).toEqual(expect.arrayContaining([
       expect.objectContaining({
         molId,
         source: "a",

@@ -1,11 +1,15 @@
 /**
- * @file 同步中继服务器
- * @description 按板房间组织的 WebSocket 无状态中继：成员管理、消息转发、INIT 定向、心跳踢幽灵；不缓存任何记录。
+ * @file 同步中心服务器（Sync Hub）
+ * @description 按板房间组织的轻量中心化 WebSocket 同步仓库（类 git bare）：持久化/缓存薄操作日志与内容寻址 blob，单跳响应 init 与按需拉取，并实时转发 awareness 与 AOM 事件。
  * @module host/sync/relay-server
  * @author Zhou Chenyu
  */
 
 import { WebSocketServer } from "ws";
+import { createHubStore } from "./hub-store.js";
+
+/** Sync Hub 内部来源标识 */
+const HUB_SOURCE = "__hub__";
 
 /**
  * 中继消息协议（JSON over WebSocket）
@@ -101,11 +105,13 @@ function send(ws, message, maxBufferedAmount, onError) {
  * @param {number} [options.maxPayload=16777216] - 单条入站消息字节上限，由 ws 在接收时执行（0 不限制）
  * @param {number} [options.maxBufferedAmount=4194304] - 单连接已排队发送字节上限，超过时 terminate（<=0 不限制）
  * @param {number} [options.requestInitMinIntervalMs=1000] - 单连接 request-init 最小间隔毫秒数（<=0 不限制）
- * @returns {{ready: Promise<void>, port: number, address: () => Object|string|null, close: () => Promise<void>, roomSize: (boardId: string) => number}} 服务器句柄
+ * @param {string|null} [options.dataDir=null] - 可选磁盘持久化目录（缺省纯内存裸仓）
+ * @returns {{ready: Promise<void>, port: number, address: () => Object|string|null, close: () => Promise<void>, roomSize: (boardId: string) => number, hubStats: (boardId: string) => {records: number, blobs: number, lastSeen: Object<string, number>}}} 服务器句柄
  *
  * @description
- * 无状态纯转发：房间成员管理、房间内广播（不回发发送者）、request-init 广播、
- * respond-init 定向。记录本身不经服务器缓存；迟到与离线合并由各端重连对账负责。
+ * 轻量中心化 Sync Hub（类 git init --bare）：不运行 BoardCore、AOM 或对象几何，
+ * 仅按板房间维护薄操作日志与内容寻址 blob 裸仓，单跳响应 request-init / request-blobs，
+ * 并在成员发来新薄记录时按需向发送端回拉缺失 blob，支持离线编辑上线 push/pull 与无其他在线端进房。
  */
 function createRelayServer(options = {}) {
   const heartbeatMs = options.heartbeatMs ?? 30000;
@@ -113,6 +119,8 @@ function createRelayServer(options = {}) {
     options.maxBufferedAmount ?? DEFAULT_MAX_BUFFERED_AMOUNT;
   const requestInitMinIntervalMs =
     options.requestInitMinIntervalMs ?? DEFAULT_REQUEST_INIT_MIN_INTERVAL_MS;
+  const hubStore = createHubStore({ dataDir: options.dataDir ?? null });
+  let hubBlobReqSeq = 0;
   const wss = new WebSocketServer({
     port: options.port ?? 0,
     host: options.host ?? "127.0.0.1",
@@ -197,8 +205,16 @@ function createRelayServer(options = {}) {
     const room = rooms.get(ws.boardId);
     if (!room) return;
     switch (message.type) {
-      case "records":
+      case "records": {
         if (!Array.isArray(message.records)) return;
+        if (
+          message.blobs &&
+          typeof message.blobs === "object" &&
+          !Array.isArray(message.blobs)
+        ) {
+          hubStore.ingestBlobs(ws.boardId, message.blobs);
+        }
+        const { missingHashes } = hubStore.ingestRecords(ws.boardId, message.records);
         broadcast(room, ws.source, {
           type: "records",
           source: ws.source,
@@ -207,7 +223,17 @@ function createRelayServer(options = {}) {
             ? { blobs: message.blobs }
             : {}),
         });
+        // 裸仓尚缺的 blob 哈希由发送端按需回传（已存在哈希天然去重零上传）
+        if (missingHashes.length > 0) {
+          sendTo(ws, {
+            type: "request-blobs",
+            source: HUB_SOURCE,
+            requestId: `hub:${++hubBlobReqSeq}`,
+            hashes: missingHashes,
+          });
+        }
         return;
+      }
       case "aom":
         if (message.event === undefined || message.event === null) return;
         broadcast(room, ws.source, {
@@ -234,6 +260,27 @@ function createRelayServer(options = {}) {
           return;
         }
         ws.lastRequestInitAt = now;
+        const hubHasRecords = hubStore.hasRecords(ws.boardId);
+        if (hubHasRecords) {
+          const gapRecords = hubStore.filterGapRecords(ws.boardId, message.lastSeen);
+          if (!message.lastSeen || gapRecords.length > 0) {
+            sendTo(ws, {
+              type: "respond-init",
+              source: HUB_SOURCE,
+              records: gapRecords,
+            });
+          }
+          // 裸仓已单跳回答缺口记录：仅转发 openMols 供在线对端对账在途预览，不再触发 N 端重复 respond-init
+          if (room.size > 1 && Array.isArray(message.openMols)) {
+            broadcast(room, ws.source, {
+              type: "request-init",
+              source: ws.source,
+              openMols: message.openMols,
+              recordsHandledByHub: true,
+            });
+          }
+          return;
+        }
         broadcast(room, ws.source, {
           type: "request-init",
           source: ws.source,
@@ -248,6 +295,17 @@ function createRelayServer(options = {}) {
       }
       case "respond-init": {
         if (!isNonEmptyString(message.to)) return;
+        if (
+          message.blobs &&
+          typeof message.blobs === "object" &&
+          !Array.isArray(message.blobs)
+        ) {
+          hubStore.ingestBlobs(ws.boardId, message.blobs);
+        }
+        if (Array.isArray(message.records)) {
+          hubStore.ingestRecords(ws.boardId, message.records);
+        }
+        if (message.to === HUB_SOURCE) return;
         const target = room.get(message.to);
         if (!target) return;
         sendTo(target, {
@@ -275,12 +333,23 @@ function createRelayServer(options = {}) {
           (hash) => typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash),
         );
         if (hashes.length === 0) return;
-        broadcast(room, ws.source, {
-          type: "request-blobs",
-          source: ws.source,
-          requestId: message.requestId,
-          hashes,
-        });
+        const { found, foundCount, missing } = hubStore.getBlobs(ws.boardId, hashes);
+        if (foundCount > 0) {
+          sendTo(ws, {
+            type: "respond-blobs",
+            source: HUB_SOURCE,
+            requestId: message.requestId,
+            blobs: found,
+          });
+        }
+        if (missing.length > 0) {
+          broadcast(room, ws.source, {
+            type: "request-blobs",
+            source: ws.source,
+            requestId: message.requestId,
+            hashes: missing,
+          });
+        }
         return;
       }
       case "respond-blobs": {
@@ -293,6 +362,8 @@ function createRelayServer(options = {}) {
         ) {
           return;
         }
+        hubStore.ingestBlobs(ws.boardId, message.blobs);
+        if (message.to === HUB_SOURCE) return;
         const target = room.get(message.to);
         if (!target) return;
         sendTo(target, {
@@ -342,24 +413,39 @@ function createRelayServer(options = {}) {
         }
         ws.boardId = message.boardId;
         ws.source = message.source;
-        let room = rooms.get(message.boardId);
-        if (!room) {
-          room = new Map();
-          rooms.set(message.boardId, room);
+        const finishJoin = () => {
+          if (ws.readyState !== ws.OPEN) return;
+          let room = rooms.get(message.boardId);
+          if (!room) {
+            room = new Map();
+            rooms.set(message.boardId, room);
+          }
+          // 同 source 踢旧迎新：先落新连接再 terminate 旧连接，
+          // 旧连接的 close 因房间表已易主而不再广播 peer-left
+          const previous = room.get(message.source);
+          const peers = [...room.keys()].filter((s) => s !== message.source);
+          room.set(message.source, ws);
+          if (previous && previous !== ws) {
+            terminateConnection(previous);
+          }
+          sendTo(ws, {
+            type: "joined",
+            source: message.source,
+            peers,
+            hub: {
+              lastSeen: hubStore.getLastSeen(message.boardId),
+            },
+          });
+          broadcast(room, message.source, {
+            type: "peer-joined",
+            source: message.source,
+          });
+        };
+        if (options.dataDir) {
+          void hubStore.ensureLoaded(message.boardId).then(finishJoin);
+        } else {
+          finishJoin();
         }
-        // 同 source 踢旧迎新：先落新连接再 terminate 旧连接，
-        // 旧连接的 close 因房间表已易主而不再广播 peer-left
-        const previous = room.get(message.source);
-        const peers = [...room.keys()].filter((s) => s !== message.source);
-        room.set(message.source, ws);
-        if (previous && previous !== ws) {
-          terminateConnection(previous);
-        }
-        sendTo(ws, { type: "joined", source: message.source, peers });
-        broadcast(room, message.source, {
-          type: "peer-joined",
-          source: message.source,
-        });
         return;
       }
 
@@ -428,17 +514,27 @@ function createRelayServer(options = {}) {
     },
 
     /**
-     * 关闭服务器并断开全部连接
+     * 查询指定板在中心裸仓中的记录与快照统计
+     * @param {string} boardId - 板 id
+     * @returns {{records: number, blobs: number, lastSeen: Object<string, number>}}
+     */
+    hubStats(boardId) {
+      return hubStore.stats(boardId);
+    },
+
+    /**
+     * 关闭服务器、断开全部连接并排空裸仓落盘队列
      * @returns {Promise<void>}
      */
-    close() {
+    async close() {
       if (heartbeat) {
         clearInterval(heartbeat);
       }
       for (const ws of wss.clients) {
         ws.terminate();
       }
-      return new Promise((resolve) => wss.close(() => resolve()));
+      await new Promise((resolve) => wss.close(() => resolve()));
+      await hubStore.close();
     },
   };
 }

@@ -28,25 +28,33 @@ function lanIPv4Addresses() {
 /**
  * 解析命令行参数
  * @param {string[]} argv - 参数列表（process.argv.slice(2)）
- * @returns {{port: number, host: string}} 端口与监听地址
+ * @returns {{port: number, host: string, dataDir: string|null}} 端口、监听地址与可选持久化目录
  */
 function parseArgs(argv) {
   let port = Number(process.env.HWB_RELAY_PORT ?? 8377);
   let host = "127.0.0.1";
+  let dataDir = process.env.HWB_RELAY_DATA_DIR || null;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--host") {
       host = argv[++i] ?? host;
+    } else if (argv[i] === "--data-dir") {
+      dataDir = argv[++i] ?? dataDir;
     } else if (!argv[i].startsWith("-")) {
       port = Number(argv[i]);
     }
   }
-  return { port, host };
+  return { port, host, dataDir };
 }
 
-const { port, host } = parseArgs(process.argv.slice(2));
-const server = createRelayServer({ port, host });
+const { port, host, dataDir } = parseArgs(process.argv.slice(2));
+const server = createRelayServer({ port, host, dataDir });
 await server.ready;
 console.log(`本机地址：ws://127.0.0.1:${server.port}`);
+if (dataDir) {
+  console.log(`裸仓持久化目录：${dataDir}`);
+} else {
+  console.log("裸仓模式：纯内存（持久化请加 --data-dir <目录>）");
+}
 if (host === "0.0.0.0" || host === "::") {
   console.log(`已绑定 ${host}（零鉴权，局域网内任何设备均可接入）`);
   for (const addr of lanIPv4Addresses()) {
