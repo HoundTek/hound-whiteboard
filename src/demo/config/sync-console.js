@@ -183,18 +183,11 @@ function installSyncConsole({ getBoard } = {}) {
      */
     status() {
       const storage = globalThis.localStorage;
-      console.log(
-        "HWB 同步配置",
-        JSON.stringify(
-          {
-            relay: storage?.getItem(RELAY_KEY) ?? "(离线)",
-            source: storage?.getItem(SOURCE_KEY) ?? "(设备自动身份)",
-            board: storage?.getItem(BOARD_KEY) ?? "(默认 demo-board)",
-          },
-          null,
-          2,
-        ),
-      );
+      console.log("HWB 同步配置", {
+        relay: storage?.getItem(RELAY_KEY) ?? "(离线)",
+        source: storage?.getItem(SOURCE_KEY) ?? "(设备自动身份)",
+        board: storage?.getItem(BOARD_KEY) ?? "(默认 demo-board)",
+      });
     },
 
     /**
@@ -496,7 +489,7 @@ function installSyncConsole({ getBoard } = {}) {
      */
     inspect(ids) {
       const idList = idsOf(ids);
-      if (idList.length === 0) {
+      if (!idList || idList.length === 0) {
         console.warn("hwb.inspect(ids)：需要对象 id 或 id 数组");
         return;
       }

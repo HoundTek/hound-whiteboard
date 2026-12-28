@@ -122,16 +122,15 @@ function logAomState(boardCore) {
     return;
   }
 
+  const compareIds = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   const layers = aom.layerOrder.map((layer) => ({
     layerId: layer.id,
     active: layer.active,
-    activeObjects: [...layer.activeObjects].sort((a, b) => a - b),
+    activeObjects: [...layer.activeObjects].sort(compareIds),
     inactiveGraph: layer.inactiveGraph.toArray(),
   }));
 
-  const allActiveIds = Array.from(aom.activeObjectIndex.keys()).sort(
-    (a, b) => a - b,
-  );
+  const allActiveIds = Array.from(aom.activeObjectIndex.keys()).sort(compareIds);
 
   debugLog.debug("aomState:", {
     layers,
