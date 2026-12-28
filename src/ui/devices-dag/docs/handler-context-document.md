@@ -2,7 +2,7 @@
 
 ## 概述
 
-所有 DevicesDAG 节点 handler 的 `handler(packet, ctx)` 签名的第二个参数 `ctx`，即 `DevicesDAGHandlerContext`，由 `createHandlerContext` 在分发或生命周期直调时统一构建。真实 DAG 节点经 `DevicesDAGNode._buildHandlerContext` 委托，wrapper 槽位经 `_buildSlotContext` 复用同一工厂。所有 handler（设备根节点、prefix handler、工具 processor，以及直接挂在节点上的裸 handler）拿到的都是同一套接口。
+所有 DevicesDAG 节点 handler 的 `handler(packet, ctx)` 签名的第二个参数 `ctx`，即 `HandlerContext`（`DevicesDAGHandlerContext`），由 `createHandlerContext` 在信号分发、节点卸载（`umount`）与 wrapper 槽位生命周期直调时统一构建。真实 DAG 节点经 `DevicesDAGNode._buildHandlerContext` 委托，wrapper 槽位经 `_buildSlotContext` 复用同一工厂，卸载钩子在 `_umountSubgraph` 中同样经 `createHandlerContext` 构建。所有 handler（设备根节点、prefix handler、工具 processor、卸载钩子，以及直接挂在节点上的裸 handler）拿到的都是同一套接口。
 
 `createPrefixNodeHandler` 仅在此基础上为 `ctx.state` / `ctx.getState()` 叠加 `initialState` 默认值，不引入额外字段。
 
@@ -39,46 +39,47 @@ process(signalPacket, ctx) {
 
 ### 节点信息
 
-| 成员                           | 类型             | 说明                                |
-| ------------------------------ | ---------------- | ----------------------------------- |
-| `ctx.path`                     | `string`                | 当前节点路径（如 `/mouse/primary`） |
-| `ctx.dag`                      | `DevicesDAG\|null`      | 所属设备图实例；槽位生命周期上下文为 `null` |
-| `ctx.node`                     | `DevicesDAGNode`        | 当前节点                            |
-| `ctx.semantics`                | `Object`                | 节点语义元数据快照                  |
-| `ctx.defaultRoute`             | `string`                | 当前节点默认出边名                  |
-| `ctx.resolvedDefaultRoutePath` | `string`                | 默认出边的绝对路径                  |
-| `ctx.depth`                    | `number`                | 当前分发深度                        |
-| `ctx.execution`                | `{strict, maxDepth, trace}` | 内部执行选项；工具通常不需要读取 |
-| `ctx.signalPacket`             | `SignalPacket\|null`    | 当前输入信号包；生命周期直调为 `null` |
+| 成员                           | 类型                        | 说明                                        |
+| ------------------------------ | --------------------------- | ------------------------------------------- |
+| `ctx.path`                     | `string`                    | 当前节点路径（如 `/mouse/primary`）         |
+| `ctx.dag`                      | `DevicesDAG\|null`          | 所属设备图实例；槽位生命周期上下文为 `null` |
+| `ctx.node`                     | `DevicesDAGNode`            | 当前节点                                    |
+| `ctx.semantics`                | `Object`                    | 节点语义元数据快照                          |
+| `ctx.defaultRoute`             | `string`                    | 当前节点默认出边名                          |
+| `ctx.resolvedDefaultRoutePath` | `string`                    | 默认出边的绝对路径                          |
+| `ctx.depth`                    | `number`                    | 当前分发深度                                |
+| `ctx.execution`                | `{strict, maxDepth, trace}` | 内部执行选项；工具通常不需要读取            |
+| `ctx.signalPacket`             | `SignalPacket\|null`        | 当前输入信号包；生命周期直调为 `null`       |
 
 槽位生命周期直调没有信号包，`ctx.signalPacket` 为 `null`；信号经槽位 dispatch 时仍会带上父上下文透传的 `execution`。
 
 ### 静态服务上下文
 
-| 成员           | 类型     | 说明                                                                  |
-| -------------- | -------- | --------------------------------------------------------------------- |
-| `ctx.services` | `Object` | 沿 DAG 路径由节点声明式注入的基础设施依赖（board、viewport 等），只读 |
+| 成员           | 类型               | 说明                                                                                                        |
+| -------------- | ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `ctx.services` | `Readonly<Object>` | 沿 DAG 路径由节点声明式注入的只读冻结基础设施依赖（board、viewport 等），无新声明的下级节点直接复用父级引用 |
 
 静态服务由节点定义注入，handler 返回值无法写入。
 
 ### 状态管理
 
-| 成员                                  | 类型                                  | 说明                                                                   |
-| ------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------- |
-| `ctx.state`                           | `Object`                              | 当前节点状态快照。若走 `createPrefixNodeHandler` 已合并 `initialState` |
-| `ctx.getState()`                      | `() => Object`                        | 重读节点最新状态                                                       |
-| `ctx.setState(nextState)`             | `(Object) => Object`                  | 全量覆盖节点状态                                                       |
-| `ctx.patchState(partial)`             | `(Object) => Object`                  | 浅合并 `{ ...current, ...partial }`                                    |
-| `ctx.getNodeState(pathOrId?)`         | `(string\|number?) => Object`         | 读取任意节点（默认为当前节点）状态；`dag=null` 时对其他路径返回 `{}` |
+| 成员                                  | 类型                                  | 说明                                                                       |
+| ------------------------------------- | ------------------------------------- | -------------------------------------------------------------------------- |
+| `ctx.state`                           | `Object`                              | 当前节点状态快照。若走 `createPrefixNodeHandler` 已合并 `initialState`     |
+| `ctx.getState()`                      | `() => Object`                        | 重读节点最新状态                                                           |
+| `ctx.setState(nextState)`             | `(Object) => Object`                  | 全量覆盖节点状态                                                           |
+| `ctx.patchState(partial)`             | `(Object) => Object`                  | 浅合并 `{ ...current, ...partial }`                                        |
+| `ctx.getNodeState(pathOrId?)`         | `(string\|number?) => Object`         | 读取任意节点（默认为当前节点）状态；`dag=null` 时对其他路径返回 `{}`       |
 | `ctx.setNodeState(pathOrId, state)`   | `(string\|number, Object) => Object`  | 发布自身节点状态；strict 抛错，非 strict 告警；`dag=null` 时不写入其他节点 |
-| `ctx.delNodeState(pathOrId, ...keys)` | `(string\|number, ...string) => void` | 删除自身节点状态键；跨节点删除同 `setNodeState` 受限                 |
+| `ctx.delNodeState(pathOrId, ...keys)` | `(string\|number, ...string) => void` | 删除自身节点状态键；跨节点删除同 `setNodeState` 受限                       |
 
 ### 路由
 
-| 成员                             | 类型                              | 说明         |
-| -------------------------------- | --------------------------------- | ------------ |
-| `ctx.routeToChild(to, signals?)` | `(string, Array?) => { packets }` | 路由到子节点 |
-| `ctx.stop()`                     | `() => { packets: [] }`           | 终止当前链路 |
+| 成员                             | 类型                              | 说明                                         |
+| -------------------------------- | --------------------------------- | -------------------------------------------- |
+| `ctx.forward(signals?)`          | `(Array?) => { packets }`         | 沿默认出边或当前剩余路径继续下传信号（常用） |
+| `ctx.routeToChild(to, signals?)` | `(string, Array?) => { packets }` | 显式路由到指定相对子路径                     |
+| `ctx.stop()`                     | `() => { packets: [] }`           | 终止当前链路                                 |
 
 ### 信号构造
 
@@ -179,15 +180,25 @@ const x = current.x - (anchor?.x ?? current.x); // 用本地变量兜底
 
 ## 路由
 
-### `ctx.routeToChild(to, signals?)`
+### `ctx.forward(signals?)`
 
-将信号路由到下游子节点。**这是向下转发信号的唯一规范方式**。
+沿当前节点的 `defaultRoute` 或剩余路径继续下传信号。适用于绝大多数转换或过滤信号的 prefix / device 节点：
 
 ```js
-// 透传
-return ctx.routeToChild(ctx.defaultRoute || "", packet.signals);
+// 原样透传
+return ctx.forward(packet.signals);
 
 // 转发变换后的信号
+return ctx.forward([ctx.signal("position", worldPos)]);
+```
+
+若不传 `signals`，默认使用当前 `signalPacket.signals`。
+
+### `ctx.routeToChild(to, signals?)`
+
+显式将信号路由到指定相对子路径（如条件分支或具名子通道）：
+
+```js
 return ctx.routeToChild("tool", [ctx.signal("displacement", { x: 5, y: 3 })]);
 ```
 
@@ -207,9 +218,9 @@ return ctx.stop();
 
 ```js
 handler(packet, ctx) {
-  // 1. 不感兴趣 → 透传
+  // 1. 不感兴趣 → 沿默认出边或剩余路径透传
   if (!interesting(packet)) {
-    return ctx.routeToChild(ctx.defaultRoute || "", packet.signals);
+    return ctx.forward(packet.signals);
   }
 
   // 2. 消费 + 状态写入（如捕获锚点）
@@ -218,7 +229,7 @@ handler(packet, ctx) {
     return ctx.stop();
   }
 
-  // 3. 状态机切换 + 路由
+  // 3. 状态机切换 + 显式分支路由
   ctx.setState({ phase: "next" });
   return ctx.routeToChild("tool", [
     ctx.signal("position", newPos),
@@ -230,6 +241,7 @@ handler(packet, ctx) {
 
 ## 相关文档
 
+- [开发速查手册](./devices-dag-cookbook-document.md)
 - [DevicesDAG 核心文档](./devices-dag-document.md)
 - [状态模型](./state-model-document.md)
 - [修饰节点文档](../prefixes/docs/prefix-document.md)

@@ -80,13 +80,12 @@ wrapper 是第四角色：它对外呈现为普通 `Tool`，内部把多个子�
 
 ### 结果规整
 
-handler 的原生返回值可以是多种形式——单个 `SignalPacket`、数组、纯对象、`undefined` 等——但分发引擎只认经过 `normalizeHandlerResult()` 规整后的三个**稳定结果字段**：
+handler 的原生返回值可以是多种形式——单个 `SignalPacket`、数组、纯对象、`undefined` 等——但分发引擎只认经过 `normalizeHandlerResult()` 规整后的两个**稳定结果字段**：
 
-| 字段       | 类型             | 含义                           | 对分发引擎的影响                                                     |
-| ---------- | ---------------- | ------------------------------ | -------------------------------------------------------------------- |
-| `packets`  | `SignalPacket[]` | 继续路由到后继节点的信号包列表 | 第一个包作为主包继续下传；其余排入延迟路由队列，待主链结束后依次分发 |
-| `redirect` | `string`         | 改写主链接下来的路径段         | 把当前路径的剩余段全部替换为指定路径，继续分发                       |
-| `stop`     | `boolean`        | 强制终止当前链路               | 立即结束当前链路，不再向下路由                                       |
+| 字段      | 类型             | 含义                           | 对分发引擎的影响                                                     |
+| --------- | ---------------- | ------------------------------ | -------------------------------------------------------------------- |
+| `packets` | `SignalPacket[]` | 继续路由到后继节点的信号包列表 | 第一个包作为主包继续下传；其余排入延迟路由队列，待主链结束后依次分发 |
+| `stop`    | `boolean`        | 强制终止当前链路               | 立即结束当前链路，不再向下路由                                       |
 
 这些字段的组合行为如下（均为 `DevicesDAGNode.dispatch` 内的稳定行为）：
 
@@ -96,40 +95,35 @@ handler 的原生返回值可以是多种形式——单个 `SignalPacket`、数
 - 主包的 `to` 字段决定下一段路径；主包 `to` 为空时按优先级依次适用：
   - 节点有 `defaultRoute` → 走默认出边
   - 无剩余路径段 → 主包成为终结包，计入 dispatch 返回值
-  - 否则 → **就地替换信号**：保留原包的路由信息（`to` 不变），仅将信号替换为 handler 返回的信号，沿剩余路径继续下传。这是 prefix“原地转换信号”语义：返回 `{ signals: [...] }` 即可让下游收到转换后的信号
+  - 否则 → **就地替换信号**：保留原包的路由信息（`to` 不变），仅将信号替换为 handler 返回的信号，沿剩余路径继续下传。这是 prefix“原地转换信号”语义：返回 `ctx.forward([...])` 或 `{ signals: [...] }` 即可让下游收到转换后的信号
 - 延迟队列中的额外包：`to` 非空时按 `to` 延迟分发；`to` 为空时沿主包生效路径延迟分发，主链已到叶子时转为终结包
-- 若 handler 显式返回空 `packets`（`return { packets: [] }`），则终止当前链路
+- 若 handler 显式返回空 `packets`（`return ctx.stop()` 或 `return { packets: [] }`），则终止当前链路
 - 若 handler 无返回值（未显式声明 packets），链路按默认行为继续
 
 **2. `stop` 优先级**
 
-- `stop: true` 立即终止当前链路，无视 `redirect` 和后续路径段
-- 停止前已产生的 `packets` 仍会正常路由
-
-**3. `redirect` 与默认出边**
-
-- `redirect` 与主包 `to` 同时存在时，按下列顺序确定路径：`redirect` 先写路径 → 主包 `to` 覆盖 → 主包 `to` 为空且节点有 `defaultRoute` 时被默认出边覆盖
+- `stop: true` 立即终止当前链路，无视后续路径段
+- 停止前已产生的 `packets` 仍会正常收集到返回值
 
 ### 返回值样例
 
 ```js
-// 基础：继续走默认出边
-return { packets: [new SignalPacket("", packet.signals)] };
+// 沿默认出边或当前剩余路径继续下传信号（最常用）
+return ctx.forward(transformedSignals);
 
-// 改写后续路由
-return { redirect: "alternate-child" };
+// 显式路由到指定子边
+return ctx.routeToChild("alternate-child", packet.signals);
 
-// 多路分发：主包走 redirect，额外包排入延迟队列
+// 多路分发：主包走 primary-child，额外包排入延迟队列
 return {
-  redirect: "primary-child",
   packets: [
-    new SignalPacket("", packet.signals),
+    new SignalPacket("primary-child", packet.signals),
     new SignalPacket("secondary-child", extraSignals),
   ],
 };
 
 // 终止
-return { stop: true };
+return ctx.stop();
 ```
 
 ## 处理上下文
@@ -243,6 +237,7 @@ flowchart TD
   由应用层自行声明，与框架契约隔离。
 - 测试构造原始信号包时使用字符串字面量（`"position"`、`"tool-switch"`），
   作为线上协议值的独立见证；注册表自身有键值锁定测试防漂移。
+- `strict: true` 模式下，进入节点 handler 前自动经 `assertValidSignalPacket` 校验框架级信号的 payload 契约（如 `position`/`displacement` 要求有限数值 `{ x, y }`、`tool-switch` 要求非空 `activeTool`、`touch-contacts` 要求数组 `contacts`）；非 `strict` 模式跳过校验，零热路径开销。
 
 ## 路由规则
 
@@ -393,11 +388,14 @@ viewport.inputScope.addEdge({
 - 节点身份由 id 决定，路径只是一条可达路由表示
 - `addEdge()` 和 `mountSubDAG()` 在形成环时直接抛错，不允许构造 cyclic 图
 - DAG handler 必须是同步函数；返回 Promise 会在 strict 模式下抛错，非 strict 模式下经 log 工具告警后忽略
-- `DevicesDAG` 构造选项 `strict: true` 时，handler 报错直接抛出；非 strict 模式下经 log 工具（`utils/log`）记录后继续
+- `DevicesDAG` 构造选项 `strict: true` 时，handler 报错、异步 handler、跨节点状态写入与违背框架级信号 payload 契约均直接抛出；非 strict 模式下记录告警后继续
 - `dispose` / `umount` 钩子抛错不中断卸载链，错误经 log 工具按 WARN 级记录
+- 结构与服务不变量由 `dag-core/dag-validator.js` 统一校验，`mountSubDAG` 与 `DevicesDAGNode.createGraph` 共用同一套规则
+- 调试输出：`dagToString(dag, { expandWrappers: true })` 支持折叠多入边重复子树、自动展示节点标量 state 摘要与 wrapper 的 `getDebugInfo()`；`dispatchWithTrace` / `traceToString` 记录每跳的输入与输出信号类型
 
 ## 相关文档
 
+- [开发速查手册](./devices-dag-cookbook-document.md)
 - [handler 上下文（ctx）用法](./handler-context-document.md)
 - [状态模型](./state-model-document.md)
 - [设备定义](../devices/docs/device-document.md)
