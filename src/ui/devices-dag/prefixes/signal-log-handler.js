@@ -50,7 +50,7 @@ function createSignalLogPrefixHandler(options = {}) {
         signals.length === 1 ? signals[0] : signals,
       );
 
-      return ctx.routeToChild(ctx.defaultRoute || "", signals);
+      return ctx.forward(signals);
     },
   });
 }

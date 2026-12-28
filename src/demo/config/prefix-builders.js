@@ -20,7 +20,7 @@ function buildKeyboardTriggerForwardNodeConfig() {
         (signal) => signal.type === SIGNAL_TYPES.TRIGGER,
       );
       if (triggerSignals.length === 0) return ctx.stop();
-      return ctx.routeToChild(ctx.defaultRoute || "", triggerSignals);
+      return ctx.forward(triggerSignals);
     },
   };
 }
@@ -49,7 +49,7 @@ function buildViewportPositionNodeConfig(direction, baseStep = 200) {
       );
       if (triggerSignals.length === 0) return ctx.stop();
 
-      return ctx.routeToChild(ctx.defaultRoute || "", [
+      return ctx.forward([
         ...triggerSignals.map((signal) =>
           ctx.signal(
             "position",
@@ -86,7 +86,7 @@ function buildViewportScaleNodeConfig(scaleTransformer) {
       );
       if (triggerSignals.length === 0) return ctx.stop();
 
-      return ctx.routeToChild(ctx.defaultRoute || "", [
+      return ctx.forward([
         ...triggerSignals.map((signal) =>
           ctx.signal("scale", scaleTransformer(viewport?.zoom ?? 1), {
             code: signal?.context?.code,
@@ -111,7 +111,7 @@ function buildViewportFlushNodeConfig() {
         (signal) => signal.type === SIGNAL_TYPES.TRIGGER,
       );
       if (triggerSignals.length === 0) return ctx.stop();
-      return ctx.routeToChild(ctx.defaultRoute || "", [
+      return ctx.forward([
         ...triggerSignals.map((signal) =>
           ctx.signal("flush", undefined, {
             code: signal?.context?.code,
@@ -153,7 +153,7 @@ function buildWasdNodeConfig(code, vector) {
         );
 
       if (movementSignals.length === 0) return ctx.stop();
-      return ctx.routeToChild(ctx.defaultRoute || "", movementSignals);
+      return ctx.forward(movementSignals);
     },
   };
 }
@@ -182,7 +182,7 @@ function buildKeyboardDebugNodeConfig(type, debugContext = {}) {
         ...(typeof resolved === "object" ? resolved.context : undefined),
       };
 
-      return ctx.routeToChild(ctx.defaultRoute || "", [
+      return ctx.forward([
         ctx.signal(signalType, undefined, signalContext),
       ]);
     },

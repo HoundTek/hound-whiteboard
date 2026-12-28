@@ -111,7 +111,7 @@ function createTouchscreenDevice() {
 
     const convertedPacket = new SignalPacket(packet.to, convertedSignals);
     updateTouches(convertedPacket);
-    return ctx.routeToChild(ctx.defaultRoute || "", convertedPacket.signals);
+    return ctx.forward(convertedPacket.signals);
   };
 
   /**
@@ -123,7 +123,7 @@ function createTouchscreenDevice() {
   const contactsHandler = (signalPacket, ctx = {}) => {
     const packet = SignalPacket.from(signalPacket, { defaultTo: "/" });
     const contacts = getActiveTouches();
-    return ctx.routeToChild(ctx.defaultRoute || "", [
+    return ctx.forward([
       ctx.signal(SIGNAL_TYPES.TOUCH_CONTACTS, undefined, {
         contacts,
         changedTouchIds: [...lastChangedTouchIds],

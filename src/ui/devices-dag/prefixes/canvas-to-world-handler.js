@@ -30,7 +30,7 @@ function createCanvasToWorldPrefixHandler() {
       const viewport = ctx.services?.viewport;
 
       if (!viewport || typeof viewport.zoom !== "number" || !viewport.origin) {
-        return ctx.routeToChild(ctx.defaultRoute || "", packet.signals);
+        return ctx.forward(packet.signals);
       }
 
       // 优先委托 viewport.convertCanvasSignalsToWorld，保证与 device 内转换逻辑一致
@@ -60,7 +60,7 @@ function createCanvasToWorldPrefixHandler() {
         });
       }
 
-      return ctx.routeToChild(ctx.defaultRoute || "", transformedSignals);
+      return ctx.forward(transformedSignals);
     },
   });
 }

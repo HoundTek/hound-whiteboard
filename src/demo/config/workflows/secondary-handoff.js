@@ -32,7 +32,7 @@ function buildSignalForwardNodeConfig(targetType) {
         (s) => s.type === SIGNAL_TYPES.TRIGGER,
       );
       if (triggerSignals.length === 0) return ctx.stop();
-      return ctx.routeToChild(ctx.defaultRoute || "", [
+      return ctx.forward([
         ctx.signal(targetType, undefined, {}),
       ]);
     },

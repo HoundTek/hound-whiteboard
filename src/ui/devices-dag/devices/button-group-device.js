@@ -102,7 +102,7 @@ function createButtonGroupDevice(options = {}) {
     const activeTool = sharedState?.get(stateKey) ?? localActiveTool;
 
     // 向下游发出 tool-switch 信号
-    return ctx.routeToChild(ctx.defaultRoute || "", [
+    return ctx.forward([
       ctx.signal(SIGNAL_TYPES.TOOL_SWITCH, undefined, {
         activeTool,
       }),
