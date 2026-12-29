@@ -13,7 +13,7 @@ import {
   expandRectForClear,
   normalizeDirtyRectsForScreenUpdate,
 } from "./renderer.js";
-import { resolveSourceColor } from "../../utils/source-color.js";
+import { ErasePreviewStore } from "./erase-preview-store.js";
 import { BasicObject } from "../../kernel/objects/basic-obj.js";
 import { RectangleRange } from "../../kernel/range/rectangle.js";
 import { intersectsRanges } from "../../kernel/range/index.js";
@@ -233,18 +233,11 @@ class ViewportRenderer extends Renderer {
   #lastRenderedStaticWorldRects;
 
   /**
-   * 本机橡皮草稿预览表（对象 id -> 剩余草稿对象列表与标识色，用于区段级 `///` 条纹预览）
-   * @type {Map<string, { surviving: BasicObject[], color?: ?string }>}
+   * 本机与远端橡皮预览状态仓
+   * @type {ErasePreviewStore}
    * @private
    */
-  #localErasePreviews;
-
-  /**
-   * 远端橡皮预览表（source -> 受影响对象 id 集合与标识色，用于对象级 `///` 条纹预览）
-   * @type {Map<string, { ids: Set<string>, color: string }>}
-   * @private
-   */
-  #remoteErasePreviews;
+  #erasePreviews;
 
   /**
    * 静态缓存是否需要更新
@@ -394,8 +387,7 @@ class ViewportRenderer extends Renderer {
     this.#previousAomEntries = [];
     this.#objectSnapshotRects = new Map();
     this.#lastRenderedStaticWorldRects = new Map();
-    this.#localErasePreviews = new Map();
-    this.#remoteErasePreviews = new Map();
+    this.#erasePreviews = new ErasePreviewStore();
     this.#cacheDirty = true;
     this.#resolveCacheThresholds = createBaseDirtyRectThresholdStrategy();
 
@@ -910,14 +902,7 @@ class ViewportRenderer extends Renderer {
    * @returns {{ surviving: BasicObject[] | null, color?: ?string } | undefined}
    */
   getErasePreviewEntry(objectId) {
-    const local = this.#localErasePreviews.get(objectId);
-    if (local) return local;
-    for (const entry of this.#remoteErasePreviews.values()) {
-      if (entry.ids.has(objectId)) {
-        return { surviving: null, color: entry.color };
-      }
-    }
-    return undefined;
+    return this.#erasePreviews.get(objectId);
   }
 
   /**
@@ -927,18 +912,7 @@ class ViewportRenderer extends Renderer {
    * @returns {void}
    */
   setLocalErasePreviews(previews = new Map(), color = null) {
-    const affectedIds = new Set([
-      ...this.#localErasePreviews.keys(),
-      ...(previews ? previews.keys() : []),
-    ]);
-    const next = new Map();
-    for (const [id, entry] of previews ?? []) {
-      next.set(id, {
-        surviving: entry.surviving,
-        color: entry.color ?? color ?? null,
-      });
-    }
-    this.#localErasePreviews = next;
+    const affectedIds = this.#erasePreviews.setLocal(previews, color);
     this.#invalidateObjectsByIds(affectedIds);
   }
 
@@ -950,19 +924,7 @@ class ViewportRenderer extends Renderer {
    * @returns {void}
    */
   setRemoteErasePreviewIds(source, objectIds = [], color = null) {
-    const prev = this.#remoteErasePreviews.get(source)?.ids ?? new Set();
-    const nextIds = new Set(
-      Array.isArray(objectIds) ? objectIds : [...(objectIds ?? [])],
-    );
-    const affectedIds = new Set([...prev, ...nextIds]);
-    if (nextIds.size === 0) {
-      this.#remoteErasePreviews.delete(source);
-    } else {
-      this.#remoteErasePreviews.set(source, {
-        ids: nextIds,
-        color: color || resolveSourceColor(source),
-      });
-    }
+    const affectedIds = this.#erasePreviews.setRemote(source, objectIds, color);
     this.#invalidateObjectsByIds(affectedIds);
   }
 
@@ -971,13 +933,10 @@ class ViewportRenderer extends Renderer {
    * @returns {void}
    */
   clearRemoteErasePreviews() {
-    if (this.#remoteErasePreviews.size === 0) return;
-    const affectedIds = new Set();
-    for (const entry of this.#remoteErasePreviews.values()) {
-      for (const id of entry.ids) affectedIds.add(id);
+    const affectedIds = this.#erasePreviews.clearRemote();
+    if (affectedIds.size > 0) {
+      this.#invalidateObjectsByIds(affectedIds);
     }
-    this.#remoteErasePreviews.clear();
-    this.#invalidateObjectsByIds(affectedIds);
   }
 
   /**
