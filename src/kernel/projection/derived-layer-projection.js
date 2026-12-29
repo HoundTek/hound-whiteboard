@@ -209,7 +209,7 @@ class DerivedLayerProjection {
         this.#remove(payload.objectId);
         return;
       case OPERATION_TYPES.UNCHOOSE_OBJECT:
-        if (payload.chunks !== undefined) {
+        if (previousLocation === "objects" && payload.chunks !== undefined) {
           this.#applyRecordedEdges(payload.objectId, payload.chunks);
           this.#stitch(payload.objectId, payload.chunks, "above");
         }
@@ -238,7 +238,7 @@ class DerivedLayerProjection {
         if (previousLocation === "trash") this.#restore(payload.objectId, payload.chunks);
         return;
       case OPERATION_TYPES.CHOOSE_OBJECT:
-        if (payload.chunks !== undefined) {
+        if (previousLocation === "objects" && payload.chunks !== undefined) {
           this.#applyRecordedEdges(payload.objectId, payload.chunks);
           this.#stitch(payload.objectId, payload.chunks, "below");
         }

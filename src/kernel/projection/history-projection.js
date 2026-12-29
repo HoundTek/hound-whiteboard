@@ -9,7 +9,12 @@
 import { DerivedBoardProjection } from "./derived-board-projection.js";
 import { PersistentOperationSet } from "../hit/operation-set.js";
 import { getUndoTargetOperationIds, resolveOperationActivation } from "../hit/operation-activation.js";
-import { OPERATION_TYPES, WHITEBOARD_OPERATION_TYPES, compareRecords } from "../hit/operation.js";
+import {
+  OPERATION_TYPES,
+  WHITEBOARD_OPERATION_TYPES,
+  compareRecords,
+  normalizeLayerEdgeChunks,
+} from "../hit/operation.js";
 import { getSerializedObjectWorldRect } from "../objects/object-geometry.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { intersectsRanges } from "../range/index.js";
@@ -154,7 +159,7 @@ class HistoryProjection {
       .some((record) => compareRecords(record, baseAnalysis.latestRestore) < 0);
     if (
       crossesRestoreBaseline ||
-      incomingRecords.some((record) => record.type === OPERATION_TYPES.RESTORE_VERSION)
+      incomingRecords.some((record) => this.#touchesRestoreRecord(record))
     ) {
       return this.#analysisFor(incomingSet).projection;
     }
@@ -167,6 +172,7 @@ class HistoryProjection {
       incomingSet,
       baseAnalysis.workBySource,
       workBySource,
+      baseAnalysis.latestRestore,
     );
     if (
       [...layerTransition.removed, ...layerTransition.added, ...layerTransition.remaining]
@@ -178,7 +184,10 @@ class HistoryProjection {
     }
     const result = baseAnalysis.projection.clone();
     for (const objectId of stateObjectIds) {
-      result.replaceObject(objectId, this.#analysisForObject(objectId, incomingSet, workBySource));
+      result.replaceObject(
+        objectId,
+        this.#analysisForObject(objectId, incomingSet, workBySource, baseAnalysis.latestRestore),
+      );
     }
     result.applyLayerTransition(layerTransition);
     const spatialIndex = result.getSpatialIndex();
@@ -268,10 +277,18 @@ class HistoryProjection {
    * @param {PersistentOperationSet} incomingSet - 合并操作集合
    * @param {Map<string, Object[]>} baseWorkBySource - 基准来源工作记录索引
    * @param {Map<string, Object[]>} workBySource - 合并来源工作记录索引
+   * @param {?Object} [latestRestore=null] - 基准集合中最新生效的 restore-version 记录
    * @returns {{removed: Object[], added: Object[], remaining: Object[], baseLocations: Map<string, "objects"|"trash"|"absent">}} 层序过渡与基准对象位置
    * @private
    */
-  #layerTransitionsForObjects(objectIds, baseSet, incomingSet, baseWorkBySource, workBySource) {
+  #layerTransitionsForObjects(
+    objectIds,
+    baseSet,
+    incomingSet,
+    baseWorkBySource,
+    workBySource,
+    latestRestore = null,
+  ) {
     const removed = [];
     const added = [];
     const remaining = [];
@@ -288,6 +305,7 @@ class HistoryProjection {
       for (const id of incomingEvents.ids()) {
         const record = this.#log.get(id);
         if (!record) continue;
+        if (latestRestore !== null && compareRecords(record, latestRestore) <= 0) continue;
         const wasActive = baseEvents.has(id) && baseActive.get(id) === true;
         const isActive = incomingActive.get(id) === true;
         if (wasActive !== isActive) {
@@ -359,14 +377,62 @@ class HistoryProjection {
   }
 
   /**
+   * 判断记录是否为 restore-version 或直接撤销/重做某个 restore-version
+   * @param {Object} record - 操作记录
+   * @returns {boolean} 是否触及恢复基线记录
+   * @private
+   */
+  #touchesRestoreRecord(record) {
+    if (record.type === OPERATION_TYPES.RESTORE_VERSION) return true;
+    if (record.type !== OPERATION_TYPES.UNDO && record.type !== OPERATION_TYPES.REDO) {
+      return false;
+    }
+    const undo = record.type === OPERATION_TYPES.UNDO
+      ? record
+      : this.#log.get(record.payload.targetUndoId);
+    if (!undo) return false;
+    for (const targetId of getUndoTargetOperationIds(undo, this.#log)) {
+      if (this.#log.get(targetId)?.type === OPERATION_TYPES.RESTORE_VERSION) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 从恢复基线快照中提取单个对象的初始投影
+   * @param {Object} restoreRecord - restore-version 记录
+   * @param {string} objectId - 对象 id
+   * @returns {{location: "objects"|"trash"|"absent", ref?: Object, data?: Object, chunks?: Array}} 基线对象投影
+   * @private
+   */
+  #snapshotObjectFromRestore(restoreRecord, objectId) {
+    const snapshot = restoreRecord.payload?.snapshot;
+    for (const entry of snapshot?.objects ?? []) {
+      if (entry?.id !== objectId) continue;
+      if (entry.ref) return { location: "objects", ref: entry.ref };
+      return { location: "objects", data: entry };
+    }
+    for (const entry of snapshot?.trash ?? []) {
+      const id = entry?.id ?? entry?.data?.id;
+      if (id !== objectId) continue;
+      const chunks = normalizeLayerEdgeChunks(entry.chunks) ?? [];
+      if (entry.ref) return { location: "trash", ref: entry.ref, chunks };
+      if (entry.data) return { location: "trash", data: entry.data, chunks };
+    }
+    return { location: "absent" };
+  }
+
+  /**
    * 计算单个对象的最终投影
    * @param {string} objectId - 对象 id
    * @param {PersistentOperationSet} operationSet - 操作集合
    * @param {Map<string, Object[]>} workBySource - 各来源工作记录索引
+   * @param {?Object} [latestRestore=null] - 最新生效的 restore-version 基线记录
    * @returns {Object} 对象投影
    * @private
    */
-  #analysisForObject(objectId, operationSet, workBySource) {
+  #analysisForObject(objectId, operationSet, workBySource, latestRestore = null) {
     let events = new PersistentOperationSet();
     for (const id of this.#byObject.get(objectId) ?? []) {
       if (operationSet.has(id)) events = events.add(id);
@@ -376,13 +442,19 @@ class HistoryProjection {
       .map((id) => this.#log.get(id))
       .filter(Boolean)
       .filter((record) => WHITEBOARD_OPERATION_TYPES.includes(record.type) && active.get(record.id) === true)
+      .filter((record) => latestRestore === null || compareRecords(record, latestRestore) > 0)
       .sort(compareRecords);
     const projection = new DerivedBoardProjection({
       width: this.#width,
       height: this.#height,
       includeLayers: false,
     });
-    projection.rebuild(records);
+    if (latestRestore !== null) {
+      projection.replaceObject(objectId, this.#snapshotObjectFromRestore(latestRestore, objectId));
+      projection.applyTransition({ removed: [], added: records });
+    } else {
+      projection.rebuild(records);
+    }
     return projection.getObject(objectId);
   }
 

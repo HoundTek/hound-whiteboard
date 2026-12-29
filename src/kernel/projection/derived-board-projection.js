@@ -374,7 +374,7 @@ class DerivedBoardProjection {
       }
       if (record.type === OPERATION_TYPES.DELETE_OBJECT) {
         locations.set(objectId, "trash");
-      } else if (record.type === OPERATION_TYPES.ADD_OBJECT || record.type === OPERATION_TYPES.MODIFY_OBJECT) {
+      } else if (record.type === OPERATION_TYPES.ADD_OBJECT) {
         locations.set(objectId, "objects");
       }
     }
