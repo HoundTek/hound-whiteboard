@@ -189,6 +189,8 @@ function createNetworkCoordinator(options) {
   let blobRequestSeq = 0;
   /** @type {boolean} 是否正在执行异步补拉 blob 后的状态自愈（防重入堆积） */
   let repairingMissingBlobs = false;
+  /** @type {Set<string>} 本轮补拉未命中的哈希集合（避免永久缺失哈希死循环） */
+  const failedBackfillHashes = new Set();
   /**
    * 在途按需 blob 批量请求表（CONC-1：respond-blobs/超时推进，结算清理，cleanup 排空）
    * @type {Map<string, {missing: Set<string>, collected: Map<string, Object>, resolve: Function, timer: ReturnType<typeof setTimeout>|null}>}
@@ -256,6 +258,7 @@ function createNetworkCoordinator(options) {
       settleBlobRequest(requestId);
     }
     inFlightBlobPromises.clear();
+    failedBackfillHashes.clear();
     if (boardCore.getBlobResolver?.() === fetchRemoteBlobs) {
       boardCore.setBlobResolver(null);
     }
@@ -490,6 +493,7 @@ function createNetworkCoordinator(options) {
     }
     const pending = pendingBlobRequests.get(message.requestId);
     let newlyStoredLate = 0;
+    let newlyStoredCount = 0;
     for (const [hash, data] of Object.entries(message.blobs)) {
       if (!isValidBlobHash(hash)) continue;
       if (data === null || typeof data !== "object" || Array.isArray(data)) continue;
@@ -500,6 +504,9 @@ function createNetworkCoordinator(options) {
       }
       const existed = boardCore.blobStore?.has(hash) === true;
       boardCore.blobStore?.put(data);
+      if (!existed) {
+        newlyStoredCount += 1;
+      }
       if (pending) {
         if (pending.missing.has(hash)) {
           pending.collected.set(hash, data);
@@ -508,6 +515,9 @@ function createNetworkCoordinator(options) {
       } else if (!existed) {
         newlyStoredLate += 1;
       }
+    }
+    if (newlyStoredCount > 0) {
+      failedBackfillHashes.clear();
     }
     if (pending) {
       if (pending.missing.size === 0) {
@@ -670,6 +680,66 @@ function createNetworkCoordinator(options) {
   };
 
   /**
+   * 调度一次异步缺失快照补拉并在补齐后执行局部物化自愈
+   * @param {string} reason - 追踪原因标识
+   * @param {Object} [extraTraceData={}] - 额外追踪字段
+   * @returns {void}
+   */
+  const scheduleMissingBlobBackfill = (reason, extraTraceData = {}) => {
+    if (
+      state !== "joined" ||
+      repairingMissingBlobs ||
+      typeof boardApi.collectMissingDerivedBlobHashes !== "function" ||
+      typeof boardCore.ensureBlobsLoaded !== "function"
+    ) {
+      return;
+    }
+    const candidates = boardApi.collectMissingDerivedBlobHashes();
+    const toFetch = candidates.filter((hash) => !failedBackfillHashes.has(hash));
+    if (toFetch.length === 0) return;
+    repairingMissingBlobs = true;
+    void boardCore
+      .ensureBlobsLoaded(toFetch)
+      .then(() => {
+        for (const hash of toFetch) {
+          if (!boardCore.blobStore?.has(hash)) {
+            failedBackfillHashes.add(hash);
+          }
+        }
+        if (state !== "joined" || boardApi.queryOpenMols().length > 0) return;
+        const result = boardApi.repairStateFromLog();
+        if (result.repaired) {
+          emitTrace({
+            tier: TRACE_TIERS.SUMMARY,
+            cat: "sync",
+            kind: "sync-repair-state",
+            level: "WARN",
+            data: {
+              reason,
+              fetchedBlobs: toFetch.length,
+              fixedIds: result.fixedIds,
+              ...extraTraceData,
+            },
+          });
+          console.warn(
+            `[sync] 补拉缺失快照后已完成物化自愈（${result.fixedIds.join(", ")}）`,
+          );
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        repairingMissingBlobs = false;
+        if (state !== "joined" || boardApi.queryOpenMols().length > 0) return;
+        const nextMissing = boardApi
+          .collectMissingDerivedBlobHashes()
+          .filter((hash) => !failedBackfillHashes.has(hash));
+        if (nextMissing.length > 0) {
+          scheduleMissingBlobBackfill(reason, extraTraceData);
+        }
+      });
+  };
+
+  /**
    * 处理远程摘要：先补共享日志与 DAG，再按当前组和视图根门禁派生及物化修复
    * @param {Object} digest - 远程摘要
    * @returns {void}
@@ -765,36 +835,10 @@ function createNetworkCoordinator(options) {
       missingBlobHashes.length > 0 &&
       typeof boardCore.ensureBlobsLoaded === "function"
     ) {
-      if (repairingMissingBlobs) return;
-      repairingMissingBlobs = true;
-      void boardCore
-        .ensureBlobsLoaded(missingBlobHashes)
-        .then(() => {
-          if (state !== "joined" || boardApi.queryOpenMols().length > 0) return;
-          const result = boardApi.repairStateFromLog();
-          if (result.repaired) {
-            emitTrace({
-              tier: TRACE_TIERS.SUMMARY,
-              cat: "sync",
-              kind: "sync-repair-state",
-              level: "WARN",
-              data: {
-                reason: "digest-blob-backfill",
-                fetchedBlobs: missingBlobHashes.length,
-                fixedIds: result.fixedIds,
-                stateMismatch,
-                layerMismatch,
-              },
-            });
-            console.warn(
-              `[sync] 补拉缺失快照后已完成物化自愈（${result.fixedIds.join(", ")}）`,
-            );
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          repairingMissingBlobs = false;
-        });
+      scheduleMissingBlobBackfill("digest-blob-backfill", {
+        stateMismatch,
+        layerMismatch,
+      });
       return;
     }
     const result = boardApi.repairStateFromLog();
@@ -1091,6 +1135,7 @@ function createNetworkCoordinator(options) {
       }
       case "peer-joined":
         // 同 source 新会话不得继承旧连接残留的活动锁与预览状态
+        failedBackfillHashes.clear();
         clearRemoteMolsForSource(message.source);
         resetRemoteSource(boardCore, boardApi, message.source);
         onAwareness?.({ source: message.source, data: { kind: "peer-reset" } });
@@ -1186,6 +1231,12 @@ function createNetworkCoordinator(options) {
       instanceUsed = true;
       state = "connecting";
       unsubscribeAppend = log.onAppend((record) => {
+        if (state === "joined" && !boardCore.lazyRemoteBlobs) {
+          queueMicrotask(() => {
+            if (state !== "joined" || boardCore.lazyRemoteBlobs) return;
+            scheduleMissingBlobBackfill("log-append-blob-backfill");
+          });
+        }
         // 只广播本端产生的记录；远程应用的记录不回环
         if (record.source !== source) return;
         outbox.push(record);

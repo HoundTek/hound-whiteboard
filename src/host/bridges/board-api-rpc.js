@@ -472,9 +472,13 @@ class BoardApiRpc {
   /**
    * 按 id 查询对象摘要
    * @param {string[]} ids - 对象 id 列表
+   * @param {{ residentOnly?: boolean }} [options] - 查询选项；residentOnly=true 时仅读当前已驻留对象，跳过异步驻留加载
    * @returns {Promise<import("../../kernel/types/types.js").ObjectSummary[]>} 对象摘要列表
    */
-  async queryObjects(ids) {
+  async queryObjects(ids, options) {
+    if (options?.residentOnly === true) {
+      return this.#call("queryObjects", { ids, residentOnly: true });
+    }
     return this.#call("queryObjects", { ids });
   }
 

@@ -2829,4 +2829,58 @@ describe("网络协调器", () => {
       await coordinator.close();
     }
   });
+
+  test("undo 复活缺失历史快照时立即经日志追加微任务补拉并自愈（不等周期 digest）", async () => {
+    server = createRelayServer({ port: 0 });
+    await server.ready;
+    const a = createEnd("a");
+    const b = createEnd("b");
+    const coordA = createNetworkCoordinator({
+      boardCore: a.boardCore,
+      boardApi: a.api,
+      url: `ws://127.0.0.1:${server.port}`,
+      boardId: "board-undo-backfill",
+      digestIntervalMs: 60000,
+    });
+    await coordA.connect();
+    ends = [{ ...a, coordinator: coordA }];
+
+    // a 创建并删除 a/1（形成仅存在于历史中的快照）
+    await createStroke(a.api, "a/1", 10);
+    const initialHash = a.boardCore.blobStore.entries()[0][0];
+    a.api.deleteObjects(["a/1"]);
+    const expectedRecords = a.boardCore.operationLog.size;
+    expect(expectedRecords).toBeGreaterThanOrEqual(2);
+    await until(
+      () => server.hubStats("board-undo-backfill").records >= expectedRecords,
+      "Hub 记录创建与删除",
+    );
+
+    // b 晚加入：只收到薄日志，终态无活对象，因此本地 BlobStore 不含 initialHash
+    const coordB = createNetworkCoordinator({
+      boardCore: b.boardCore,
+      boardApi: b.api,
+      url: `ws://127.0.0.1:${server.port}`,
+      boardId: "board-undo-backfill",
+      digestIntervalMs: 60000,
+    });
+    await coordB.connect();
+    ends.push({ ...b, coordinator: coordB });
+    await until(
+      () => b.boardCore.operationLog.size === a.boardCore.operationLog.size,
+      "b 同步薄日志",
+    );
+    expect(b.boardCore.getObjectById("a/1")).toBeUndefined();
+    expect(b.boardCore.blobStore.has(initialHash)).toBe(false);
+
+    // a 撤销删除：b 必须立即通过 log.onAppend 触发补拉并复活 a/1，而非等待 60s digest
+    a.api.undo();
+    await until(
+      () => b.boardCore.getObjectById("a/1") != null,
+      "b 无需等待周期 digest 即补拉历史快照并复活 a/1",
+      3000,
+    );
+    expect(b.api.queryStateHash()).toBe(b.api.queryDerivedStateHash());
+    expect(b.api.queryStateHash()).toBe(a.api.queryStateHash());
+  });
 });

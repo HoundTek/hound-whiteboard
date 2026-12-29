@@ -21,7 +21,7 @@ import {
  */
 const OBJECT_ROUTES = {
   queryObject: (params) => [params.objectId],
-  queryObjects: (params) => params.ids,
+  queryObjects: (params) => (params?.residentOnly === true ? [] : params.ids),
   queryObjectDetails: (params) => params.ids,
   deleteObjects: (params) => params.objectIds,
   addActiveObjects: (params) => params.objectIds,
@@ -39,9 +39,14 @@ const OBJECT_ROUTES = {
  * 为过渡记录准备区块驻留与缺失快照
  * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
  * @param {Object[]} records - 过渡记录
+ * @param {{ loadChunks?: boolean }} [options={}] - 驻留选项；loadChunks=false 时仅补齐缺失快照
  * @returns {Promise<(() => void)|null>} 释放函数；缓存/无需加载时为 null
  */
-async function ensureTransitionResident(boardCore, records) {
+async function ensureTransitionResident(
+  boardCore,
+  records,
+  { loadChunks = true } = {},
+) {
   if (records.length === 0) return null;
   const hashes = new Set();
   for (const record of records) {
@@ -49,6 +54,12 @@ async function ensureTransitionResident(boardCore, records) {
   }
   if (typeof boardCore.ensureBlobsLoaded === "function") {
     await boardCore.ensureBlobsLoaded(hashes);
+  }
+  if (
+    !loadChunks ||
+    (typeof boardCore.memoryMode === "function" && boardCore.memoryMode())
+  ) {
+    return null;
   }
   const chunkIds = collectRecordChunkIds(boardCore, records);
   return boardCore.ensureChunksResident(
@@ -67,7 +78,42 @@ async function ensureTransitionResident(boardCore, records) {
  */
 async function prepareRouteResidency(boardCore, route, params = {}, operationSet) {
   if (boardCore === null || boardCore === undefined) return null;
-  if (typeof boardCore.memoryMode === "function" && boardCore.memoryMode()) {
+  const isMemoryMode =
+    typeof boardCore.memoryMode === "function" && boardCore.memoryMode();
+  const loadChunks = !isMemoryMode;
+  if (route === "undo") {
+    return ensureTransitionResident(
+      boardCore,
+      collectUndoTransitionRecords(boardCore, params.targetNodeId, operationSet),
+      { loadChunks },
+    );
+  }
+  if (route === "redo") {
+    return ensureTransitionResident(
+      boardCore,
+      collectRedoTransitionRecords(boardCore, operationSet),
+      { loadChunks },
+    );
+  }
+  if (route === "abortSupra") {
+    // 超分子成员可能已随视口卸载离开内存；中止会逐个逆放成员记录，先按记录点名区块准备驻留
+    const supraId = boardCore.hitCommitter?.getSupraId?.(params.key);
+    if (!supraId) return null;
+    return ensureTransitionResident(
+      boardCore,
+      boardCore.operationLog?.getSupraIdMembers?.(supraId) ?? [],
+      { loadChunks },
+    );
+  }
+  if (route === "repairHistoryFromLog") {
+    // 历史恢复可能涉及当前驻留之外的记录；修复是低频路径，按日志准备区块
+    return ensureTransitionResident(
+      boardCore,
+      boardCore.operationLog?.toJSON?.() ?? [],
+      { loadChunks },
+    );
+  }
+  if (isMemoryMode) {
     return null;
   }
   if (route === "queryObjectList") {
@@ -78,33 +124,9 @@ async function prepareRouteResidency(boardCore, route, params = {}, operationSet
     await boardCore.ensureChunkMetadata(params.chunkIds ?? []);
     return null;
   }
-  if (route === "undo") {
-    return ensureTransitionResident(
-      boardCore,
-      collectUndoTransitionRecords(boardCore, params.targetNodeId, operationSet),
-    );
-  }
-  if (route === "redo") {
-    return ensureTransitionResident(
-      boardCore,
-      collectRedoTransitionRecords(boardCore, operationSet),
-    );
-  }
-  if (route === "abortSupra") {
-    // 超分子成员可能已随视口卸载离开内存；中止会逐个逆放成员记录，先按记录点名区块准备驻留
-    const supraId = boardCore.hitCommitter?.getSupraId?.(params.key);
-    if (!supraId) return null;
-    return ensureTransitionResident(
-      boardCore,
-      boardCore.operationLog?.getSupraIdMembers?.(supraId) ?? [],
-    );
-  }
-  if (route === "repairHistoryFromLog") {
-    // 历史恢复可能涉及当前驻留之外的记录；修复是低频路径，按日志准备区块
-    return ensureTransitionResident(
-      boardCore,
-      boardCore.operationLog?.toJSON?.() ?? [],
-    );
+
+  if (route === "queryObjects" && params?.residentOnly === true) {
+    return null;
   }
 
   const resolveObjectIds = OBJECT_ROUTES[route];
@@ -140,7 +162,22 @@ async function invokeBoardApiRoute(boardCore, api, route, params = {}) {
   }
   const release = await prepareRouteResidency(boardCore, route, params, operationSet);
   try {
-    return await entry.invoke(api, params);
+    const result = await entry.invoke(api, params);
+    if (
+      (route === "undo" ||
+        route === "redo" ||
+        route === "repairHistoryFromLog" ||
+        route === "repairStateFromLog") &&
+      typeof api.collectMissingDerivedBlobHashes === "function" &&
+      typeof boardCore.ensureBlobsLoaded === "function"
+    ) {
+      const missing = api.collectMissingDerivedBlobHashes();
+      if (Array.isArray(missing) && missing.length > 0) {
+        await boardCore.ensureBlobsLoaded(missing);
+        api.repairStateFromLog?.();
+      }
+    }
+    return result;
   } finally {
     release?.();
   }

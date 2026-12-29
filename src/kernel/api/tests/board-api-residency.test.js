@@ -122,14 +122,35 @@ describe("prepareRouteResidency", () => {
     expect(core.ensureChunksResident).not.toHaveBeenCalled();
   });
 
-  test("内存模式与无准备 route 直接返回 null", async () => {
+  test("内存模式仅对历史过渡 route 补齐快照而不加载区块", async () => {
     const core = createFakeCore();
     core.memoryMode = () => true;
+    core.ensureBlobsLoaded = jest.fn(async () => {});
     expect(await prepareRouteResidency(core, "queryObject", {})).toBeNull();
     expect(core.ensureObjectsResident).not.toHaveBeenCalled();
 
+    expect(await prepareRouteResidency(core, "undo")).toBeNull();
+    expect(core.ensureBlobsLoaded).toHaveBeenCalledTimes(1);
+    expect(core.ensureChunksResident).not.toHaveBeenCalled();
+
     const live = createFakeCore();
     expect(await prepareRouteResidency(live, "queryBoardInfo")).toBeNull();
+  });
+
+  test("queryObjects 传 residentOnly=true 时跳过异步驻留加载", async () => {
+    const core = createFakeCore();
+    const release = await prepareRouteResidency(core, "queryObjects", {
+      ids: ["a/1"],
+      residentOnly: true,
+    });
+    expect(release).toBeNull();
+    expect(core.ensureObjectsResident).not.toHaveBeenCalled();
+
+    await prepareRouteResidency(core, "queryObjects", { ids: ["a/1"] });
+    expect(core.ensureObjectsResident).toHaveBeenCalledWith(
+      ["a/1"],
+      "route:queryObjects",
+    );
   });
 });
 
@@ -182,6 +203,38 @@ describe("invokeBoardApiRoute", () => {
       invokeBoardApiRoute(core, api, "deleteObjects", { objectIds: ["a/1"] }),
     ).rejects.toThrow("load failed");
     expect(api.deleteObjects).not.toHaveBeenCalled();
+  });
+
+  test("undo 后若存在缺失的历史快照哈希，立即补拉并触发 repairStateFromLog", async () => {
+    const core = createFakeCore();
+    const order = [];
+    core.memoryMode = () => true;
+    core.ensureBlobsLoaded = jest.fn(async (hashes) => {
+      order.push(["ensureBlobsLoaded", [...hashes]]);
+    });
+    const api = {
+      queryHistory: jest.fn(() => ({ writeParentIds: [] })),
+      undo: jest.fn(() => {
+        order.push(["undo"]);
+        return { undone: true, targetNodeId: "a/op-1", forcedEndMolIds: [] };
+      }),
+      collectMissingDerivedBlobHashes: jest
+        .fn()
+        .mockReturnValueOnce(["deadbeef".repeat(8)]),
+      repairStateFromLog: jest.fn(() => {
+        order.push(["repairStateFromLog"]);
+        return { repaired: true, fixedIds: ["a/1"] };
+      }),
+    };
+
+    const result = await invokeBoardApiRoute(core, api, "undo");
+
+    expect(result.undone).toBe(true);
+    expect(order).toEqual([
+      ["undo"],
+      ["ensureBlobsLoaded", ["deadbeef".repeat(8)]],
+      ["repairStateFromLog"],
+    ]);
   });
 
   test("未知 route 抛错", async () => {
