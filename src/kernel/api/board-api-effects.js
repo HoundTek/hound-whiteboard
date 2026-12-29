@@ -8,11 +8,18 @@
  */
 
 import { deserialize } from "../objects/object-deserializer.js";
+import { OPERATION_TYPES } from "../hit/operation.js";
+import {
+  resolveOperationActivation,
+  resolveUndoRegistry,
+  getUndoTargetOperationIds,
+} from "../hit/operation-activation.js";
 import {
   applyRecordedLayerEdges,
   stitchUnrecordedEdges,
 } from "../board/layer-edges.js";
 import { intersectsRanges, RectangleRange } from "../range/index.js";
+import { Chunk } from "../chunk/chunk.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { ANONYMOUS_CHOICE_NAME } from "../board/active-object-manager.js";
 
@@ -674,6 +681,104 @@ class BoardApiEffectsService {
     if (!obj || !aom.has(objectId)) return;
     this.collectObjectChunks(obj, affectedChunks);
     aom.discard(new Set([obj]));
+  }
+
+  /**
+   * 增量应用 choose/unchoose 及其生效 Undo/Redo 的活动效果
+   * @param {Object} record - 操作记录
+   * @returns {void}
+   */
+  applyActivityRecord(record) {
+    const boardCore = this.#host.boardCore;
+    const affectedChunks = new Set();
+    const apply = (type, objectId, source, choice) => {
+      if (type === OPERATION_TYPES.CHOOSE_OBJECT) {
+        this.enterAomEffect(objectId, affectedChunks, source, choice);
+      } else {
+        this.leaveAomEffect(objectId, affectedChunks, source);
+      }
+    };
+    if (
+      (record.type === OPERATION_TYPES.CHOOSE_OBJECT || record.type === OPERATION_TYPES.UNCHOOSE_OBJECT) &&
+      record.source !== boardCore.hitCommitter.source
+    ) {
+      apply(record.type, record.payload.objectId, record.source, record.payload.choice);
+    } else if (record.type === OPERATION_TYPES.UNDO || record.type === OPERATION_TYPES.REDO) {
+      const operationSet = this.#host.currentHistoryOperationSet();
+      const active = resolveOperationActivation(operationSet, boardCore.operationLog);
+      const registry = resolveUndoRegistry(operationSet, boardCore.operationLog);
+      const undo = record.type === OPERATION_TYPES.UNDO
+        ? record
+        : boardCore.operationLog.get(record.payload.targetUndoId);
+      if (!undo) return;
+      const effective = record.type === OPERATION_TYPES.UNDO
+        ? registry.get(record.id)?.effective === true
+        : active.get(record.id) === true;
+      if (!effective) return;
+      const targetIds = getUndoTargetOperationIds(undo, boardCore.operationLog);
+      for (const targetId of record.type === OPERATION_TYPES.UNDO ? targetIds.reverse() : targetIds) {
+        const target = boardCore.operationLog.get(targetId);
+        if (!target) continue;
+        if (
+          target.type !== OPERATION_TYPES.CHOOSE_OBJECT &&
+          target.type !== OPERATION_TYPES.UNCHOOSE_OBJECT
+        ) {
+          continue;
+        }
+        const type = record.type === OPERATION_TYPES.UNDO
+          ? target.type === OPERATION_TYPES.CHOOSE_OBJECT
+            ? OPERATION_TYPES.UNCHOOSE_OBJECT
+            : OPERATION_TYPES.CHOOSE_OBJECT
+          : target.type;
+        apply(type, target.payload.objectId, target.source, target.payload.choice);
+      }
+    }
+    if (affectedChunks.size > 0) {
+      boardCore.aomRenderHooks.requestStaticRender([...affectedChunks]);
+    }
+  }
+
+  /**
+   * 解析对象所在区块 id
+   * @description 先扫描已加载区块的静态状态图，未命中时按对象位置与画布尺寸推算；区块 id 统一规范为字符串。
+   * @param {string} objectId - 对象 id
+   * @returns {string} 区块 id；无法解析时为空串
+   */
+  resolveObjectChunkId(objectId) {
+    const boardCore = this.#host.boardCore;
+    for (const { chunk } of boardCore.chunkLoaded.values()) {
+      if (chunk?.objectManager?.staticGraph?.hasNode(objectId)) {
+        return String(chunk.id);
+      }
+    }
+    const obj = boardCore.getObjectById(objectId);
+    if (obj?.position && boardCore.width > 0 && boardCore.height > 0) {
+      const chunkId = Chunk.worldToChunkId(obj.position, boardCore.width, boardCore.height);
+      return chunkId == null ? "" : String(chunkId);
+    }
+    return "";
+  }
+
+  /**
+   * 捕获对象在各已加载区块静态图中的层位边
+   * @description below = 主体之下的对象（前驱），above = 主体之上的对象（后继）；id 按字典序排序，保证跨端序列化确定。
+   * 主体节点不在任何静态图（如创建手势物化时对象仍在 AOM）时返回 undefined——
+   * 区别于「在图但无边」的空数组形态：undefined 表示无权威层位可采，消费端回退几何居上。
+   * @param {string} objectId - 对象 id
+   * @returns {?Array<{chunkId: string, below: string[], above: string[]}>} 层位边集合
+   */
+  captureLayerEdges(objectId) {
+    const chunks = [];
+    for (const { chunk } of this.#host.boardCore.chunkLoaded.values()) {
+      const graph = chunk?.objectManager?.staticGraph;
+      if (!graph?.hasNode(objectId)) continue;
+      chunks.push({
+        chunkId: String(chunk.id),
+        below: [...graph.predecessors(objectId)].sort(),
+        above: [...graph.neighbors(objectId)].sort(),
+      });
+    }
+    return chunks.length > 0 ? chunks : undefined;
   }
 
 }

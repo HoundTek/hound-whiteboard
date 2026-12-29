@@ -9,9 +9,11 @@
  */
 
 import {
+  OPERATION_TYPES,
   compareRecords,
   WHITEBOARD_OPERATION_TYPES,
   INITIAL_VERSION_ID,
+  parseOperationId,
 } from "../hit/operation.js";
 import { FollowGroupRegistry } from "../hit/follow-group-registry.js";
 import { PersistentOperationSet } from "../hit/operation-set.js";
@@ -20,6 +22,8 @@ import {
   resolveUndoRegistry,
 } from "../hit/operation-activation.js";
 import { BoardCore } from "../board/board-core.js";
+import { getSerializedObjectWorldRect } from "../objects/object-geometry.js";
+import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { DirectedGraph } from "../utils/directed-graph.js";
 import { canonicalJson } from "../utils/canonical-json.js";
 import { computeVersionDepths } from "./version-depth.js";
@@ -643,6 +647,123 @@ class BoardApiHistoryService {
     boardCore.hitCommitter.commitRedo({ targetUndoId });
     this.#host.flushRemoteChoicesNotification();
     return { redone: true, targetNodeId: state.targets[0] ?? null };
+  }
+
+  /**
+   * 计算提交记录的版本上下文
+   * @param {string} recordId - 新记录 id
+   * @param {string} source - 记录来源
+   * @param {Object} [effect={}] - 效果摘要，可显式指定 parentIds 与 groupId
+   * @returns {{parentIds: string[], groupId: string, operationSetRoot: string, sourceWatermark: Object<string, number>}} 版本上下文
+   */
+  versionContextFor(recordId, source, effect = {}) {
+    const parentIds = effect.parentIds === undefined
+      ? this.#host.historyCursor.getWriteParentIds()
+      : [...new Set(effect.parentIds)];
+    let operationSet = new PersistentOperationSet();
+    const sourceWatermark = new Map();
+    for (const parentId of parentIds) {
+      const parent = this.requireHistoryVersion(parentId);
+      operationSet = operationSet.union(parent.operationSet);
+      for (const [parentSource, watermark] of Object.entries(parent.sourceWatermark)) {
+        sourceWatermark.set(parentSource, Math.max(
+          sourceWatermark.get(parentSource) ?? 0,
+          watermark,
+        ));
+      }
+    }
+    sourceWatermark.set(source, Math.max(
+      sourceWatermark.get(source) ?? 0,
+      parseOperationId(recordId)?.n ?? 0,
+    ));
+    return {
+      parentIds,
+      groupId: effect.groupId === undefined ? this.#host.historyCursor.groupId : effect.groupId,
+      operationSetRoot: operationSet.add(recordId).rootHash,
+      sourceWatermark: Object.fromEntries(sourceWatermark),
+    };
+  }
+
+  /**
+   * 响应 OperationLog 新增记录：推进历史 DAG、游标、薄引用索引、活动效果与投影自愈
+   * @param {Object} record - 新追加的操作记录
+   * @returns {void}
+   */
+  handleLogAppend(record) {
+    const boardCore = this.#host.boardCore;
+    const previousGroupId = this.#host.historyCursor.groupId;
+    const previousOperationSet = this.#host.historyCursor.getOperationSet();
+    this.#host.historyGraph.applyRecord(record);
+    this.#host.followGroupRegistry.applyRecord(record);
+    this.#host.historyCursor.advanceLocal(record);
+    const operationSet = this.#host.historyCursor.getOperationSet();
+    const groupChanged = previousGroupId !== this.#host.historyCursor.groupId;
+    if (groupChanged) {
+      this.#host.moleculeService.abortOpenMols();
+      const snapshot = this.#host.historyProjection.project(operationSet).snapshot();
+      this.materializeSnapshot(snapshot, operationSet);
+    } else if (previousOperationSet.rootHash !== operationSet.rootHash) {
+      this.#host.projection.applyHistoryChange({ record, operationSet });
+    } else {
+      return;
+    }
+    const indexThinRef = (objectId, ref) => {
+      if (!objectId || !ref?.hash) return;
+      boardCore.setObjectBlobHash(objectId, ref.hash);
+      if (typeof ref.type === "string" && ref.type !== "") {
+        boardCore.ingestObjectTypes([[objectId, ref.type]]);
+      }
+      if (
+        boardCore.lazyRemoteBlobs &&
+        !boardCore.getObjectById(objectId) &&
+        boardCore.width > 0 &&
+        boardCore.height > 0
+      ) {
+        let rect = null;
+        try {
+          rect = getSerializedObjectWorldRect(ref);
+        } catch {
+          rect = null;
+        }
+        if (rect) {
+          const covered = ChunkObjectManager.calculateCoveredChunkIdsForRange(
+            rect,
+            boardCore.width,
+            boardCore.height,
+          );
+          if (covered.size > 0) {
+            boardCore.setObjectCoverChunks(objectId, covered);
+          }
+        }
+      }
+    };
+    if (record.type === OPERATION_TYPES.ADD_OBJECT && record.payload?.ref?.hash) {
+      indexThinRef(record.payload.objectId, record.payload.ref);
+    } else if (
+      record.type === OPERATION_TYPES.MODIFY_OBJECT &&
+      record.payload?.afterRef?.hash
+    ) {
+      indexThinRef(record.payload.objectId, record.payload.afterRef);
+    } else if (
+      record.type === OPERATION_TYPES.UNCHOOSE_OBJECT &&
+      record.discard === true &&
+      record.payload?.restoreRef?.hash
+    ) {
+      indexThinRef(record.payload.objectId, record.payload.restoreRef);
+    } else if (record.type === OPERATION_TYPES.DELETE_OBJECT) {
+      boardCore.deleteObjectBlobHash(record.payload.objectId);
+    }
+    this.#host.effectsService.applyActivityRecord(record);
+    this.#host.repairService.reconcileStateFromProjection({ allowOpenMols: true });
+    if (
+      groupChanged ||
+      record.type === OPERATION_TYPES.MERGE_VERSION ||
+      record.type === OPERATION_TYPES.RESTORE_VERSION
+    ) {
+      this.emitHistoryViewChanged();
+    } else {
+      this.syncHistoryViewSignature();
+    }
   }
 
 }
