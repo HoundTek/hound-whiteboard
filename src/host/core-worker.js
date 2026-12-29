@@ -29,6 +29,7 @@ import { createAmendForwarder } from "./sync/amend-forwarder.js";
 import { resolveSourceColor } from "../utils/source-color.js";
 import { canShowCursor } from "../kernel/hit/preview-version-compat.js";
 import { MolPreviewManager } from "./sync/mol-preview-manager.js";
+import { WorkerRpcDispatcher } from "./worker-rpc-dispatcher.js";
 import { createJournaler } from "../kernel/store/journaler.js";
 
 /**
@@ -195,6 +196,12 @@ class CoreWorkerRuntime {
   #molPreviewManager;
 
   /**
+   * RPC 与批处理分发器
+   * @type {WorkerRpcDispatcher}
+   */
+  #rpcDispatcher;
+
+  /**
    * 同步中继地址（createBoard 时记录，供断线重连）
    * @type {string | null}
    */
@@ -288,6 +295,21 @@ class CoreWorkerRuntime {
         }
       },
       requestStaticRender: () => this.#requestStaticRender(),
+    });
+    this.#rpcDispatcher = new WorkerRpcDispatcher({
+      log: this.#log,
+      postMessage: (msg, transferList) => this.#postMessage(msg, transferList),
+      enqueueBoardOp: (task) => this.#enqueueBoardOp(task),
+      createBoard: (params) => this.createBoard(params),
+      destroyBoard: () => this.destroyBoard(),
+      createViewport: (opts) => this.createViewport(opts),
+      destroyViewport: (id) => this.destroyViewport(id),
+      invokeBoardApi: (method, params) => this.#invokeBoardApi(method, params),
+      isOwnerRpcClosing: () => this.#ownerRpcClosing,
+      getBoardCore: () => this.#boardCore,
+      getBoardApi: () => this.#boardApi,
+      getJournaler: () => this.#journaler,
+      scheduleFlushRenderFrames: () => this.#scheduleFlushRenderFrames(),
     });
     this.#syncUrl = null;
     this.#syncBoardId = null;
@@ -393,10 +415,10 @@ class CoreWorkerRuntime {
 
     switch (message.type) {
       case "rpc":
-        this.#handleRpcMessage(message);
+        this.#rpcDispatcher.handleRpcMessage(message);
         return;
       case "rpc-batch":
-        this.#handleBatchMessage(message);
+        this.#rpcDispatcher.handleBatchMessage(message);
         return;
       case "viewport-change":
         this.#handleViewportChange(message);
@@ -411,7 +433,7 @@ class CoreWorkerRuntime {
         this.#handleIoResponse(message);
         return;
       case "owner-rpc-request":
-        this.#handleOwnerRpcMessage(message);
+        this.#rpcDispatcher.handleOwnerRpcMessage(message);
         return;
       case "awareness-send":
         this.#broadcastAwareness(message.data);
@@ -447,189 +469,6 @@ class CoreWorkerRuntime {
     const run = this.#boardOpQueue.then(task, task);
     this.#boardOpQueue = run.catch(() => {});
     return run;
-  }
-
-  /**
-   * 处理 RPC 请求消息
-   * @param {{ msgId?: string, method?: string, params?: Record<string, any> }} message - RPC 请求消息
-   * @returns {void}
-   */
-  #handleRpcMessage(message) {
-    const msgId = message?.msgId;
-    const method = message?.method;
-    const params = message?.params ?? {};
-
-    if (typeof msgId !== "string" || typeof method !== "string") {
-      this.#log.warn("Ignoring malformed rpc message.", message);
-      return;
-    }
-
-    const isLifecycle =
-      method === "createBoard" ||
-      method === "destroyBoard" ||
-      method === "createViewport" ||
-      method === "destroyViewport";
-    const run = isLifecycle
-      ? Promise.resolve().then(() => this.#dispatchRpc(method, params))
-      : this.#enqueueBoardOp(() => this.#dispatchRpc(method, params));
-    run
-      .then((value) => {
-        this.#postMessage({
-          type: "rpc-response",
-          msgId,
-          result: value,
-        });
-      })
-      .catch((error) => {
-        this.#postMessage({
-          type: "rpc-response",
-          msgId,
-          error: {
-            code: error?.code ?? "INTERNAL_ERROR",
-            message: error?.message ?? String(error),
-          },
-        });
-      });
-  }
-
-  /**
-   * 处理批量 RPC 请求
-   * @description
-   * 批量消息为 fire-and-forget，不产生 rpc-response；
-   * 单条目失败不影响其余条目执行，全部失败条目以 rpc-batch-error 统一回传。
-   * @param {{ batchId?: number, items?: Array<{ method: string } & Record<string, any>> }} message - 批量请求消息
-   * @returns {void}
-   */
-  #handleBatchMessage(message) {
-    const items = message?.items;
-    if (!Array.isArray(items) || items.length === 0) {
-      return;
-    }
-
-    const errors = [];
-    const tasks = items.map((item, index) => {
-      const { method, ...params } = item;
-      return this.#enqueueBoardOp(() => this.#invokeBoardApi(method, params)).catch(
-        (error) => {
-          errors.push({
-            index,
-            method: item?.method ?? "unknown",
-            code: error?.code ?? "INTERNAL_ERROR",
-            message: error?.message ?? String(error),
-          });
-          this.#log.error(
-            `Batch item failed: ${item?.method ?? "unknown"}`,
-            error,
-          );
-        },
-      );
-    });
-
-    Promise.all(tasks).then(() => {
-      if (errors.length > 0) {
-        this.#postMessage({
-          type: "rpc-batch-error",
-          batchId: message?.batchId,
-          errors,
-        });
-      }
-    });
-  }
-
-  /**
-   * 处理 owner RPC 请求
-   * @param {{ requestId?: string, route?: string, params?: Record<string, any> }} message - 请求消息
-   * @returns {void}
-   *
-   * @description
-   * 经 BOARD_API_ROUTES 分发；请求按来源声明的 source 执行，写路由在响应前 flush journaler，
-   * 保证 CLI 拿到结果时已落盘。与 UI RPC 共用串行链，source 切换期间不混入其它操作。
-   */
-  #handleOwnerRpcMessage(message) {
-    const requestId = message?.requestId;
-    const route = message?.route;
-    const params = message?.params ?? {};
-    const source = typeof message?.source === "string" ? message.source : undefined;
-    if (typeof requestId !== "string" || typeof route !== "string") {
-      this.#log.warn("Ignoring malformed owner rpc message.", message);
-      return;
-    }
-
-    if (this.#ownerRpcClosing) {
-      this.#postMessage({
-        type: "owner-rpc-response",
-        requestId,
-        ok: false,
-        error: "owner 正在关闭",
-      });
-      return;
-    }
-
-    const run = async () => {
-      try {
-        if (this.#boardCore === null || this.#boardApi === null) {
-          throw new Error("BoardApi is not initialized.");
-        }
-        const entry = BOARD_API_ROUTES[route];
-        if (!entry) {
-          throw new Error(`未知 route：${route}`);
-        }
-        const execute = async () => {
-          const result = await invokeBoardApiRoute(
-            this.#boardCore,
-            this.#boardApi,
-            route,
-            params,
-          );
-          if (entry.flush !== "none") {
-            if (this.#journaler !== null) {
-              await this.#journaler.flush();
-            }
-            this.#scheduleFlushRenderFrames();
-          }
-          return result;
-        };
-        const result = source
-          ? await this.#boardCore.runAsSource(source, execute)
-          : await execute();
-        this.#postMessage({
-          type: "owner-rpc-response",
-          requestId,
-          ok: true,
-          result: result ?? null,
-        });
-      } catch (error) {
-        this.#postMessage({
-          type: "owner-rpc-response",
-          requestId,
-          ok: false,
-          error: error?.message ?? String(error),
-        });
-      }
-    };
-
-    this.#enqueueBoardOp(run);
-  }
-
-  /**
-   * 分发 RPC 方法
-   * @param {string} method - RPC 方法名
-   * @param {Record<string, any>} params - RPC 参数
-   * @returns {*}
-   */
-  #dispatchRpc(method, params) {
-    switch (method) {
-      case "createBoard":
-        return this.createBoard(params);
-      case "destroyBoard":
-        return this.destroyBoard();
-      case "createViewport":
-        return this.createViewport(params.options);
-      case "destroyViewport":
-        return this.destroyViewport(params.viewportId);
-      default:
-        return this.#invokeBoardApi(method, params);
-    }
   }
 
   /**
