@@ -23,6 +23,8 @@ const debugLog = new Logger("DebugHelper", "DEBUG", logBus);
  * @returns {void}
  */
 function handleDebugQuery(boardCore, query, params = {}, boardApi) {
+  // 调试查询为显式触发的一次性诊断快照，不受高频 DEBUG 降采样器丢弃
+  debugLog.resetSampler();
   switch (query) {
     case "chunkLoadState":
       return logChunkLoadState(boardCore);

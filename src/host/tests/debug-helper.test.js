@@ -6,7 +6,6 @@ import { BoardCore } from "../../kernel/board/board-core.js";
 import { createDefaultAomRenderHooks } from "../../kernel/board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../kernel/board/persistence-adapter.js";
 import { logBus } from "../../kernel/utils/log/log-bus.js";
-import { AdaptiveSampler } from "../../kernel/utils/log/adaptive-sampler.js";
 
 function createBoardCore() {
   return new BoardCore({
@@ -107,14 +106,10 @@ describe("debug-helper", () => {
     });
 
     const capture = captureDebugEntries();
-    const sampleSpy = jest
-      .spyOn(AdaptiveSampler.prototype, "sample")
-      .mockReturnValue(true);
     try {
       handleDebugQuery(boardCore, "chunkLoadState");
     } finally {
       capture.stop();
-      sampleSpy.mockRestore();
     }
 
     const chunkEntry = capture.entries.find((entry) =>
@@ -186,5 +181,33 @@ describe("debug-helper", () => {
   test("hitGraph 在缺 BoardApi 时只告警不抛错", () => {
     const boardCore = createBoardCore();
     expect(() => handleDebugQuery(boardCore, "hitGraph")).not.toThrow();
+  });
+
+  test("同毫秒内连续多次调试查询不得被 DEBUG 降采样器吞掉", async () => {
+    const boardCore = createBoardCore();
+    const api = new BoardApi(boardCore);
+    api.createObject("StrokeObject", {
+      id: "1",
+      position: { x: 0, y: 0 },
+      property: { width: 2 },
+      data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+    });
+    await api.commitObjects(["1"]);
+
+    const capture = captureDebugEntries();
+    try {
+      for (let i = 0; i < 10; i++) {
+        handleDebugQuery(boardCore, "hitGraph", {}, api);
+      }
+    } finally {
+      capture.stop();
+    }
+
+    const graphEntries = capture.entries.filter((entry) =>
+      entry.args?.some(
+        (arg) => typeof arg === "string" && arg.includes("hitGraph #"),
+      ),
+    );
+    expect(graphEntries).toHaveLength(10);
   });
 });
