@@ -69,7 +69,7 @@ class FakeWorkerEndpoint {
       this.emit({
         type: "rpc-response",
         msgId: message.msgId,
-        result: { ok: true },
+        result: this.createBoardResult ?? { ok: true },
       });
     }
 
@@ -236,6 +236,22 @@ describe("Board worker mode", () => {
     await enablePromise;
 
     expect(board.allocateObjectId()).toBe("demo/1");
+  });
+
+  test("enableWorkerMode 按 createBoard 返回的 source 与 molSeq 续种分子 id 预分配器", async () => {
+    const board = new Board({ width: 800, height: 600 });
+    const worker = new FakeWorkerEndpoint();
+    worker.createBoardResult = { ok: true, source: "frank", molSeq: 7 };
+
+    // 未配置 idSource 且未启 Worker 时不预分配
+    expect(board.allocateMolId()).toBeNull();
+
+    const enablePromise = board.enableWorkerMode(worker);
+    worker.emit({ type: "ready" });
+    await enablePromise;
+
+    expect(board.allocateMolId()).toBe("frank/mol-8");
+    expect(board.allocateMolId()).toBe("frank/mol-9");
   });
 
   test("createBoard 超时时间可用 createBoardTimeoutMs 覆盖", async () => {

@@ -8,6 +8,7 @@
  */
 
 import { IncrementalIdPool } from "../../../kernel/utils/incremental-id-pool.js";
+import { makeMoleculeId } from "../../../kernel/hit/operation.js";
 import { EventBus } from "../../../kernel/utils/event-bus.js";
 import { SharedStateStore } from "../../../kernel/utils/shared-state-store.js";
 import { DevicesDAG } from "../../devices-dag/index.js";
@@ -131,6 +132,18 @@ class Board {
   #idPool;
 
   /**
+   * 分子 id 预分配使用的来源标识（对齐内核 source）
+   * @type {string}
+   */
+  #molSource;
+
+  /**
+   * 前端已预分配的分子序号（enableWorkerMode 时按内核 molSeq 续号）
+   * @type {number}
+   */
+  #molSeq;
+
+  /**
    * @param {{
    *   width?: number,
    *   height?: number,
@@ -167,6 +180,8 @@ class Board {
     this.#worker = null;
     this.#detachIoForwarder = null;
     this.#idPool = new IncrementalIdPool(options.idSource ?? "");
+    this.#molSource = options.idSource ?? "";
+    this.#molSeq = 0;
     this.viewports = new Map();
     this.signalsEventBus = new EventBus();
     this.devicesDAG = new DevicesDAG({
@@ -237,6 +252,18 @@ class Board {
   }
 
   /**
+   * 预分配一个增量式分子 id（供工具在 Worker 模式下 0-RTT 发起 beginMol + amendMol）
+   * @returns {string | null} 分子 id；未配置有效 source 时返回 null（回退内核异步分配）
+   */
+  allocateMolId() {
+    if (typeof this.#molSource !== "string" || this.#molSource === "") {
+      return null;
+    }
+    this.#molSeq += 1;
+    return makeMoleculeId(this.#molSource, this.#molSeq);
+  }
+
+  /**
    * 从内核计数表续种本地对象 id 池
    * @returns {Promise<void>} 续种完成
    * @private
@@ -299,7 +326,7 @@ class Board {
       await boardApi.waitUntilReady(
         options.readyTimeoutMs ?? options.timeoutMs,
       );
-      await boardApi.createBoard(
+      const boardResult = await boardApi.createBoard(
         {
           width: this.width,
           height: this.height,
@@ -310,6 +337,15 @@ class Board {
         },
         options.createBoardTimeoutMs ?? CREATE_BOARD_TIMEOUT_MS,
       );
+      if (typeof boardResult?.source === "string" && boardResult.source !== "") {
+        this.#molSource = boardResult.source;
+      }
+      if (
+        Number.isInteger(boardResult?.molSeq) &&
+        boardResult.molSeq > this.#molSeq
+      ) {
+        this.#molSeq = boardResult.molSeq;
+      }
       // 按会话元数据续种对象 id 池，避免重开后分配碰撞
       const counters = await boardApi.getObjectIdCounters();
       this.#reseedIdPool(counters);

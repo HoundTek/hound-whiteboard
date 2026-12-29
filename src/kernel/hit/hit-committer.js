@@ -160,12 +160,36 @@ class HitCommitter {
   }
 
   /**
+   * 本 source 当前分子序号（供 UI 侧 0-RTT 预分配续号）
+   * @type {number}
+   */
+  get molSeq() {
+    return this.#molSeq;
+  }
+
+  /**
    * 分配一个分子 id（增量式分子的标识，amend 流与分子记录对齐）
    * @returns {string} 分子 id，形如 `"{source}/mol-{n}"`
    */
   allocateMolId() {
     this.#molSeq += 1;
     return makeMoleculeId(this.#source, this.#molSeq);
+  }
+
+  /**
+   * 从外部预分配的分子 id 单调推进本地分子序号，防止后续内核分配撞号
+   * @param {string} molId - 分子 id
+   * @returns {void}
+   */
+  observeMolId(molId) {
+    const parts = parseMoleculeId(molId);
+    if (
+      parts !== null &&
+      parts.source === this.#source &&
+      parts.n > this.#molSeq
+    ) {
+      this.#molSeq = parts.n;
+    }
   }
 
   /**

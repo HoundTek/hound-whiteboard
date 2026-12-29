@@ -109,6 +109,13 @@ class ObjectCreatorTool extends GestureTool {
   _molPending;
 
   /**
+   * 最近一次完成动作对应的内核定稿/提交 Promise（供子类安排本地预览原子交接）
+   * @type {Promise<*> | null}
+   * @protected
+   */
+  _lastFinalizePromise;
+
+  /**
    * 动作完成时是否自动将对象提交到静态图
    * @description wrapper 嵌入场景（如 HandoffWrapperTool）由 wrapper 置为 false，
    * 阻止对象提前进入静态图，使其留在 AOM 动态图等待 modifier 最终提交。
@@ -132,6 +139,7 @@ class ObjectCreatorTool extends GestureTool {
     this._hasCreationFailed = false;
     this._molId = null;
     this._molPending = null;
+    this._lastFinalizePromise = null;
   }
 
   /**
@@ -660,17 +668,20 @@ class ObjectCreatorTool extends GestureTool {
    * @protected
    */
   _commitObjectsViaApi(boardApi, objectId) {
-    Promise.resolve(boardApi.commitObjects([objectId]))
+    const commitPromise = Promise.resolve(boardApi.commitObjects([objectId]))
       .then((committedIds) => {
         if (Array.isArray(committedIds) && !committedIds.includes(objectId)) {
           console.error(
             `[Creator] Object ${objectId} was lost: commitObjects did not report it as committed.`,
           );
         }
+        return committedIds;
       })
       .catch((error) => {
         console.error(`[Creator] Failed to commit object ${objectId}:`, error);
       });
+    this._lastFinalizePromise = commitPromise;
+    return commitPromise;
   }
 
   /**
@@ -695,19 +706,36 @@ class ObjectCreatorTool extends GestureTool {
     }
     if (this.objectId == null) return;
 
+    const preallocatedMolId =
+      context?.services?.board?.allocateMolId?.() ?? null;
+    const beginOptions = {
+      create: true,
+      supraKey: context?.services?.supraKey,
+    };
+    if (typeof preallocatedMolId === "string" && preallocatedMolId !== "") {
+      beginOptions.molId = preallocatedMolId;
+    }
+
     let allocated;
     try {
-      allocated = boardApi.beginMol([this.objectId], {
-        create: true,
-        supraKey: context?.services?.supraKey,
-      });
+      allocated = boardApi.beginMol([this.objectId], beginOptions);
     } catch {
       // 同步抛错（如超分子未开启）：回退旧直调路径
       return;
     }
 
     if (typeof allocated?.then === "function") {
-      // Worker 模式：molId 经 RPC 确认异步到达；确认前 append 按序缓冲
+      if (typeof preallocatedMolId === "string" && preallocatedMolId !== "") {
+        // 0-RTT 快路径：前端已预分配 molId，立即进入分子在途态发出首点 amend，省去一轮 RPC 往返
+        this._molId = preallocatedMolId;
+        Promise.resolve(allocated).catch(() => {
+          if (this._molId === preallocatedMolId) {
+            this._molId = null;
+          }
+        });
+        return;
+      }
+      // Worker 兜底模式（未提供预分配器）：molId 经 RPC 确认异步到达；确认前 append 按序缓冲
       const pending = {
         closing: null,
         context,
@@ -715,6 +743,7 @@ class ObjectCreatorTool extends GestureTool {
         queue: [],
         patch: null,
         commit: false,
+        resolveFinalize: null,
       };
       this._molPending = pending;
       Promise.resolve(allocated).then(
@@ -725,6 +754,7 @@ class ObjectCreatorTool extends GestureTool {
           }
           // 已被 abort 解绑的挂起缓冲同样按旧路径自决（discardActiveObjects 移除暂存对象）
           this._flushPendingMolLegacy(pending);
+          pending.resolveFinalize?.();
         },
       );
       return;
@@ -766,9 +796,12 @@ class ObjectCreatorTool extends GestureTool {
     if (pending.closing === "end") {
       // 已闭合的挂起分子不得覆盖可能已开始的新手势 _molId
       this._replayPendingMol(pending, boardApi, molId);
-      boardApi?.endMol?.(molId);
+      const endPromise = Promise.resolve(boardApi?.endMol?.(molId));
       if (pending.commit && pending.objectId != null) {
-        this._commitObjectsViaApi(boardApi, pending.objectId);
+        const commitPromise = this._commitObjectsViaApi(boardApi, pending.objectId);
+        Promise.resolve(commitPromise).finally(() => pending.resolveFinalize?.());
+      } else {
+        endPromise.finally(() => pending.resolveFinalize?.());
       }
       return;
     }
@@ -938,7 +971,10 @@ class ObjectCreatorTool extends GestureTool {
     if (this._molId === null) return;
     const molId = this._molId;
     this._molId = null;
-    context?.services?.boardApi?.endMol?.(molId);
+    const endResult = context?.services?.boardApi?.endMol?.(molId);
+    if (typeof endResult?.then === "function") {
+      this._lastFinalizePromise = endResult.catch(() => {});
+    }
   }
 
   /**
@@ -1020,12 +1056,17 @@ class ObjectCreatorTool extends GestureTool {
       this.autoCommit !== false &&
       this.beforeCommitCreatedObject(interaction) !== false;
 
+    this._lastFinalizePromise = null;
+
     if (this._molPending !== null) {
       // molId 确认前已完成手势：立即解绑 _molPending，避免下一手势误写入旧挂起对象
       const pending = this._molPending;
       this._molPending = null;
       pending.closing = "end";
       pending.commit = shouldCommit;
+      this._lastFinalizePromise = new Promise((resolve) => {
+        pending.resolveFinalize = resolve;
+      });
       if (shouldCommit) {
         this.clearContextObjects(interaction?.context ?? context);
       }

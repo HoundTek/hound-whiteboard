@@ -715,6 +715,8 @@ class CoreWorkerRuntime {
       }
     }
 
+    const createdBoardCore = this.#boardCore;
+
     // 同步：syncUrl 存在时连接中继；首次失败起每 3s 自动重试，不阻塞开板
     if (typeof options.syncUrl === "string" && options.syncUrl !== "") {
       this.#syncUrl = options.syncUrl;
@@ -725,7 +727,11 @@ class CoreWorkerRuntime {
       await this.#connectCoordinator();
     }
 
-    return { ok: true };
+    return {
+      ok: true,
+      source: createdBoardCore.source,
+      molSeq: createdBoardCore.hitCommitter.molSeq,
+    };
   }
 
   /**

@@ -146,7 +146,7 @@ describe("core-worker", () => {
     expect(host.postedMessages).toContainEqual({
       type: "rpc-response",
       msgId: "create-board",
-      result: { ok: true },
+      result: expect.objectContaining({ ok: true }),
     });
 
     host.emit({

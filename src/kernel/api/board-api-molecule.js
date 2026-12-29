@@ -8,7 +8,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { OPERATION_TYPES, compareRecords } from "../hit/operation.js";
+import {
+  OPERATION_TYPES,
+  compareRecords,
+  parseMoleculeId,
+} from "../hit/operation.js";
 import { resolveOperationActivation } from "../hit/operation-activation.js";
 
 /**
@@ -89,8 +93,9 @@ class BoardApiMoleculeService {
    * @param {Object} [options] - 选项
    * @param {string} [options.supraKey] - 归属的超分子 key（须已开启）
    * @param {boolean} [options.create] - 创建型分子（before 为 null，endMol 物化为 add-object 记录）
+   * @param {string} [options.molId] - 调用方预分配的分子 id（须归属本端 source 且未重复占用）
    * @returns {string} 分子 id
-   * @throws {Error} 对象不是活动对象、对象列表为空或指定的超分子未开启时抛出
+   * @throws {Error} 对象不是活动对象、对象列表为空、分子 id 非法或重复、或指定的超分子未开启时抛出
    */
   beginMol(objectIds, options = {}) {
     const ids = Array.isArray(objectIds) ? objectIds : [];
@@ -104,6 +109,24 @@ class BoardApiMoleculeService {
     ) {
       throw new Error(`超分子 ${options.supraKey} 未开启（分子无法指定进入）`);
     }
+    let preallocatedMolId = null;
+    if (options.molId !== undefined) {
+      const parts = parseMoleculeId(options.molId);
+      if (
+        parts === null ||
+        parts.n <= 0 ||
+        parts.source !== boardCore.hitCommitter.source
+      ) {
+        throw new Error(`非法分子 id：${String(options.molId)}`);
+      }
+      if (
+        this.#mols.has(options.molId) ||
+        boardCore.operationLog.getMoleculeMembers(options.molId).length > 0
+      ) {
+        throw new Error(`重复分子 id：${options.molId}`);
+      }
+      preallocatedMolId = options.molId;
+    }
     const objects = new Map();
     for (const objectId of ids) {
       const obj = this.#host.requireActiveObject(objectId);
@@ -112,7 +135,13 @@ class BoardApiMoleculeService {
         create: options.create === true ? cloneSnapshot(obj.serialize()) : null,
       });
     }
-    const molId = boardCore.hitCommitter.allocateMolId();
+    let molId;
+    if (preallocatedMolId !== null) {
+      boardCore.hitCommitter.observeMolId(preallocatedMolId);
+      molId = preallocatedMolId;
+    } else {
+      molId = boardCore.hitCommitter.allocateMolId();
+    }
     const baseParentIds = this.#host.historyCursor.getWriteParentIds();
     this.#mols.set(molId, {
       supraKey: options.supraKey ?? null,

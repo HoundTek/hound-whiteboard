@@ -610,4 +610,34 @@ describe("分子归并与物化边界", () => {
     // choose + modify 同属一个逻辑撤销单元
     expect(boardCore.operationLog.getSupraIdMembers("core/supra-2")).toHaveLength(2);
   });
+
+  test("beginMol 接受合法预分配 molId 并推进序号，拒绝非法、跨源或重复 molId", async () => {
+    const { boardCore, api } = createEnd();
+    await createStaticStroke(api, "s1");
+    await api.addActiveObjects(["s1"]);
+
+    // 非法格式、非正序号与跨源均在建分子前拒绝
+    expect(() => api.beginMol(["s1"], { molId: "bad-id" })).toThrow("非法分子 id");
+    expect(() => api.beginMol(["s1"], { molId: "core/mol-0" })).toThrow("非法分子 id");
+    expect(() => api.beginMol(["s1"], { molId: "other/mol-1" })).toThrow("非法分子 id");
+    expect(api.queryOpenMols()).toHaveLength(0);
+
+    // 预分配跳号 mol-5：接受并推进内核 molSeq，后续自动分配从 mol-6 起不撞号
+    const preId = api.beginMol(["s1"], { molId: "core/mol-5" });
+    expect(preId).toBe("core/mol-5");
+    expect(boardCore.hitCommitter.molSeq).toBe(5);
+    expect(() => api.beginMol(["s1"], { molId: "core/mol-5" })).toThrow("重复分子 id");
+
+    api.amendMol(preId, { s1: { position: { x: 25, y: 0 } } });
+    api.endMol(preId);
+    expect(boardCore.operationLog.getMoleculeMembers("core/mol-5")).toHaveLength(1);
+
+    // 已物化进日志的 molId 不允许重复使用
+    expect(() => api.beginMol(["s1"], { molId: "core/mol-5" })).toThrow("重复分子 id");
+
+    // 后续自动分配延续序号
+    const nextId = api.beginMol(["s1"]);
+    expect(nextId).toBe("core/mol-6");
+    api.abortMol(nextId);
+  });
 });

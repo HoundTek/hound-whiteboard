@@ -2200,5 +2200,45 @@ describe("CommonObjectModifierTool", () => {
       expect(api.queryObject("demo/1")).not.toBeNull();
       expect(api.queryObject("demo/1").position).toEqual({ x: 0, y: 0 });
     });
+
+    test("0-RTT 分子预分配：board 提供 allocateMolId 时，beginMol 悬起期间首帧拖拽立即发 amendMol", () => {
+      const object = {
+        id: "demo/1",
+        position: new Vector(10, 20),
+      };
+      const boardApi = {
+        modifyObject: jest.fn(),
+        commitObjects: jest.fn(),
+        discardActiveObjects: jest.fn(),
+        beginMol: jest.fn(() => new Promise(() => {})),
+        amendMol: jest.fn(),
+        endMol: jest.fn(),
+        abortMol: jest.fn(),
+      };
+      const tool = new CommonObjectModifierTool({
+        processor: new DragGestureProcessor(),
+      });
+      const context = aomCtx(tool, object, { boardApi, supraKey: "S" });
+      context.services.board = {
+        allocateMolId: jest.fn(() => "demo/mol-3"),
+      };
+
+      tool.process(
+        { signals: [{ type: "position", context: { value: { x: 10, y: 20 } } }] },
+        context,
+      );
+      tool.process(
+        { signals: [{ type: "position", context: { value: { x: 25, y: 35 } } }] },
+        context,
+      );
+
+      expect(boardApi.beginMol).toHaveBeenCalledWith(["demo/1"], {
+        supraKey: "S",
+        molId: "demo/mol-3",
+      });
+      expect(boardApi.amendMol).toHaveBeenCalledWith("demo/mol-3", {
+        "demo/1": { position: { x: 25, y: 35 } },
+      });
+    });
   });
 });

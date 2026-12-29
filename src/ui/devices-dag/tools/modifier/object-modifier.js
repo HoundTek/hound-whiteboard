@@ -663,11 +663,17 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
     }
     const objectIds = this.resolveObjectIds(context, objects);
     if (objectIds.length === 0) return;
+    const preallocatedMolId =
+      context?.services?.board?.allocateMolId?.() ?? null;
+    const beginOptions = {
+      supraKey: context?.services?.supraKey,
+    };
+    if (typeof preallocatedMolId === "string" && preallocatedMolId !== "") {
+      beginOptions.molId = preallocatedMolId;
+    }
     let allocated;
     try {
-      allocated = boardApi.beginMol(objectIds, {
-        supraKey: context?.services?.supraKey,
-      });
+      allocated = boardApi.beginMol(objectIds, beginOptions);
     } catch {
       return;
     }
@@ -678,7 +684,17 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
       ]),
     );
     if (typeof allocated?.then === "function") {
-      // Worker 模式：molId 经 RPC 确认异步到达；确认前补丁只落本地条目，
+      if (typeof preallocatedMolId === "string" && preallocatedMolId !== "") {
+        // 0-RTT 快路径：前端预分配 molId 后立即进入分子在途态，首帧位移直接入 amend 流
+        this._molId = preallocatedMolId;
+        Promise.resolve(allocated).catch(() => {
+          if (this._molId === preallocatedMolId) {
+            this._molId = null;
+          }
+        });
+        return;
+      }
+      // Worker 兜底模式：molId 经 RPC 确认异步到达；确认前补丁只落本地条目，
       // 确认后由 #resolveMol 补发最新绝对坐标（幂等覆盖，中间帧由本地渲染承担）
       const pending = { closing: null, context, objects };
       this._molPending = pending;
