@@ -854,4 +854,81 @@ describe("ObjectCreatorTool — 分子管线", () => {
     expect(boardApi.endMol).toHaveBeenCalledWith("demo/mol-b");
     expect(boardApi.commitObjects).toHaveBeenCalledWith(["203"]);
   });
+
+  test("Worker 挂起期连续完成两次手势不互踩：各自独立开分子、补发、闭合与提交", async () => {
+    const beginDeferreds = [];
+    let nextId = 300;
+    const { board, boardApi, deviceContext } = createMolBoardDeviceContext("300", {
+      boardApiOverrides: {
+        beginMol: jest.fn(
+          () =>
+            new Promise((resolve) => {
+              beginDeferreds.push(resolve);
+            }),
+        ),
+        commitObjects: jest.fn(async (ids) => ids),
+      },
+    });
+    board.allocateObjectId = jest.fn(() => String(++nextId));
+    const tool = new CircleDataCreatorTool({
+      processor: createCircleRadiusProcessor(),
+    });
+
+    // 手势 1：beginMol 尚未返回时就抬笔结束
+    tool.process(
+      { signals: [{ type: "position", context: { value: new Vector(0, 0) } }] },
+      deviceContext,
+    );
+    tool.process(
+      {
+        signals: [
+          { type: "position", context: { value: new Vector(3, 4) } },
+          { type: "end", context: {} },
+        ],
+      },
+      deviceContext,
+    );
+    expect(tool._molPending).toBeNull();
+    expect(boardApi.beginMol).toHaveBeenCalledTimes(1);
+    expect(boardApi.beginMol).toHaveBeenNthCalledWith(1, ["301"], {
+      create: true,
+      supraKey: undefined,
+    });
+
+    // 手势 2：手势 1 的 beginMol 仍未返回，立刻开始并完成手势 2
+    tool.process(
+      { signals: [{ type: "position", context: { value: new Vector(10, 10) } }] },
+      deviceContext,
+    );
+    tool.process(
+      {
+        signals: [
+          { type: "position", context: { value: new Vector(16, 18) } },
+          { type: "end", context: {} },
+        ],
+      },
+      deviceContext,
+    );
+    expect(boardApi.beginMol).toHaveBeenCalledTimes(2);
+    expect(boardApi.beginMol).toHaveBeenNthCalledWith(2, ["302"], {
+      create: true,
+      supraKey: undefined,
+    });
+
+    // 先后 resolve 两次 beginMol：各自补发自己的半径、独立 endMol 与 commitObjects
+    beginDeferreds[0]("demo/mol-1");
+    beginDeferreds[1]("demo/mol-2");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(boardApi.amendMol).toHaveBeenCalledWith("demo/mol-1", {
+      "301": { data: { radius: 5 } },
+    });
+    expect(boardApi.amendMol).toHaveBeenCalledWith("demo/mol-2", {
+      "302": { data: { radius: 10 } },
+    });
+    expect(boardApi.endMol).toHaveBeenCalledWith("demo/mol-1");
+    expect(boardApi.endMol).toHaveBeenCalledWith("demo/mol-2");
+    expect(boardApi.commitObjects).toHaveBeenCalledWith(["301"]);
+    expect(boardApi.commitObjects).toHaveBeenCalledWith(["302"]);
+  });
 });

@@ -747,7 +747,9 @@ class ObjectCreatorTool extends GestureTool {
    */
   _resolveCreateMol(pending, molId) {
     const isCurrent = this._molPending === pending;
-    if (!isCurrent && pending.closing !== "abort") return;
+    if (!isCurrent && pending.closing !== "abort" && pending.closing !== "end") {
+      return;
+    }
     if (isCurrent) {
       this._molPending = null;
     }
@@ -761,15 +763,17 @@ class ObjectCreatorTool extends GestureTool {
       boardApi?.abortMol?.(molId);
       return;
     }
-    this._molId = molId;
-    this._replayPendingMol(pending, boardApi, molId);
     if (pending.closing === "end") {
-      this._molId = null;
+      // 已闭合的挂起分子不得覆盖可能已开始的新手势 _molId
+      this._replayPendingMol(pending, boardApi, molId);
       boardApi?.endMol?.(molId);
       if (pending.commit && pending.objectId != null) {
         this._commitObjectsViaApi(boardApi, pending.objectId);
       }
+      return;
     }
+    this._molId = molId;
+    this._replayPendingMol(pending, boardApi, molId);
   }
 
   /**
@@ -926,7 +930,9 @@ class ObjectCreatorTool extends GestureTool {
    */
   _endCreatedMol(context = {}) {
     if (this._molPending !== null) {
-      this._molPending.closing = "end";
+      const pending = this._molPending;
+      this._molPending = null;
+      pending.closing = "end";
       return;
     }
     if (this._molId === null) return;
@@ -1008,14 +1014,27 @@ class ObjectCreatorTool extends GestureTool {
     // finalize 总是执行
     this.finalizeCreatedObject(interaction);
 
-    // 物化创建分子（add-object 记录）；commitObjects 凭物化水位跳过重复 add
-    this._endCreatedMol(interaction?.context ?? context);
-
     // handoff wrapper 通过将 autoCommit 置为 false 阻止提前 commit
     // 除此之外通过 beforeCommitCreatedObject 判断
-    const autoCommit = this.autoCommit !== false;
-    if (autoCommit && this.beforeCommitCreatedObject(interaction) !== false) {
-      this.commitCreatedObject(interaction);
+    const shouldCommit =
+      this.autoCommit !== false &&
+      this.beforeCommitCreatedObject(interaction) !== false;
+
+    if (this._molPending !== null) {
+      // molId 确认前已完成手势：立即解绑 _molPending，避免下一手势误写入旧挂起对象
+      const pending = this._molPending;
+      this._molPending = null;
+      pending.closing = "end";
+      pending.commit = shouldCommit;
+      if (shouldCommit) {
+        this.clearContextObjects(interaction?.context ?? context);
+      }
+    } else {
+      // 物化创建分子（add-object 记录）；commitObjects 凭物化水位跳过重复 add
+      this._endCreatedMol(interaction?.context ?? context);
+      if (shouldCommit) {
+        this.commitCreatedObject(interaction);
+      }
     }
 
     this.afterCompleteCreatedObject(interaction, this._entry);
