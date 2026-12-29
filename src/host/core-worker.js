@@ -31,6 +31,7 @@ import { canShowCursor } from "../kernel/hit/preview-version-compat.js";
 import { MolPreviewManager } from "./sync/mol-preview-manager.js";
 import { WorkerRpcDispatcher } from "./worker-rpc-dispatcher.js";
 import { createJournaler } from "../kernel/store/journaler.js";
+import { DebugTraceRecorder, TRACE_TIERS } from "./debug-trace.js";
 
 /**
  * 判断值是否可作为 Worker 消息宿主
@@ -256,6 +257,24 @@ class CoreWorkerRuntime {
   #ioMsgSeq;
 
   /**
+   * Worker 侧调试轨迹记录器
+   * @type {DebugTraceRecorder}
+   */
+  #traceRecorder;
+
+  /**
+   * LogBus 轨迹采集退订函数
+   * @type {Function | null}
+   */
+  #offTraceLogs;
+
+  /**
+   * OperationLog 轨迹采集退订函数
+   * @type {Function | null}
+   */
+  #unsubscribeTraceOpAppend;
+
+  /**
    * @param {{ postMessage: Function, addEventListener: Function, removeEventListener: Function }} host - Worker 消息宿主
    */
   constructor(host) {
@@ -304,6 +323,9 @@ class CoreWorkerRuntime {
       destroyBoard: () => this.destroyBoard(),
       createViewport: (opts) => this.createViewport(opts),
       destroyViewport: (id) => this.destroyViewport(id),
+      exportTrace: (opts) => this.exportTrace(opts),
+      clearTrace: () => this.clearTrace(),
+      getTraceStats: () => this.getTraceStats(),
       invokeBoardApi: (method, params) => this.#invokeBoardApi(method, params),
       isOwnerRpcClosing: () => this.#ownerRpcClosing,
       getBoardCore: () => this.#boardCore,
@@ -320,6 +342,9 @@ class CoreWorkerRuntime {
     this.#boardSize = { width: 0, height: 0 };
     this.#ioPending = new Map();
     this.#ioMsgSeq = 0;
+    this.#traceRecorder = new DebugTraceRecorder({ role: "client" });
+    this.#offTraceLogs = null;
+    this.#unsubscribeTraceOpAppend = null;
   }
 
   /**
@@ -347,6 +372,9 @@ class CoreWorkerRuntime {
         timestamp: entry.timestamp,
       });
     });
+    this.#offTraceLogs = logBus.onAny((entry) => {
+      this.#traceRecorder.recordLog(entry, "log");
+    });
     this.#postMessage({ type: "ready" });
     return this;
   }
@@ -366,6 +394,10 @@ class CoreWorkerRuntime {
     this.#offDebugLog = null;
     this.#offWorkerLogs?.();
     this.#offWorkerLogs = null;
+    this.#offTraceLogs?.();
+    this.#offTraceLogs = null;
+    this.#unsubscribeTraceOpAppend?.();
+    this.#unsubscribeTraceOpAppend = null;
     this.#destroyAllViewportCores();
     this.#boardCore = null;
     this.#started = false;
@@ -562,6 +594,48 @@ class CoreWorkerRuntime {
       sendAwareness: (data) => this.#broadcastAwareness(data),
     });
 
+    this.#traceRecorder.updateMeta({
+      source: this.#boardCore.source,
+      boardId:
+        typeof options.boardId === "string" && options.boardId !== ""
+          ? options.boardId
+          : (options.rootPath ?? null),
+      syncUrl: typeof options.syncUrl === "string" && options.syncUrl !== "" ? options.syncUrl : null,
+    });
+    this.#unsubscribeTraceOpAppend = this.#boardCore.operationLog.onAppend((record) => {
+      const api = this.#boardApi;
+      const core = this.#boardCore;
+      if (!api || !core) return;
+      const stateHash = api.queryStateHash();
+      const derivedStateHash = api.queryDerivedStateHash();
+      const layerHash = api.queryLayerHash();
+      const derivedLayerHash = api.queryDerivedLayerHash();
+      const diverged = stateHash !== derivedStateHash || layerHash !== derivedLayerHash;
+      this.#traceRecorder.record({
+        tier: diverged ? TRACE_TIERS.SUMMARY : TRACE_TIERS.OPS,
+        cat: "op",
+        kind: "op-append",
+        level: diverged ? "WARN" : "INFO",
+        data: {
+          id: record.id,
+          type: record.type,
+          source: record.source,
+          isLocal: record.source === core.hitCommitter.source,
+          groupId: record.groupId ?? null,
+          time: record.time ?? null,
+          parentIds: Array.isArray(record.parentIds) ? [...record.parentIds] : [],
+          objectId: record.payload?.objectId ?? null,
+          supraId: record.supraId ?? null,
+          historyHash: api.queryHistoryHash(),
+          stateHash,
+          derivedStateHash,
+          layerHash,
+          derivedLayerHash,
+          diverged,
+        },
+      });
+    });
+
     if (persistence) {
       this.#boardCore.restoreSession(persistence.session, { chunksTemp: true });
       this.#boardApi.refreshMaterializedProjection();
@@ -674,6 +748,10 @@ class CoreWorkerRuntime {
       boardApi,
       url,
       boardId,
+      onTrace: (event) => {
+        if (this.#boardGeneration !== generation) return;
+        this.#traceRecorder.record(event);
+      },
       // awareness 下行：volatile 消息（光标等）与成员离开转发 UI
       onAwareness: ({ source, data }) => {
         if (this.#boardGeneration !== generation) return;
@@ -893,6 +971,8 @@ class CoreWorkerRuntime {
     this.#unsubscribeRemoteActivity = null;
     this.#unsubscribeHitChanged?.();
     this.#unsubscribeHitChanged = null;
+    this.#unsubscribeTraceOpAppend?.();
+    this.#unsubscribeTraceOpAppend = null;
     // 先 flush 写完再停 owner RPC（释放 claim），让等待中的 daemon 接手时盘上数据完整
     if (this.#journaler) {
       await this.#journaler.detach();
@@ -909,6 +989,72 @@ class CoreWorkerRuntime {
     this.#boardApi = null;
     this.#boardCore = null;
     return { ok: true };
+  }
+
+  /**
+   * 导出 Worker 侧完整调试轨迹包（含当前历史与对象快照）
+   * @param {{ includeBlobs?: boolean, includeRecords?: boolean }} [options={}] - 导出选项
+   * @returns {Object} 自包含轨迹包
+   */
+  exportTrace(options = {}) {
+    const includeBlobs = options?.includeBlobs !== false;
+    const includeRecords = options?.includeRecords !== false;
+    let snapshot = null;
+    if (this.#boardCore && this.#boardApi) {
+      const historyView = this.#boardApi.queryHistory();
+      const blobs = includeBlobs
+        ? Object.fromEntries(this.#boardCore.blobStore.entries())
+        : undefined;
+      snapshot = {
+        history: {
+          groupId: historyView.groupId,
+          previewing: historyView.previewing,
+          viewKey: historyView.viewCursor?.key ?? null,
+          writeParentIds: [...(historyView.writeParentIds ?? [])],
+          historyHash: this.#boardApi.queryHistoryHash(),
+          stateHash: this.#boardApi.queryStateHash(),
+          derivedStateHash: this.#boardApi.queryDerivedStateHash(),
+          layerHash: this.#boardApi.queryLayerHash(),
+          derivedLayerHash: this.#boardApi.queryDerivedLayerHash(),
+        },
+        counts: {
+          records: this.#boardCore.operationLog.size,
+          blobs: this.#boardCore.blobStore.size,
+          objects: this.#boardCore.getAllObjects().length,
+          trash: this.#boardCore.trash.size,
+          loadedChunks: this.#boardCore.chunkLoaded.size,
+        },
+        ...(includeRecords ? { records: this.#boardCore.operationLog.toJSON() } : {}),
+        ...(blobs !== undefined ? { blobs } : {}),
+      };
+    }
+    return this.#traceRecorder.exportBundle(snapshot);
+  }
+
+  /**
+   * 清空 Worker 侧调试轨迹缓冲
+   * @returns {{ ok: boolean }} 清空结果
+   */
+  clearTrace() {
+    this.#traceRecorder.clear();
+    return { ok: true };
+  }
+
+  /**
+   * 查询 Worker 侧调试轨迹统计与当前三哈希
+   * @returns {Object} 统计摘要
+   */
+  getTraceStats() {
+    const stats = this.#traceRecorder.getStats();
+    if (!this.#boardApi) return stats;
+    return {
+      ...stats,
+      historyHash: this.#boardApi.queryHistoryHash(),
+      stateHash: this.#boardApi.queryStateHash(),
+      derivedStateHash: this.#boardApi.queryDerivedStateHash(),
+      layerHash: this.#boardApi.queryLayerHash(),
+      derivedLayerHash: this.#boardApi.queryDerivedLayerHash(),
+    };
   }
 
   /**

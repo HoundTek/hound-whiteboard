@@ -19,6 +19,9 @@ const LIFECYCLE_METHODS = new Set([
   "destroyBoard",
   "createViewport",
   "destroyViewport",
+  "exportTrace",
+  "clearTrace",
+  "getTraceStats",
 ]);
 
 /**
@@ -215,6 +218,12 @@ class WorkerRpcDispatcher {
         return this.#host.createViewport(params.options);
       case "destroyViewport":
         return this.#host.destroyViewport(params.viewportId);
+      case "exportTrace":
+        return this.#host.exportTrace(params);
+      case "clearTrace":
+        return this.#host.clearTrace();
+      case "getTraceStats":
+        return this.#host.getTraceStats();
       default:
         return this.#host.invokeBoardApi(method, params);
     }

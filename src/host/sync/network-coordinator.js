@@ -7,6 +7,7 @@
 
 import { parseOperationId } from "../../kernel/hit/operation.js";
 import { computeBlobHash, isValidBlobHash } from "../../kernel/hit/blob-store.js";
+import { TRACE_TIERS, summarizeWireMessage } from "../debug-trace.js";
 import {
   createRemoteRecordIngestor,
   maxSeqBySource,
@@ -63,6 +64,7 @@ const MAX_BLOB_REQUEST_BATCH = 512;
  * @param {Function} [options.onRecordsApplied] - 远端记录实际接入权威日志后的回调
  * @param {Function} [options.onHistoryViewChange] - 实际历史视图切换后的回调
  * @param {Function} [options.onDisconnect] - 非主动断开回调（宿主据此自动重连；主动 close 不触发；重连须新建协调器实例）
+ * @param {(event: Object) => void} [options.onTrace] - 可选调试轨迹事件回调
  * @returns {Object} 协调器句柄
  *
  * @description
@@ -89,9 +91,24 @@ function createNetworkCoordinator(options) {
     onRecordsApplied,
     onHistoryViewChange,
     onDisconnect,
+    onTrace,
   } = options;
   const source = boardCore.hitCommitter.source;
   const log = boardCore.operationLog;
+
+  /**
+   * 发射一条结构化调试轨迹事件（未注入 onTrace 时零开销跳过）
+   * @param {Object} event - 事件字段
+   * @returns {void}
+   */
+  const emitTrace = (event) => {
+    if (typeof onTrace !== "function") return;
+    try {
+      onTrace(event);
+    } catch {
+      // 调试追踪回调失败不得影响同步路径
+    }
+  };
   /**
    * 本协调器独立的远程活动通道标识
    * @type {Object}
@@ -279,6 +296,13 @@ function createNetworkCoordinator(options) {
    * @returns {void}
    */
   const failConnect = (error) => {
+    emitTrace({
+      tier: TRACE_TIERS.SUMMARY,
+      cat: "sync",
+      kind: "sync-connect-failed",
+      level: "WARN",
+      data: { url, boardId, message: error?.message ?? String(error) },
+    });
     const socket = ws;
     ws = null;
     state = "closed";
@@ -312,6 +336,13 @@ function createNetworkCoordinator(options) {
       settlePendingConnect("reject", new Error(`中继连接已关闭：${url}`));
     }
     if (wasJoined && !closedByUser) {
+      emitTrace({
+        tier: TRACE_TIERS.SUMMARY,
+        cat: "sync",
+        kind: "sync-disconnect",
+        level: "WARN",
+        data: { url, boardId },
+      });
       onDisconnect?.();
     }
   };
@@ -491,6 +522,16 @@ function createNetworkCoordinator(options) {
    */
   const send = (message) => {
     if (ws !== null && ws.readyState === ws.OPEN) {
+      if (typeof onTrace === "function") {
+        const { tier, summary } = summarizeWireMessage(message);
+        emitTrace({
+          tier,
+          cat: "wire",
+          kind: "wire-out",
+          level: "INFO",
+          data: summary,
+        });
+      }
       ws.send(JSON.stringify(message));
     }
   };
@@ -617,6 +658,13 @@ function createNetworkCoordinator(options) {
     ) {
       const result = boardApi.repairHistoryFromLog();
       if (result.repaired) {
+        emitTrace({
+          tier: TRACE_TIERS.SUMMARY,
+          cat: "sync",
+          kind: "sync-repair-history",
+          level: "WARN",
+          data: { remoteHistoryHash: digest.historyHash, localHistoryHash: local.historyHash },
+        });
         console.warn("[sync] 检测到历史 DAG 分歧，已从检查点恢复");
       }
       return;
@@ -650,6 +698,18 @@ function createNetworkCoordinator(options) {
         (hasDerivedState && digest.derivedStateHash !== local.derivedStateHash) ||
         (hasDerivedLayer && digest.derivedLayerHash !== local.derivedLayerHash)
       ) {
+        emitTrace({
+          tier: TRACE_TIERS.SUMMARY,
+          cat: "sync",
+          kind: "sync-derived-mismatch",
+          level: "WARN",
+          data: {
+            remoteState: digest.derivedStateHash,
+            localState: local.derivedStateHash,
+            remoteLayer: digest.derivedLayerHash,
+            localLayer: local.derivedLayerHash,
+          },
+        });
         console.warn("[sync] 应然投影重建后仍有分歧，跳过本轮物化修复");
         return;
       }
@@ -665,6 +725,17 @@ function createNetworkCoordinator(options) {
     if (!stateMismatch && !layerMismatch) return;
     const result = boardApi.repairStateFromLog();
     if (result.repaired) {
+      emitTrace({
+        tier: TRACE_TIERS.SUMMARY,
+        cat: "sync",
+        kind: "sync-repair-state",
+        level: "WARN",
+        data: {
+          fixedIds: result.fixedIds,
+          stateMismatch,
+          layerMismatch,
+        },
+      });
       console.warn(`[sync] 检测到物化分歧，已局部自愈（${result.fixedIds.join(", ")}）`);
     }
   };
@@ -1057,6 +1128,13 @@ function createNetworkCoordinator(options) {
         boardCore,
         boardApi,
         onReject: (error, record) => {
+          emitTrace({
+            tier: TRACE_TIERS.SUMMARY,
+            cat: "sync",
+            kind: "sync-record-rejected",
+            level: "WARN",
+            data: { recordId: record?.id ?? null, message: error?.message ?? String(error) },
+          });
           console.warn(`[sync] 隔离无法接入的记录 ${record.id}：${error.message}`);
         },
         onApplied: (records) => {
@@ -1097,6 +1175,16 @@ function createNetworkCoordinator(options) {
           }
           if (message === null || typeof message !== "object" || Array.isArray(message)) {
             return;
+          }
+          if (typeof onTrace === "function") {
+            const { tier, summary } = summarizeWireMessage(message);
+            emitTrace({
+              tier,
+              cat: "wire",
+              kind: "wire-in",
+              level: "INFO",
+              data: summary,
+            });
           }
           handleMessage(message);
           if (message.type === "joined") {

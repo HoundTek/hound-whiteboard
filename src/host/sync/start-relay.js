@@ -28,32 +28,38 @@ function lanIPv4Addresses() {
 /**
  * 解析命令行参数
  * @param {string[]} argv - 参数列表（process.argv.slice(2)）
- * @returns {{port: number, host: string, dataDir: string|null}} 端口、监听地址与可选持久化目录
+ * @returns {{port: number, host: string, dataDir: string|null, tracePath: string|null}} 端口、监听地址、可选持久化目录与可选轨迹路径
  */
 function parseArgs(argv) {
   let port = Number(process.env.HWB_RELAY_PORT ?? 8377);
   let host = "127.0.0.1";
   let dataDir = process.env.HWB_RELAY_DATA_DIR || null;
+  let tracePath = process.env.HWB_RELAY_TRACE || null;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--host") {
       host = argv[++i] ?? host;
     } else if (argv[i] === "--data-dir") {
       dataDir = argv[++i] ?? dataDir;
+    } else if (argv[i] === "--trace") {
+      tracePath = argv[++i] ?? tracePath;
     } else if (!argv[i].startsWith("-")) {
       port = Number(argv[i]);
     }
   }
-  return { port, host, dataDir };
+  return { port, host, dataDir, tracePath };
 }
 
-const { port, host, dataDir } = parseArgs(process.argv.slice(2));
-const server = createRelayServer({ port, host, dataDir });
+const { port, host, dataDir, tracePath } = parseArgs(process.argv.slice(2));
+const server = createRelayServer({ port, host, dataDir, tracePath });
 await server.ready;
 console.log(`本机地址：ws://127.0.0.1:${server.port}`);
 if (dataDir) {
   console.log(`裸仓持久化目录：${dataDir}`);
 } else {
   console.log("裸仓模式：纯内存（持久化请加 --data-dir <目录>）");
+}
+if (tracePath) {
+  console.log(`轨迹落盘路径：${tracePath}（流式 JSONL）`);
 }
 if (host === "0.0.0.0" || host === "::") {
   console.log(`已绑定 ${host}（零鉴权，局域网内任何设备均可接入）`);

@@ -905,6 +905,31 @@ class BoardApiRpc {
   }
 
   /**
+   * 导出 Worker 侧完整调试轨迹包
+   * @param {{ includeBlobs?: boolean, includeRecords?: boolean }} [options={}] - 导出选项
+   * @returns {Promise<Object>} 完整轨迹包
+   */
+  async exportTrace(options = {}) {
+    return this.#call("exportTrace", options);
+  }
+
+  /**
+   * 清空 Worker 侧调试轨迹缓冲
+   * @returns {Promise<{ ok: boolean }>} 清空结果
+   */
+  async clearTrace() {
+    return this.#call("clearTrace", {});
+  }
+
+  /**
+   * 查询 Worker 侧调试轨迹统计摘要
+   * @returns {Promise<Object>} 统计摘要
+   */
+  async getTraceStats() {
+    return this.#call("getTraceStats", {});
+  }
+
+  /**
    * 发送调试请求到 Worker（fire-and-forget，不等待响应）
    * @param {string} query - 调试查询名（如 "chunkLoadState"）
    * @param {Record<string, any>} [extra={}] - 附加参数

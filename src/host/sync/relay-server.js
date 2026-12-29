@@ -5,8 +5,11 @@
  * @author Zhou Chenyu
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import { WebSocketServer } from "ws";
 import { createHubStore } from "./hub-store.js";
+import { DebugTraceRecorder, TRACE_TIERS } from "../debug-trace.js";
 
 /** Sync Hub 内部来源标识 */
 const HUB_SOURCE = "__hub__";
@@ -106,7 +109,9 @@ function send(ws, message, maxBufferedAmount, onError) {
  * @param {number} [options.maxBufferedAmount=4194304] - 单连接已排队发送字节上限，超过时 terminate（<=0 不限制）
  * @param {number} [options.requestInitMinIntervalMs=1000] - 单连接 request-init 最小间隔毫秒数（<=0 不限制）
  * @param {string|null} [options.dataDir=null] - 可选磁盘持久化目录（缺省纯内存裸仓）
- * @returns {{ready: Promise<void>, port: number, address: () => Object|string|null, close: () => Promise<void>, roomSize: (boardId: string) => number, hubStats: (boardId: string) => {records: number, blobs: number, lastSeen: Object<string, number>}}} 服务器句柄
+ * @param {string|null} [options.tracePath=null] - 可选流式 JSONL 轨迹落盘路径
+ * @param {boolean} [options.trace=false] - 是否在内存中保留轨迹记录器（tracePath 有效时自动开启）
+ * @returns {{ready: Promise<void>, port: number, address: () => Object|string|null, close: () => Promise<void>, roomSize: (boardId: string) => number, hubStats: (boardId: string) => {records: number, blobs: number, lastSeen: Object<string, number>}, exportTrace: () => Object|null}} 服务器句柄
  *
  * @description
  * 轻量中心化 Sync Hub（类 git init --bare）：不运行 BoardCore、AOM 或对象几何，
@@ -120,6 +125,33 @@ function createRelayServer(options = {}) {
   const requestInitMinIntervalMs =
     options.requestInitMinIntervalMs ?? DEFAULT_REQUEST_INIT_MIN_INTERVAL_MS;
   const hubStore = createHubStore({ dataDir: options.dataDir ?? null });
+  const tracePath =
+    typeof options.tracePath === "string" && options.tracePath.trim() !== ""
+      ? options.tracePath
+      : null;
+  const traceEnabled = tracePath !== null || options.trace === true;
+  /** @type {fs.WriteStream|null} */
+  let traceStream = null;
+  if (tracePath !== null) {
+    fs.mkdirSync(path.dirname(tracePath), { recursive: true });
+    traceStream = fs.createWriteStream(tracePath, { flags: "w", encoding: "utf8" });
+  }
+  const traceRecorder = traceEnabled
+    ? new DebugTraceRecorder({
+        role: "hub",
+        meta: {
+          host: options.host ?? "127.0.0.1",
+          port: options.port ?? 0,
+          dataDir: options.dataDir ?? null,
+        },
+        onEvent: (event) => {
+          traceStream?.write(`${JSON.stringify({ lineType: "event", event })}\n`);
+        },
+      })
+    : null;
+  if (traceStream && traceRecorder) {
+    traceStream.write(`${JSON.stringify(traceRecorder.createHeaderLine())}\n`);
+  }
   let hubBlobReqSeq = 0;
   const wss = new WebSocketServer({
     port: options.port ?? 0,
@@ -147,6 +179,10 @@ function createRelayServer(options = {}) {
    * @returns {void}
    */
   const sendTo = (ws, message) => {
+    traceRecorder?.recordWire("out", message, {
+      peer: ws.source ?? null,
+      boardId: ws.boardId ?? null,
+    });
     send(ws, message, maxBufferedAmount, () => terminateConnection(ws));
   };
 
@@ -175,6 +211,13 @@ function createRelayServer(options = {}) {
     if (!room) return;
     if (room.get(ws.source) !== ws) return;
     room.delete(ws.source);
+    traceRecorder?.record({
+      tier: TRACE_TIERS.SUMMARY,
+      cat: "hub",
+      kind: "hub-peer-left",
+      level: "INFO",
+      data: { boardId: ws.boardId, source: ws.source, remaining: room.size },
+    });
     broadcast(room, null, { type: "peer-left", source: ws.source });
     if (room.size === 0) {
       rooms.delete(ws.boardId);
@@ -213,8 +256,34 @@ function createRelayServer(options = {}) {
           !Array.isArray(message.blobs)
         ) {
           hubStore.ingestBlobs(ws.boardId, message.blobs);
+        traceRecorder?.record({
+          tier: TRACE_TIERS.WIRE,
+          cat: "hub",
+          kind: "hub-blob-backfill",
+          level: "INFO",
+          data: {
+            boardId: ws.boardId,
+            from: ws.source,
+            to: message.to,
+            requestId: message.requestId,
+            count: Object.keys(message.blobs).length,
+          },
+        });
         }
         const { missingHashes } = hubStore.ingestRecords(ws.boardId, message.records);
+        traceRecorder?.record({
+          tier: TRACE_TIERS.OPS,
+          cat: "hub",
+          kind: "hub-records-ingested",
+          level: "INFO",
+          data: {
+            boardId: ws.boardId,
+            source: ws.source,
+            count: message.records.length,
+            ids: message.records.slice(0, 12).map((r) => r?.id).filter(Boolean),
+            missingBlobCount: missingHashes.length,
+          },
+        });
         broadcast(room, ws.source, {
           type: "records",
           source: ws.source,
@@ -301,6 +370,19 @@ function createRelayServer(options = {}) {
           !Array.isArray(message.blobs)
         ) {
           hubStore.ingestBlobs(ws.boardId, message.blobs);
+        traceRecorder?.record({
+          tier: TRACE_TIERS.WIRE,
+          cat: "hub",
+          kind: "hub-blob-backfill",
+          level: "INFO",
+          data: {
+            boardId: ws.boardId,
+            from: ws.source,
+            to: message.to,
+            requestId: message.requestId,
+            count: Object.keys(message.blobs).length,
+          },
+        });
         }
         if (Array.isArray(message.records)) {
           hubStore.ingestRecords(ws.boardId, message.records);
@@ -363,6 +445,19 @@ function createRelayServer(options = {}) {
           return;
         }
         hubStore.ingestBlobs(ws.boardId, message.blobs);
+        traceRecorder?.record({
+          tier: TRACE_TIERS.WIRE,
+          cat: "hub",
+          kind: "hub-blob-backfill",
+          level: "INFO",
+          data: {
+            boardId: ws.boardId,
+            from: ws.source,
+            to: message.to,
+            requestId: message.requestId,
+            count: Object.keys(message.blobs).length,
+          },
+        });
         if (message.to === HUB_SOURCE) return;
         const target = room.get(message.to);
         if (!target) return;
@@ -401,6 +496,10 @@ function createRelayServer(options = {}) {
         return;
       }
       if (!message || typeof message.type !== "string") return;
+      traceRecorder?.recordWire("in", message, {
+        peer: ws.source ?? message.source ?? null,
+        boardId: ws.boardId ?? message.boardId ?? null,
+      });
 
       if (!ws.source) {
         // 首条消息必须是 join
@@ -426,8 +525,22 @@ function createRelayServer(options = {}) {
           const peers = [...room.keys()].filter((s) => s !== message.source);
           room.set(message.source, ws);
           if (previous && previous !== ws) {
+            traceRecorder?.record({
+              tier: TRACE_TIERS.SUMMARY,
+              cat: "hub",
+              kind: "hub-peer-replace",
+              level: "WARN",
+              data: { boardId: message.boardId, source: message.source },
+            });
             terminateConnection(previous);
           }
+          traceRecorder?.record({
+            tier: TRACE_TIERS.SUMMARY,
+            cat: "hub",
+            kind: "hub-join",
+            level: "INFO",
+            data: { boardId: message.boardId, source: message.source, peers },
+          });
           sendTo(ws, {
             type: "joined",
             source: message.source,
@@ -465,6 +578,13 @@ function createRelayServer(options = {}) {
       ? setInterval(() => {
           for (const ws of wss.clients) {
             if (!ws.isAlive) {
+              traceRecorder?.record({
+                tier: TRACE_TIERS.SUMMARY,
+                cat: "hub",
+                kind: "hub-heartbeat-timeout",
+                level: "WARN",
+                data: { boardId: ws.boardId ?? null, source: ws.source ?? null },
+              });
               terminateConnection(ws);
               continue;
             }
@@ -523,18 +643,44 @@ function createRelayServer(options = {}) {
     },
 
     /**
-     * 关闭服务器、断开全部连接并排空裸仓落盘队列
+     * 导出 Sync Hub 轨迹快照（开启 trace 或 tracePath 时有效）
+     * @returns {Object|null} 轨迹包；未开启时为 null
+     */
+    exportTrace() {
+      if (!traceRecorder) return null;
+      const roomSnapshot = {};
+      for (const [boardId, room] of rooms.entries()) {
+        roomSnapshot[boardId] = {
+          peers: [...room.keys()],
+          ...hubStore.stats(boardId),
+        };
+      }
+      return traceRecorder.exportBundle({ rooms: roomSnapshot });
+    },
+
+    /**
+     * 关闭服务器、断开全部连接并排空裸仓落盘与轨迹流
      * @returns {Promise<void>}
      */
     async close() {
       if (heartbeat) {
         clearInterval(heartbeat);
       }
+      const finalSnapshot = traceRecorder ? this.exportTrace()?.snapshot ?? null : null;
       for (const ws of wss.clients) {
         ws.terminate();
       }
       await new Promise((resolve) => wss.close(() => resolve()));
       await hubStore.close();
+      if (traceStream) {
+        if (finalSnapshot !== null) {
+          traceStream.write(
+            `${JSON.stringify({ lineType: "snapshot", snapshot: finalSnapshot })}\n`,
+          );
+        }
+        await new Promise((resolve) => traceStream.end(resolve));
+        traceStream = null;
+      }
     },
   };
 }

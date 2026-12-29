@@ -7,6 +7,8 @@
 
 import { dagToMermaid } from "../../ui/devices-dag/index.js";
 import { formatHistoryDag } from "../../kernel/hit/history-dag-text.js";
+import { logBus } from "../../kernel/utils/log/log-bus.js";
+import { DebugTraceRecorder, TRACE_TIERS } from "../../host/debug-trace.js";
 import { broadcastHitChanged } from "./hit-changed-broadcast.js";
 
 /** 中继地址存储键 */
@@ -33,6 +35,67 @@ const RELOAD_DESTROY_TIMEOUT_MS = 3000;
  */
 function installSyncConsole({ getBoard } = {}) {
   if (globalThis.hwb !== undefined) return;
+
+  const uiTrace = new DebugTraceRecorder({
+    role: "client",
+    meta: { side: "ui" },
+    maxEvents: 5000,
+  });
+  logBus.onAny((entry) => {
+    uiTrace.recordLog(entry, "ui");
+  });
+  if (typeof globalThis.addEventListener === "function") {
+    globalThis.addEventListener("error", (event) => {
+      uiTrace.record({
+        tier: TRACE_TIERS.SUMMARY,
+        cat: "ui",
+        kind: "window-error",
+        level: "ERROR",
+        data: {
+          message: event?.message ?? String(event?.error ?? "unknown error"),
+          filename: event?.filename ?? null,
+          lineno: event?.lineno ?? null,
+        },
+      });
+    });
+    globalThis.addEventListener("unhandledrejection", (event) => {
+      uiTrace.record({
+        tier: TRACE_TIERS.SUMMARY,
+        cat: "ui",
+        kind: "unhandled-rejection",
+        level: "ERROR",
+        data: {
+          reason: event?.reason ?? "unknown rejection",
+        },
+      });
+    });
+  }
+
+  /**
+   * 触发浏览器 JSON 文件下载（非浏览器环境静默跳过）
+   * @param {string} filename - 下载文件名
+   * @param {Object} payload - 待序列化对象
+   * @returns {boolean} 是否触发了下载
+   */
+  const downloadJson = (filename, payload) => {
+    if (
+      typeof globalThis.document?.createElement !== "function" ||
+      typeof globalThis.Blob !== "function" ||
+      typeof globalThis.URL?.createObjectURL !== "function"
+    ) {
+      return false;
+    }
+    const blob = new globalThis.Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = globalThis.URL.createObjectURL(blob);
+    const link = globalThis.document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    setTimeout(() => globalThis.URL.revokeObjectURL(url), 1000);
+    return true;
+  };
 
   /**
    * 取 Board 实例（未注入或尚未就绪时为 null）
@@ -233,6 +296,11 @@ function installSyncConsole({ getBoard } = {}) {
   hwb.digest()                 打印本端同步摘要（stateHash / historyHash / openMols）
   hwb.repair()                 手动触发局部投影自愈（repairStateFromLog）
   hwb.reconnect()              关闭并重建全部同步通道（relay / daemon）
+轨迹采集（联调抓包）
+  hwb.trace.status()           查看 UI 与 Worker 轨迹事件计数、告警与三哈希
+  hwb.trace.mark(label)        在时间轴打一条 L0 书签（方便双端对齐动作时刻）
+  hwb.trace.clear()            清空当前内存轨迹缓冲（开测新场景前调用）
+  await hwb.trace.export(opt?) 合并导出 UI+Worker 全量轨迹 JSON 并触发下载（opt: { includeBlobs?, download? }）
 调试查询
   hwb.chunkLoad()              区块加载状态
   hwb.chunks(ids?)             区块静态图详情（ids 为区块 id 或数组，缺省全部已载）
@@ -570,6 +638,106 @@ function installSyncConsole({ getBoard } = {}) {
         return;
       }
       console.log("hwb.devices:\n" + dag.toString());
+    },
+
+    /**
+     * 联调轨迹采集命令集（配合 scripts/debug/parse-trace.mjs 分档解析）
+     */
+    trace: {
+      /**
+       * 打印 UI 与 Worker 当前轨迹计数与一致性摘要
+       * @returns {Promise<Object>|void} 汇总状态
+       */
+      status() {
+        const ui = uiTrace.getStats();
+        const api = apiOf();
+        if (!api?.getTraceStats) {
+          const summary = { ui, worker: null };
+          console.log("hwb.trace.status", summary);
+          return Promise.resolve(summary);
+        }
+        return Promise.resolve()
+          .then(() => api.getTraceStats())
+          .then((worker) => {
+            const summary = { ui, worker };
+            console.log("hwb.trace.status", summary);
+            return summary;
+          })
+          .catch((error) => {
+            console.error("hwb.trace.status 失败：", error);
+            throw error;
+          });
+      },
+
+      /**
+       * 在时间轴记录一条人工书签（始终保留在 L0 摘要档）
+       * @param {string} label - 书签描述
+       * @returns {Object} 书签事件
+       */
+      mark(label) {
+        const event = uiTrace.mark(label);
+        console.log("hwb.trace.mark", event);
+        return event;
+      },
+
+      /**
+       * 清空 UI 与 Worker 两侧内存轨迹缓冲
+       * @returns {Promise<{ ok: boolean }>} 清空结果
+       */
+      clear() {
+        uiTrace.clear();
+        const api = apiOf();
+        if (!api?.clearTrace) {
+          console.log("hwb.trace.clear 完成（仅 UI）");
+          return Promise.resolve({ ok: true });
+        }
+        return Promise.resolve()
+          .then(() => api.clearTrace())
+          .then((result) => {
+            console.log("hwb.trace.clear", result ?? "完成");
+            return result ?? { ok: true };
+          });
+      },
+
+      /**
+       * 导出合并后的完整轨迹包（默认触发浏览器下载）
+       * @param {{ includeBlobs?: boolean, includeRecords?: boolean, download?: boolean }} [options={}] - 导出选项
+       * @returns {Promise<Object>} 合并后的轨迹包
+       */
+      async export(options = {}) {
+        const uiBundle = uiTrace.exportBundle(null);
+        const api = apiOf();
+        let workerBundle = null;
+        if (api?.exportTrace) {
+          workerBundle = await api.exportTrace({
+            includeBlobs: options?.includeBlobs !== false,
+            includeRecords: options?.includeRecords !== false,
+          });
+        }
+        const mergedEvents = [
+          ...(workerBundle?.events ?? []),
+          ...(uiBundle.events ?? []),
+        ].sort((a, b) => a.t - b.t || a.seq - b.seq);
+        const bundle = workerBundle
+          ? {
+              ...workerBundle,
+              droppedCount: (workerBundle.droppedCount ?? 0) + (uiBundle.droppedCount ?? 0),
+              events: mergedEvents,
+            }
+          : uiBundle;
+        const sourceTag = String(bundle.meta?.source ?? "local").replace(/[^a-zA-Z0-9_-]/g, "_");
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        const filename = `hwb-trace-${sourceTag}-${stamp}.json`;
+        if (options?.download !== false) {
+          const downloaded = downloadJson(filename, bundle);
+          console.log(
+            downloaded
+              ? `hwb.trace.export 已下载 ${filename}（${mergedEvents.length} 条事件）`
+              : `hwb.trace.export 已生成轨迹包（${mergedEvents.length} 条事件，当前环境无下载器）`,
+          );
+        }
+        return bundle;
+      },
     },
   };
 }
