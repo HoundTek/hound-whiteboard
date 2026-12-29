@@ -356,16 +356,16 @@ describe("AwarenessOverlay", () => {
     expect(creation.source).toBe("awareness-creation:dev-b");
     expect(typeof creation.draw).toBe("function");
 
-    // 分子物化完成：mol-end 到达，预览清除
+    // 分子物化完成：mol-end 到达时冻结定格，避免正式 add-object 落地前闪白
     viewport.emitAwareness({
       type: "awareness",
       awarenessType: "mol-end",
       source: "dev-b",
       data: { kind: "mol-end", molId: "dev-b/mol-1" },
     });
-    expect(provider().find((e) => e.objectId === "b/9")).toBeUndefined();
+    expect(provider().find((e) => e.objectId === "b/9")).toBeDefined();
 
-    // 竞态兜底：mol-end 之后到达的尾随批次（手势最后采样点）不得复活预览
+    // 竞态兜底：mol-end 之后到达的尾随批次（手势最后采样点）不得写入或复活预览
     viewport.emitAwareness({
       type: "awareness",
       awarenessType: "mol-amend",
@@ -380,6 +380,36 @@ describe("AwarenessOverlay", () => {
               {
                 objectId: "b/9",
                 patch: { append: { key: "points", items: [{ x: 30, y: 8 }] } },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(provider().find((e) => e.objectId === "b/9")).toBeDefined();
+
+    // 正式 add-object 落地触发 hit-changed：创建预览立即清除
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "hit-changed",
+    });
+    expect(provider().find((e) => e.objectId === "b/9")).toBeUndefined();
+
+    // 再次到达迟到尾随 amend 仍不得复活预览
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-amend",
+      source: "dev-b",
+      data: {
+        kind: "mol-amend",
+        mols: [
+          {
+            molId: "dev-b/mol-1",
+            seq: 3,
+            entries: [
+              {
+                objectId: "b/9",
+                patch: { append: { key: "points", items: [{ x: 40, y: 12 }] } },
               },
             ],
           },
@@ -480,6 +510,7 @@ describe("AwarenessOverlay", () => {
       type: "awareness", awarenessType: "mol-end", source: "dev-b",
       data: { kind: "mol-end", molId: "dev-b/mol-dup" },
     });
+    viewport.emitAwareness({ type: "awareness", awarenessType: "hit-changed" });
     viewport.emitAwareness({ type: "awareness", awarenessType: begin.kind, source: "dev-b", data: begin });
     expect(provider().find((e) => e.objectId === "b/dup")).toBeUndefined();
     overlay.stop();
@@ -856,6 +887,72 @@ describe("AwarenessOverlay", () => {
     });
     expect(provider().find((e) => e.objectId === "b/1").geometry.worldRect.left).toBe(10);
 
+    overlay.stop();
+  });
+
+  test("拖拽分子未闭合期间迟到的 choose remote-activity 不得清除预览，青框持续跟随后续 mol-amend", async () => {
+    const boardApi = createMockBoardApi({
+      choices: [{ source: "dev-b", name: "hold", ids: ["b/1"] }],
+    });
+    const viewport = createMockViewport();
+    const overlay = new AwarenessOverlay({ boardApi, viewport });
+    overlay.start();
+    await overlay.refresh();
+    const provider = viewport.registerUiOverlayProvider.mock.calls[0][0];
+
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-begin",
+      source: "dev-b",
+      data: {
+        kind: "mol-begin",
+        molId: "dev-b/mol-drag",
+        entries: [{ objectId: "b/1", before: { position: { x: 10, y: 10 } } }],
+      },
+    });
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-amend",
+      source: "dev-b",
+      data: {
+        kind: "mol-amend",
+        mols: [
+          {
+            molId: "dev-b/mol-drag",
+            seq: 1,
+            entries: [{ objectId: "b/1", patch: { position: { x: 120, y: 30 } } }],
+          },
+        ],
+      },
+    });
+    expect(provider().find((e) => e.objectId === "b/1").geometry.worldRect.left).toBe(120);
+
+    // 迟到的 choose remote-activity 到达并完成 refresh（b/1 仍在远端选择中且 mol 未闭合）
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "remote-activity",
+      data: { ids: ["b/1"] },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(provider().find((e) => e.objectId === "b/1").geometry.worldRect.left).toBe(120);
+
+    // 后续拖拽帧继续更新青框位置
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-amend",
+      source: "dev-b",
+      data: {
+        kind: "mol-amend",
+        mols: [
+          {
+            molId: "dev-b/mol-drag",
+            seq: 2,
+            entries: [{ objectId: "b/1", patch: { position: { x: 260, y: 50 } } }],
+          },
+        ],
+      },
+    });
+    expect(provider().find((e) => e.objectId === "b/1").geometry.worldRect.left).toBe(260);
     overlay.stop();
   });
 });

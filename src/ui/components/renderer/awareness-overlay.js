@@ -273,12 +273,40 @@ class AwarenessOverlay {
         return;
       case "hit-changed":
         if (this.#molEndTimers.size > 0) {
+          let creationDropped = false;
+          let hasFrozenMovePreview = false;
           for (const molId of [...this.#molEndTimers.keys()]) {
-            for (const objectId of this.#molIndex.get(molId) ?? []) {
-              this.#pendingDropPreviewIds.add(objectId);
+            const ids = this.#molIndex.get(molId);
+            if (ids === undefined) {
+              this.#clearMolEndTimer(molId);
+              continue;
+            }
+            for (const objectId of [...ids]) {
+              const preview = this.#previews.get(objectId);
+              if (!preview) {
+                ids.delete(objectId);
+                continue;
+              }
+              if (preview.type !== undefined) {
+                // 正式 add-object 已落地：创建预览可直接移除，无需再等一轮远程选择查询
+                if (this.#previews.delete(objectId)) creationDropped = true;
+                ids.delete(objectId);
+              } else {
+                this.#pendingDropPreviewIds.add(objectId);
+                hasFrozenMovePreview = true;
+              }
+            }
+            if (ids.size === 0) {
+              this.#molIndex.delete(molId);
+              this.#clearMolEndTimer(molId);
             }
           }
-          void this.refresh();
+          if (creationDropped) {
+            this.#viewport.uiRenderer?.invalidateViewport?.();
+          }
+          if (hasFrozenMovePreview) {
+            void this.refresh();
+          }
         }
         return;
       case "cursor":
@@ -416,8 +444,18 @@ class AwarenessOverlay {
           }
           for (const entry of mol.entries) {
             if (typeof entry?.objectId !== "string") continue;
-            const preview = this.#previews.get(entry.objectId);
-            if (!preview || preview.source !== source) continue;
+            let preview = this.#previews.get(entry.objectId);
+            if (!preview) {
+              // 竞态兜底：若远程选择刷新等时序清除了条目但分子仍未闭合，重建预览避免后续帧丢失
+              preview = {
+                source,
+                appended: new Map(),
+                replacements: [],
+              };
+              this.#previews.set(entry.objectId, preview);
+            } else if (preview.source !== source) {
+              continue;
+            }
             const patch = entry.patch;
             if (patch && typeof patch === "object") {
               this.#applyPreviewPosition(preview, patch.position);
@@ -448,26 +486,20 @@ class AwarenessOverlay {
         }
         const ids = this.#molIndex.get(data.molId);
         if (ids !== undefined) {
-          let hasFrozenMovePreview = false;
+          let hasFrozenPreview = false;
           for (const objectId of [...ids]) {
             const preview = this.#previews.get(objectId);
             if (!preview) {
               ids.delete(objectId);
               continue;
             }
-            if (preview.type !== undefined) {
-              // 创建中预览按原有契约随 mol-end 立即清理
-              if (this.#previews.delete(objectId)) changed = true;
-              ids.delete(objectId);
-            } else {
-              // 修改/移动预览（含远程选择框偏移）在 mol-end 时冻结定格，待 remote-activity/refresh 原子交接
-              hasFrozenMovePreview = true;
-            }
+            // 创建与修改/移动预览在 mol-end 时统一冻结定格，待 hit-changed / remote-activity 原子交接
+            hasFrozenPreview = true;
           }
           if (ids.size === 0) {
             this.#molIndex.delete(data.molId);
             this.#clearMolEndTimer(data.molId);
-          } else if (hasFrozenMovePreview) {
+          } else if (hasFrozenPreview) {
             this.#scheduleMolEndFallback(data.molId);
           }
         }
@@ -508,6 +540,21 @@ class AwarenessOverlay {
     if (typeof position?.x === "number" && typeof position?.y === "number") {
       preview.position = { x: position.x, y: position.y };
     }
+  }
+
+  /**
+   * 判断对象当前是否仍有未闭合的远程分子预览
+   * @param {string} objectId - 对象 id
+   * @returns {boolean}
+   * @private
+   */
+  #hasOpenMolForObject(objectId) {
+    for (const [molId, ids] of this.#molIndex) {
+      if (!ids.has(objectId)) continue;
+      const state = this.#molStates.get(molId);
+      if (state && !state.closed) return true;
+    }
+    return false;
   }
 
   /**
@@ -791,7 +838,9 @@ class AwarenessOverlay {
         const choices = await this.#boardApi.queryRemoteChoices();
         const ids = [...new Set(choices.flatMap((c) => c.ids))];
         const summaries =
-          ids.length > 0 ? await this.#boardApi.queryObjects(ids) : [];
+          ids.length > 0
+            ? await this.#boardApi.queryObjects(ids, { residentOnly: true })
+            : [];
         const byId = new Map(summaries.map((s) => [s.id, s]));
         this.#groups = choices.map((choice) => ({
           source: choice.source,
@@ -802,8 +851,17 @@ class AwarenessOverlay {
             .filter(Boolean),
         }));
         if (this.#pendingDropPreviewIds.size > 0) {
+          const held = new Set();
+          for (const group of this.#groups) {
+            for (const summary of group.summaries) {
+              held.add(summary.id);
+            }
+          }
           for (const id of this.#pendingDropPreviewIds) {
-            this.#previews.delete(id);
+            // 仅当对象已离开全部远程选择或没有进行中的未闭合分子时才清理，避免迟到的 choose 通知中断拖拽预览
+            if (!held.has(id) || !this.#hasOpenMolForObject(id)) {
+              this.#previews.delete(id);
+            }
           }
           this.#pendingDropPreviewIds.clear();
           for (const [molId, ids] of this.#molIndex) {
