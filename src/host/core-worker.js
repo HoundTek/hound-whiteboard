@@ -27,7 +27,8 @@ import { createSessionStore } from "../kernel/store/session-store.js";
 import { createNetworkCoordinator } from "./sync/network-coordinator.js";
 import { createAmendForwarder } from "./sync/amend-forwarder.js";
 import { resolveSourceColor } from "../utils/source-color.js";
-import { canApplyPreview, canShowCursor } from "../kernel/hit/preview-version-compat.js";
+import { canShowCursor } from "../kernel/hit/preview-version-compat.js";
+import { MolPreviewManager } from "./sync/mol-preview-manager.js";
 import { createJournaler } from "../kernel/store/journaler.js";
 
 /**
@@ -64,22 +65,6 @@ function isWorkerGlobalScopeInstance(value) {
 function normalizeViewportKey(viewportId) {
   return String(viewportId ?? "");
 }
-
-/**
- * 生成分子预览的内部复合键
- * @param {string} source - 来源标识
- * @param {string} molId - 分子 id
- * @returns {string} 来源与分子无歧义组合的键
- */
-function molPreviewKey(source, molId) {
-  return JSON.stringify([source, molId]);
-}
-
-/**
- * 分子预览的超时时长（毫秒，无 mol 消息即判定分子失联并清预览）
- * @type {number}
- */
-const MOL_PREVIEW_TIMEOUT_MS = 3000;
 
 /**
  * 渲染帧合并间隔（毫秒）
@@ -204,22 +189,10 @@ class CoreWorkerRuntime {
   #amendForwarder;
 
   /**
-   * 分子预览登记表（(source,molId) 复合键 → 预览中的对象 id 集）
-   * @type {Map<string, Set<string>>}
+   * 远端分子预览管理器
+   * @type {MolPreviewManager}
    */
-  #molPreviews;
-
-  /**
-   * 分子预览超时定时器表（(source,molId) 复合键 → 定时器，3s 无分子消息即按失联清预览）
-   * @type {Map<string, ReturnType<typeof setTimeout>>}
-   */
-  #molPreviewTimers;
-
-  /**
-   * 分子预览消息水位与结束墓碑（按来源与分子复合键隔离）
-   * @type {Map<string, {seq: number, closed: boolean}>}
-   */
-  #molPreviewStates = new Map();
+  #molPreviewManager;
 
   /**
    * 同步中继地址（createBoard 时记录，供断线重连）
@@ -301,8 +274,21 @@ class CoreWorkerRuntime {
     this.#unsubscribeRemoteActivity = null;
     this.#unsubscribeHitChanged = null;
     this.#amendForwarder = null;
-    this.#molPreviews = new Map();
-    this.#molPreviewTimers = new Map();
+    this.#molPreviewManager = new MolPreviewManager({
+      getBoardApi: () => this.#boardApi,
+      hasViewports: () => this.#viewportCores.size > 0,
+      setPreviewPosition: (objectId, position) => {
+        for (const viewportCore of this.#viewportCores.values()) {
+          viewportCore.renderer?.setPreviewPosition?.(objectId, position);
+        }
+      },
+      clearPreviewPosition: (objectId) => {
+        for (const viewportCore of this.#viewportCores.values()) {
+          viewportCore.renderer?.clearPreviewPosition?.(objectId);
+        }
+      },
+      requestStaticRender: () => this.#requestStaticRender(),
+    });
     this.#syncUrl = null;
     this.#syncBoardId = null;
     this.#coordinatorRetryTimer = null;
@@ -874,7 +860,7 @@ class CoreWorkerRuntime {
             viewportCore.renderer?.setRemoteErasePreviewIds?.(source, []);
             viewportCore.markFrameDirty();
           }
-          if (this.#clearMolPreviewsForSource(source)) {
+          if (this.#molPreviewManager.clearForSource(source)) {
             this.#requestStaticRender();
           }
         }
@@ -883,7 +869,9 @@ class CoreWorkerRuntime {
           data?.kind === "mol-amend" ||
           data?.kind === "mol-end" ||
           data?.kind === "mol-abort";
-        const visibleData = isMol ? this.#filterMolAwareness(data) : data;
+        const visibleData = isMol
+          ? this.#molPreviewManager.filterAwareness(data)
+          : data;
         if (visibleData === null) return;
         this.#postMessage({
           type: "awareness",
@@ -891,11 +879,11 @@ class CoreWorkerRuntime {
           source,
           data: visibleData,
         });
-        if (isMol) this.#applyMolMessages(source, visibleData);
+        if (isMol) this.#molPreviewManager.applyMessage(source, visibleData);
       },
       onRecordsApplied: (records) => {
         if (this.#boardGeneration !== generation) return;
-        this.#applyFormalMolRecords(records);
+        this.#molPreviewManager.applyFormalRecords(records);
       },
       onHistoryViewChange: () => {
         if (this.#boardGeneration !== generation) return;
@@ -908,7 +896,7 @@ class CoreWorkerRuntime {
           viewportCore.renderer?.clearAllPreviewPositions?.();
           viewportCore.renderer?.clearRemoteErasePreviews?.();
         }
-        this.#clearAllMolPreviews();
+        this.#molPreviewManager.clearAll();
         this.#requestStaticRender();
       },
       onDisconnect: () => {
@@ -919,7 +907,7 @@ class CoreWorkerRuntime {
           viewportCore.renderer?.clearAllPreviewPositions?.();
           viewportCore.renderer?.clearRemoteErasePreviews?.();
         }
-        this.#clearAllMolPreviews();
+        this.#molPreviewManager.clearAll();
         this.#requestStaticRender();
         scheduleReconnect();
       },
@@ -941,276 +929,6 @@ class CoreWorkerRuntime {
       await coordinator.close();
       if (this.#boardGeneration === generation) scheduleReconnect();
     }
-  }
-
-  /**
-   * 应用 amend 通道的分子消息到渲染侧预览坐标
-   * @param {string} source - 消息来源
-   * @param {Object} data - 分子消息数据（mol-begin / mol-amend / mol-end / mol-abort）
-   * @returns {void}
-   * @private
-   *
-   * @description
-   * mol-begin 按 before/create 快照的 position 起预览，mol-amend 的 patch.position 以绝对坐标覆盖；
-   * mol-end / mol-abort 清除该分子全部预览。预览只存在于渲染器视图，对象数据在分子记录到达时归位；
-   * 每个分子挂 3s 超时兜底，消息中断时预览不残留。
-   */
-  #applyMolMessages(source, data) {
-    if (this.#viewportCores.size === 0) return;
-    let changed = false;
-    switch (data?.kind) {
-      case "mol-begin": {
-        if (typeof data.molId !== "string" || !Array.isArray(data.entries)) {
-          return;
-        }
-        const key = molPreviewKey(source, data.molId);
-        if (this.#molPreviewStates.has(key) || !this.#canApplyMolPreview(data)) return;
-        this.#molPreviewStates.set(key, { seq: 0, closed: false });
-        const ids = this.#molPreviewIds(key);
-        for (const entry of data.entries) {
-          if (typeof entry?.objectId !== "string") continue;
-          const position = entry.before?.position ?? entry.create?.position;
-          if (
-            typeof position?.x !== "number" ||
-            typeof position?.y !== "number"
-          ) {
-            continue;
-          }
-          this.#setPreviewPosition(entry.objectId, position);
-          ids.add(entry.objectId);
-          changed = true;
-        }
-        this.#resetMolPreviewTimer(key);
-        break;
-      }
-      case "mol-amend": {
-        if (!Array.isArray(data.mols)) return;
-        for (const mol of data.mols) {
-          if (typeof mol?.molId !== "string" || !Array.isArray(mol.entries)) {
-            continue;
-          }
-          const key = molPreviewKey(source, mol.molId);
-          const state = this.#molPreviewStates.get(key);
-          if (!state || state.closed || !this.#canApplyMolPreview(mol)) continue;
-          if (typeof mol.seq === "number") {
-            if (mol.seq <= state.seq) continue;
-            state.seq = mol.seq;
-          }
-          const ids = this.#molPreviewIds(key);
-          for (const entry of mol.entries) {
-            if (typeof entry?.objectId !== "string") continue;
-            const position = entry.patch?.position;
-            if (
-              typeof position?.x !== "number" ||
-              typeof position?.y !== "number"
-            ) {
-              continue;
-            }
-            this.#setPreviewPosition(entry.objectId, position);
-            ids.add(entry.objectId);
-            changed = true;
-          }
-          this.#resetMolPreviewTimer(key);
-        }
-        break;
-      }
-      case "mol-end":
-      case "mol-abort": {
-        if (typeof data.molId !== "string") return;
-        changed = this.#closeMolPreview(source, data.molId);
-        break;
-      }
-      default:
-        return;
-    }
-    if (changed) {
-      // 全量缓存重画（预览位置变化后静态缓存按新位置重建）
-      this.#requestStaticRender();
-    }
-  }
-
-  /**
-   * 按已接入的正式记录归位对应分子预览
-   * @param {Object[]} records - 实际写入权威日志的远端记录
-   * @returns {void}
-   * @private
-   */
-  #applyFormalMolRecords(records) {
-    let changed = false;
-    for (const record of records) {
-      if (typeof record?.molId !== "string" || typeof record.source !== "string") continue;
-      changed = this.#closeMolPreview(record.source, record.molId) || changed;
-    }
-    if (changed) this.#requestStaticRender();
-  }
-
-  /**
-   * 关闭指定来源的分子预览并记录结束墓碑
-   * @param {string} source - 分子来源
-   * @param {string} molId - 分子 id
-   * @returns {boolean} 是否清除了渲染预览
-   * @private
-   */
-  #closeMolPreview(source, molId) {
-    const key = molPreviewKey(source, molId);
-    this.#molPreviewStates.set(key, { seq: Infinity, closed: true });
-    if (this.#molPreviewStates.size > 1000) {
-      this.#molPreviewStates.delete(this.#molPreviewStates.keys().next().value);
-    }
-    return this.#dropMolPreview(key);
-  }
-
-  /**
-   * 过滤与当前展示视图不兼容的远端分子消息
-   * @param {Object} data - amend 消息，mol-amend 可包含多个分子
-   * @returns {Object|null} 可转发的消息；完全不兼容时为 null
-   * @private
-   */
-  #filterMolAwareness(data) {
-    if (data?.kind === "mol-begin") {
-      return this.#canApplyMolPreview(data) ? data : null;
-    }
-    if (data?.kind === "mol-amend") {
-      const mols = (Array.isArray(data.mols) ? data.mols : [])
-        .filter((mol) => this.#canApplyMolPreview(mol));
-      return mols.length > 0 ? { ...data, mols } : null;
-    }
-    return data;
-  }
-
-  /**
-   * 判断分子预览的冻结基线是否兼容当前展示视图
-   * @param {Object} message - 带 groupId 与 baseParentIds 的分子消息
-   * @returns {boolean} 是否允许叠加
-   * @private
-   */
-  #canApplyMolPreview(message) {
-    const boardApi = this.#boardApi;
-    const viewDigest = boardApi?.queryViewDigest();
-    if (!boardApi || !viewDigest) return false;
-    const viewOperationSet = {
-      has: (operationId) => boardApi.hasOperationInView(operationId),
-    };
-    return canApplyPreview(
-      viewOperationSet,
-      viewDigest.groupId,
-      message.groupId,
-      message.baseParentIds,
-    );
-  }
-
-  /**
-   * 取分子的预览对象 id 集（无则创建）
-   * @param {string} key - 来源与分子的复合键
-   * @returns {Set<string>} 预览对象 id 集
-   * @private
-   */
-  #molPreviewIds(key) {
-    let ids = this.#molPreviews.get(key);
-    if (ids === undefined) {
-      ids = new Set();
-      this.#molPreviews.set(key, ids);
-    }
-    return ids;
-  }
-
-  /**
-   * 覆盖对象的渲染预览坐标（全部视口）
-   * @param {string} objectId - 对象 id
-   * @param {{ x: number, y: number }} position - 世界坐标
-   * @returns {void}
-   * @private
-   */
-  #setPreviewPosition(objectId, position) {
-    for (const viewportCore of this.#viewportCores.values()) {
-      viewportCore.renderer?.setPreviewPosition?.(objectId, position);
-    }
-  }
-
-  /**
-   * 重置分子预览的超时定时器（到期按分子失联清预览）
-   * @param {string} key - 来源与分子的复合键
-   * @returns {void}
-   * @private
-   */
-  #resetMolPreviewTimer(key) {
-    const existing = this.#molPreviewTimers.get(key);
-    if (existing !== undefined) clearTimeout(existing);
-    this.#molPreviewTimers.set(
-      key,
-      setTimeout(() => {
-        this.#molPreviewTimers.delete(key);
-        if (this.#dropMolPreview(key)) {
-          this.#requestStaticRender();
-        }
-      }, MOL_PREVIEW_TIMEOUT_MS),
-    );
-  }
-
-  /**
-   * 清除分子的全部渲染预览（mol-end / mol-abort / 超时）
-   * @param {string} key - 来源与分子的复合键
-   * @returns {boolean} 是否有预览被清除
-   * @private
-   */
-  #dropMolPreview(key) {
-    const timer = this.#molPreviewTimers.get(key);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      this.#molPreviewTimers.delete(key);
-    }
-    const ids = this.#molPreviews.get(key);
-    if (ids === undefined) return false;
-    this.#molPreviews.delete(key);
-    for (const objectId of ids) {
-      for (const viewportCore of this.#viewportCores.values()) {
-        viewportCore.renderer?.clearPreviewPosition?.(objectId);
-      }
-    }
-    return true;
-  }
-
-  /**
-   * 清空全部分子预览登记与超时定时器（断线 / 历史视图重建 / 销毁时调用）
-   * @returns {void}
-   * @private
-   */
-  #clearAllMolPreviews() {
-    for (const timer of this.#molPreviewTimers.values()) {
-      clearTimeout(timer);
-    }
-    this.#molPreviewTimers.clear();
-    this.#molPreviews.clear();
-    this.#molPreviewStates.clear();
-  }
-
-  /**
-   * 清除指定来源的分子预览、状态与超时定时器
-   * @param {string} source - 远端来源标识
-   * @returns {boolean} 是否有预览或状态被清除
-   */
-  #clearMolPreviewsForSource(source) {
-    if (typeof source !== "string") return false;
-    const prefix = `[${JSON.stringify(source)},`;
-    let changed = false;
-    for (const key of [...this.#molPreviewStates.keys()]) {
-      if (key.startsWith(prefix)) {
-        this.#molPreviewStates.delete(key);
-        changed = true;
-      }
-    }
-    for (const key of [...this.#molPreviews.keys()]) {
-      if (key.startsWith(prefix) && this.#dropMolPreview(key)) {
-        changed = true;
-      }
-    }
-    for (const key of [...this.#molPreviewTimers.keys()]) {
-      if (key.startsWith(prefix)) {
-        clearTimeout(this.#molPreviewTimers.get(key));
-        this.#molPreviewTimers.delete(key);
-      }
-    }
-    return changed;
   }
 
   /**
@@ -1325,7 +1043,7 @@ class CoreWorkerRuntime {
     }
     this.#amendForwarder?.close();
     this.#amendForwarder = null;
-    this.#clearAllMolPreviews();
+    this.#molPreviewManager.clearAll();
     if (this.#coordinator) {
       await this.#coordinator.close();
       this.#coordinator = null;
@@ -1408,7 +1126,7 @@ class CoreWorkerRuntime {
    * @private
    */
   #rebuildViewportsForCurrentBoard() {
-    this.#clearAllMolPreviews();
+    this.#molPreviewManager.clearAll();
     const states = [...this.#viewportCores.values()].map((viewportCore) => ({
       viewportId: viewportCore.viewportId,
       width: viewportCore.width,
