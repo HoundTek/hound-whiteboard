@@ -187,6 +187,8 @@ function createNetworkCoordinator(options) {
   let closedByUser = false;
   /** @type {number} request-blobs 递增序号 */
   let blobRequestSeq = 0;
+  /** @type {boolean} 是否正在执行异步补拉 blob 后的状态自愈（防重入堆积） */
+  let repairingMissingBlobs = false;
   /**
    * 在途按需 blob 批量请求表（CONC-1：respond-blobs/超时推进，结算清理，cleanup 排空）
    * @type {Map<string, {missing: Set<string>, collected: Map<string, Object>, resolve: Function, timer: ReturnType<typeof setTimeout>|null}>}
@@ -472,6 +474,8 @@ function createNetworkCoordinator(options) {
 
   /**
    * 处理远端返回的快照字典并推进在途请求
+   * @description 无论原请求是否已超时，所有通过 SHA-256 校验的快照都无条件写入本地 BlobStore；
+   * 若为超时后迟到的快照且有新入库项，立即触发局部物化对账补齐先前跳过/挂起的对象。
    * @param {{requestId?: string, blobs?: Record<string, Object>}} message - 响应消息
    * @returns {void}
    */
@@ -485,20 +489,50 @@ function createNetworkCoordinator(options) {
       return;
     }
     const pending = pendingBlobRequests.get(message.requestId);
-    if (!pending) return;
+    let newlyStoredLate = 0;
     for (const [hash, data] of Object.entries(message.blobs)) {
-      if (!pending.missing.has(hash)) continue;
+      if (!isValidBlobHash(hash)) continue;
       if (data === null || typeof data !== "object" || Array.isArray(data)) continue;
       try {
         if (computeBlobHash(data) !== hash) continue;
       } catch {
         continue;
       }
-      pending.collected.set(hash, data);
-      pending.missing.delete(hash);
+      const existed = boardCore.blobStore?.has(hash) === true;
+      boardCore.blobStore?.put(data);
+      if (pending) {
+        if (pending.missing.has(hash)) {
+          pending.collected.set(hash, data);
+          pending.missing.delete(hash);
+        }
+      } else if (!existed) {
+        newlyStoredLate += 1;
+      }
     }
-    if (pending.missing.size === 0) {
-      settleBlobRequest(message.requestId);
+    if (pending) {
+      if (pending.missing.size === 0) {
+        settleBlobRequest(message.requestId);
+      }
+      return;
+    }
+    if (newlyStoredLate > 0 && boardApi.queryOpenMols().length === 0) {
+      const result = boardApi.repairStateFromLog();
+      if (result.repaired) {
+        emitTrace({
+          tier: TRACE_TIERS.SUMMARY,
+          cat: "sync",
+          kind: "sync-repair-state",
+          level: "WARN",
+          data: {
+            reason: "late-respond-blobs",
+            lateBlobCount: newlyStoredLate,
+            fixedIds: result.fixedIds,
+          },
+        });
+        console.warn(
+          `[sync] 收到迟到快照后已自动补齐物化状态（${result.fixedIds.join(", ")}）`,
+        );
+      }
     }
   };
 
@@ -723,6 +757,46 @@ function createNetworkCoordinator(options) {
       typeof digest.layerHash === "string" &&
       (digest.layerHash !== local.layerHash || local.layerHash !== local.derivedLayerHash);
     if (!stateMismatch && !layerMismatch) return;
+    const missingBlobHashes =
+      stateMismatch && typeof boardApi.collectMissingDerivedBlobHashes === "function"
+        ? boardApi.collectMissingDerivedBlobHashes()
+        : [];
+    if (
+      missingBlobHashes.length > 0 &&
+      typeof boardCore.ensureBlobsLoaded === "function"
+    ) {
+      if (repairingMissingBlobs) return;
+      repairingMissingBlobs = true;
+      void boardCore
+        .ensureBlobsLoaded(missingBlobHashes)
+        .then(() => {
+          if (state !== "joined" || boardApi.queryOpenMols().length > 0) return;
+          const result = boardApi.repairStateFromLog();
+          if (result.repaired) {
+            emitTrace({
+              tier: TRACE_TIERS.SUMMARY,
+              cat: "sync",
+              kind: "sync-repair-state",
+              level: "WARN",
+              data: {
+                reason: "digest-blob-backfill",
+                fetchedBlobs: missingBlobHashes.length,
+                fixedIds: result.fixedIds,
+                stateMismatch,
+                layerMismatch,
+              },
+            });
+            console.warn(
+              `[sync] 补拉缺失快照后已完成物化自愈（${result.fixedIds.join(", ")}）`,
+            );
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          repairingMissingBlobs = false;
+        });
+      return;
+    }
     const result = boardApi.repairStateFromLog();
     if (result.repaired) {
       emitTrace({

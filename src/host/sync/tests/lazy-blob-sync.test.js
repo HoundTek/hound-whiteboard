@@ -381,4 +381,135 @@ describe("按需网络 blob 拉取与视口级懒同步", () => {
     await pendingPromise;
     expect(b.boardCore.getBlobResolver()).toBeNull();
   });
+
+  test("request-blobs 超时后迟到的 respond-blobs 仍写入 BlobStore 并自动补齐物化状态", async () => {
+    server = createRelayServer({ port: 0 });
+    await server.ready;
+
+    const a = createEnd("a");
+    await createStroke(a.api, "a/1", 10, 20);
+    const coordA = createNetworkCoordinator({
+      boardCore: a.boardCore,
+      boardApi: a.api,
+      url: `ws://127.0.0.1:${server.port}`,
+      boardId: "board-late-blob",
+    });
+    coordinators.push(coordA);
+    await coordA.connect();
+
+    // 包装 B 的 WebSocket，把 respond-blobs 人为延迟 120ms（超过 B 的 40ms blobRequestTimeoutMs）
+    class DelayedBlobResponseWebSocket extends WebSocket {
+      addEventListener(type, listener, opts) {
+        if (type !== "message") {
+          super.addEventListener(type, listener, opts);
+          return;
+        }
+        super.addEventListener(
+          "message",
+          (event) => {
+            try {
+              const msg = JSON.parse(String(event.data));
+              if (msg?.type === "respond-blobs") {
+                setTimeout(() => listener(event), 120);
+                return;
+              }
+            } catch {
+              // 非 JSON 原样透传
+            }
+            listener(event);
+          },
+          opts,
+        );
+      }
+    }
+
+    const b = createEnd("b");
+    const coordB = createNetworkCoordinator({
+      boardCore: b.boardCore,
+      boardApi: b.api,
+      url: `ws://127.0.0.1:${server.port}`,
+      boardId: "board-late-blob",
+      blobRequestTimeoutMs: 40,
+      WebSocketImpl: DelayedBlobResponseWebSocket,
+    });
+    coordinators.push(coordB);
+    await coordB.connect();
+
+    await until(() => b.boardCore.operationLog.size === 1, "B 收到薄记录");
+    // 迟到的 respond-blobs 到达后，即使原请求已超时，仍应写入 BlobStore 并自愈物化对象
+    await until(
+      () =>
+        b.boardCore.getObjectById("a/1") != null &&
+        b.api.queryStateHash() === b.api.queryDerivedStateHash(),
+      "迟到 respond-blobs 写入 BlobStore 并完成物化自愈",
+    );
+    expect(b.boardCore.getObjectById("a/1").position).toEqual({ x: 10, y: 20 });
+    expect(b.api.queryStateHash()).toBe(a.api.queryStateHash());
+  });
+
+  test("digest 检测到 stateMismatch 且本地缺失 blob 时自动补拉并完成物化自愈", async () => {
+    server = createRelayServer({ port: 0 });
+    await server.ready;
+
+    const a = createEnd("a");
+    await createStroke(a.api, "a/1", 10, 20);
+    const coordA = createNetworkCoordinator({
+      boardCore: a.boardCore,
+      boardApi: a.api,
+      url: `ws://127.0.0.1:${server.port}`,
+      boardId: "board-digest-backfill",
+      digestIntervalMs: 80,
+    });
+    coordinators.push(coordA);
+    await coordA.connect();
+
+    // 丢弃首次 respond-blobs，模拟某对象缺 blob 导致物化分歧；后续 digest 触发二次补拉放行
+    let droppedOnce = false;
+    class DropFirstBlobResponseWebSocket extends WebSocket {
+      addEventListener(type, listener, opts) {
+        if (type !== "message") {
+          super.addEventListener(type, listener, opts);
+          return;
+        }
+        super.addEventListener(
+          "message",
+          (event) => {
+            try {
+              const msg = JSON.parse(String(event.data));
+              if (msg?.type === "respond-blobs" && !droppedOnce) {
+                droppedOnce = true;
+                return;
+              }
+            } catch {
+              // 非 JSON 原样透传
+            }
+            listener(event);
+          },
+          opts,
+        );
+      }
+    }
+
+    const b = createEnd("b");
+    const coordB = createNetworkCoordinator({
+      boardCore: b.boardCore,
+      boardApi: b.api,
+      url: `ws://127.0.0.1:${server.port}`,
+      boardId: "board-digest-backfill",
+      blobRequestTimeoutMs: 40,
+      digestIntervalMs: 80,
+      WebSocketImpl: DropFirstBlobResponseWebSocket,
+    });
+    coordinators.push(coordB);
+    await coordB.connect();
+
+    await until(
+      () =>
+        b.boardCore.getObjectById("a/1") != null &&
+        b.api.queryStateHash() === a.api.queryStateHash(),
+      "digest 检测到缺失 blob 分歧后自动补拉并自愈",
+    );
+    expect(b.api.queryStateHash()).toBe(b.api.queryDerivedStateHash());
+    expect(b.boardCore.getObjectById("a/1").position).toEqual({ x: 10, y: 20 });
+  });
 });

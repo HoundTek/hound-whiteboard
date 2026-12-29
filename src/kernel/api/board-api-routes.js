@@ -564,6 +564,14 @@ const BOARD_API_ROUTES = {
 
 
   /**
+   * 收集当前应然投影分歧对象在本地 BlobStore 中缺失的快照哈希
+   */
+  collectMissingDerivedBlobHashes: {
+    invoke: (api) => api.collectMissingDerivedBlobHashes(),
+    flush: "none",
+  },
+
+  /**
    * 从操作集派生投影局部修复物化对象与静态图（效果层分歧自愈）
    */
   repairStateFromLog: {

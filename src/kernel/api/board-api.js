@@ -1019,6 +1019,14 @@ class BoardApi {
   }
 
   /**
+   * 收集当前应然投影分歧对象在本地 BlobStore 中缺失的快照哈希
+   * @returns {string[]} 缺失的 blob 哈希列表
+   */
+  collectMissingDerivedBlobHashes() {
+    return this.#repairService.collectMissingDerivedBlobHashes();
+  }
+
+  /**
    * 按日志派生投影对账并修补当前板面对象与层级
    * @returns {Promise<{ repaired: boolean, repairedObjectIds: string[], repairedLayerChunkIds: number[] }>}
    */

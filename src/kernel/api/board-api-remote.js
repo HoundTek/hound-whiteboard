@@ -10,6 +10,7 @@
 
 import {
   OPERATION_TYPES,
+  compareRecords,
   normalizeOperationRecord,
   validateOperation,
 } from "../hit/operation.js";
@@ -109,8 +110,47 @@ class BoardApiRemoteService {
   }
 
   /**
+   * 判断对象薄引用是否落在当前已 FULL 驻留视口区块内（lazyRemoteBlobs 模式过滤）
+   * @param {string} objectId - 对象 id
+   * @param {Object} ref - 薄对象引用
+   * @returns {boolean} 是否需要立即拉取该对象 blob
+   * @private
+   */
+  #touchesFullViewportChunk(objectId, ref) {
+    const boardCore = this.#host.boardCore;
+    let covered = null;
+    if (boardCore.width > 0 && boardCore.height > 0) {
+      try {
+        const rect = getSerializedObjectWorldRect(ref);
+        if (rect) {
+          covered = ChunkObjectManager.calculateCoveredChunkIdsForRange(
+            rect,
+            boardCore.width,
+            boardCore.height,
+          );
+        }
+      } catch {
+        covered = null;
+      }
+    }
+    if (!covered || covered.size === 0) {
+      covered = boardCore.getObjectCoverChunks(objectId);
+    }
+    return (
+      covered !== null &&
+      covered !== undefined &&
+      [...covered].some((chunkId) => {
+        const chunk = boardCore.getChunkById(chunkId);
+        return Boolean(chunk?.isLoad && !chunk.isTempLoad);
+      })
+    );
+  }
+
+  /**
    * 零载荷预演远端批次应用后的当前视图活对象终态，仅收集最终真正需要拉取的 blob 哈希
    * @description 跳过历史被覆盖快照、已删除/trash 对象、已撤销缺席对象与其他组记录；
+   * 纯常规对象批次走 O(batch) 快路径（避免每条记录全量重算整段日志），仅在批次含
+   * undo/redo/restore/branch/merge 等历史结构变更时才回退全量预演。
    * 当 BoardCore.lazyRemoteBlobs 开启时，进一步只拉取覆盖了已 FULL 驻留视口区块的活对象快照。
    * @param {import("../hit/operation.js").OperationRecord[]} records - 待接入远端记录
    * @returns {Set<string>} 需要立刻补齐的 blob 哈希集合
@@ -118,6 +158,50 @@ class BoardApiRemoteService {
    */
   #collectRequiredBatchBlobHashes(records) {
     const boardCore = this.#host.boardCore;
+    const currentGroupId = this.#host.historyCursor.groupId;
+    const hasHistoryStructuralOp = records.some(
+      (record) =>
+        record.type === OPERATION_TYPES.UNDO ||
+        record.type === OPERATION_TYPES.REDO ||
+        record.type === OPERATION_TYPES.RESTORE_VERSION ||
+        record.type === OPERATION_TYPES.BRANCH_GROUP ||
+        record.type === OPERATION_TYPES.MERGE_VERSION,
+    );
+
+    // 快路径：无历史结构变更时仅需扫描当前批次内同组对象的最终引用（O(batch)）
+    if (!hasHistoryStructuralOp) {
+      const latestRefByObject = new Map();
+      const sorted = records.length > 1 ? [...records].sort(compareRecords) : records;
+      for (const record of sorted) {
+        if (record.groupId !== currentGroupId) continue;
+        const objectId = record.payload?.objectId;
+        if (typeof objectId !== "string") continue;
+        if (record.type === OPERATION_TYPES.ADD_OBJECT) {
+          latestRefByObject.set(objectId, record.payload?.ref ?? null);
+        } else if (record.type === OPERATION_TYPES.MODIFY_OBJECT) {
+          latestRefByObject.set(objectId, record.payload?.afterRef ?? null);
+        } else if (record.type === OPERATION_TYPES.DELETE_OBJECT) {
+          latestRefByObject.set(objectId, null);
+        } else if (
+          record.type === OPERATION_TYPES.UNCHOOSE_OBJECT &&
+          record.discard === true &&
+          record.payload?.restoreRef !== undefined
+        ) {
+          latestRefByObject.set(objectId, record.payload.restoreRef);
+        }
+      }
+      const hashes = new Set();
+      for (const [objectId, ref] of latestRefByObject.entries()) {
+        const hash = ref?.hash;
+        if (!hash || boardCore.blobStore.has(hash)) continue;
+        if (boardCore.lazyRemoteBlobs && !this.#touchesFullViewportChunk(objectId, ref)) {
+          continue;
+        }
+        hashes.add(hash);
+      }
+      return hashes;
+    }
+
     const log = boardCore.operationLog;
     const incomingById = new Map();
     for (const record of records) incomingById.set(record.id, record);
@@ -154,7 +238,7 @@ class BoardApiRemoteService {
     const stagedCursor = new HistoryCursor({
       historyGraph: stagedHistory,
       registry: stagedRegistry,
-      groupId: this.#host.historyCursor.groupId,
+      groupId: currentGroupId,
     });
     const targetOpSet = stagedCursor.getOperationSet();
     if (targetOpSet.rootHash === this.#host.historyCursor.getOperationSet().rootHash) {
@@ -170,33 +254,8 @@ class BoardApiRemoteService {
     for (const entry of snapshot.objects ?? []) {
       const hash = entry?.ref?.hash;
       if (!hash || boardCore.blobStore.has(hash)) continue;
-      if (boardCore.lazyRemoteBlobs) {
-        let covered = null;
-        if (boardCore.width > 0 && boardCore.height > 0) {
-          try {
-            const rect = getSerializedObjectWorldRect(entry.ref);
-            if (rect) {
-              covered = ChunkObjectManager.calculateCoveredChunkIdsForRange(
-                rect,
-                boardCore.width,
-                boardCore.height,
-              );
-            }
-          } catch {
-            covered = null;
-          }
-        }
-        if (!covered || covered.size === 0) {
-          covered = boardCore.getObjectCoverChunks(entry.id);
-        }
-        const touchesFullChunk =
-          covered !== null &&
-          covered !== undefined &&
-          [...covered].some((chunkId) => {
-            const chunk = boardCore.getChunkById(chunkId);
-            return Boolean(chunk?.isLoad && !chunk.isTempLoad);
-          });
-        if (!touchesFullChunk) continue;
+      if (boardCore.lazyRemoteBlobs && !this.#touchesFullViewportChunk(entry.id, entry.ref)) {
+        continue;
       }
       hashes.add(hash);
     }

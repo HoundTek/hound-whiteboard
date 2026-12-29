@@ -198,6 +198,30 @@ class BoardApiRepairService {
   }
 
   /**
+   * 收集当前应然投影与物化状态存在分歧、且本地 BlobStore 尚缺载荷的活对象哈希
+   * @description 供同步层在触发 repairStateFromLog 前按需向 Hub/对端补拉缺失快照，
+   * 避免同步自愈因缺 blob 陷入永久挂起。
+   * @returns {string[]} 缺失的 64 位十六进制 blob 哈希（去重）
+   */
+  collectMissingDerivedBlobHashes() {
+    const boardCore = this.#host.boardCore;
+    const candidateIds = new Set([
+      ...this.#host.projection.diffStateKeys(),
+      ...this.#pendingObjectRepairs.keys(),
+    ]);
+    const missing = new Set();
+    for (const id of candidateIds) {
+      const expected = this.#host.projection.getDerivedObject(id);
+      if (expected?.location !== "objects") continue;
+      const hash = expected.ref?.hash;
+      if (typeof hash !== "string" || hash.length === 0) continue;
+      if (boardCore.blobStore.has(hash)) continue;
+      missing.add(hash);
+    }
+    return [...missing];
+  }
+
+  /**
    * 从应然投影修复物化状态（效果层分歧自愈）
    * @description 比较应然与物化哈希索引，只调和分歧对象；不创建 scratch 核心或重放全日志。
    * 独立历史预览先按展示 JoinCursor 恢复应然投影。未提交本地修改逐项保护，合法未驻留对象延期到对应区块 FULL 加载后修复。
