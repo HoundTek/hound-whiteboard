@@ -117,7 +117,7 @@ async function bootstrapWhiteboard() {
 
   const viewportTool = new ViewportTool({
     onViewportChange(targetViewport) {
-      demoLog.status("视口状态", {
+      demoLog.debug("视口状态", {
         origin: targetViewport.origin.serialize(),
         zoom: targetViewport.zoom,
       });

@@ -86,6 +86,20 @@ class DemoLog {
   }
 
   /**
+   * 输出一条调试日志（避免高频交互状态刷屏控制台）
+   * @param {string} label - 日志标签
+   * @param {*} [payload] - 附加载荷，省略时只输出标签
+   * @returns {void}
+   */
+  debug(label, payload) {
+    if (payload === undefined) {
+      this.logger.debug(label);
+      return;
+    }
+    this.logger.debug(label, payload);
+  }
+
+  /**
    * 输出键盘输入分类日志
    * @param {string} code - 键盘编码
    * @returns {void}
