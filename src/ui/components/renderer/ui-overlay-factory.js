@@ -20,6 +20,8 @@ const COMPAT_SELECTION_FRAME_MARGIN = 4;
  * @property {string} [strokeStyle] - 描边色
  * @property {number} [lineWidth] - 描边线宽
  * @property {number[]} [lineDash] - 描边虚线模式
+ * @property {CanvasLineCap} [lineCap] - 线端样式
+ * @property {CanvasLineJoin} [lineJoin] - 折点连接样式
  */
 
 /**
@@ -351,7 +353,7 @@ function createPointOverlayEntry(worldPoint, options = {}) {
 /**
  * 创建路径类型 overlay 条目
  * @param {Array<{x: number, y: number}>} worldPoints - 世界坐标点数组
- * @param {{ strokeStyle?: string, fillStyle?: string, lineWidth?: number, lineDash?: number[], closePath?: boolean, source?: string }} [options] - 选项
+ * @param {{ strokeStyle?: string, fillStyle?: string, lineWidth?: number, lineDash?: number[], lineCap?: CanvasLineCap, lineJoin?: CanvasLineJoin, closePath?: boolean, source?: string }} [options] - 选项
  * @returns {UiOverlayEntry | undefined}
  */
 function createPathOverlayEntry(worldPoints, options = {}) {
@@ -371,6 +373,8 @@ function createPathOverlayEntry(worldPoints, options = {}) {
       fillStyle: options.fillStyle,
       lineWidth: options.lineWidth ?? 1,
       lineDash: options.lineDash ?? [],
+      lineCap: options.lineCap,
+      lineJoin: options.lineJoin,
     },
   };
 }

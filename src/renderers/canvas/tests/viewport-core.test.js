@@ -5,6 +5,7 @@
 import { jest } from "@jest/globals";
 
 import { BoardCore } from "../../../kernel/board/board-core.js";
+import { StrokeObject } from "../../../kernel/objects/stroke/stroke.js";
 import { CHUNK_LOAD_EVENTS } from "../../../kernel/chunk/chunk-loader.js";
 import { ViewportCore } from "../viewport-core.js";
 import { RectangleRange } from "../../../kernel/range/index.js";
@@ -306,6 +307,24 @@ describe("ViewportCore", () => {
       chunkId: 6,
       x: 600,
       y: 150,
+    });
+  });
+
+  test("flushRenderFrame 在活动层存在笔画对象时附带 activeStrokePointCounts", () => {
+    const { boardCore, viewportCore, postedFrames } = createViewportCoreContext();
+    const stroke = new StrokeObject(
+      "demo/1",
+      new Vector(10, 10),
+      { color: "#ff0000", width: 2 },
+      { points: [{ x: 0, y: 0 }, { x: 5, y: 5 }, { x: 10, y: 12 }] },
+    );
+    boardCore.registerObjectInstance(stroke);
+    boardCore.activeObjectManager.add(new Set([stroke]));
+    viewportCore.markFrameDirty();
+
+    expect(viewportCore.flushRenderFrame()).toBe(true);
+    expect(postedFrames[0].message.activeStrokePointCounts).toEqual({
+      "demo/1": 3,
     });
   });
 });

@@ -536,6 +536,7 @@ describe("Viewport (constructor unit)", () => {
       viewport.onRenderFrame({
         viewportId: "main",
         liveBitmap,
+        activeStrokePointCounts: { "demo/1": 4 },
       });
 
       expect(context.clearRect).toHaveBeenCalledWith(0, 0, 800, 600);
@@ -548,7 +549,16 @@ describe("Viewport (constructor unit)", () => {
         600,
       );
       expect(liveBitmap.closed).toBe(true);
+      expect(viewport.renderedFrameCount).toBe(1);
+      expect(viewport.getRenderedStrokePointCount("demo/1")).toBe(4);
+      expect(viewport.getRenderedStrokePointCount("demo/2")).toBe(0);
       expect(invalidateViewportSpy).toHaveBeenCalledTimes(1);
+
+      viewport.onRenderFrame({
+        viewportId: "main",
+      });
+      expect(viewport.renderedFrameCount).toBe(2);
+      expect(viewport.getRenderedStrokePointCount("demo/1")).toBe(0);
 
       viewport.destroy();
     } finally {

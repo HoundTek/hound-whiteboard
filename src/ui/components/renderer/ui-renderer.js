@@ -330,6 +330,12 @@ class UiRenderer extends CanvasHost {
       context.closePath();
     }
     context.setLineDash(style.lineDash ?? []);
+    if (style.lineCap !== undefined) {
+      context.lineCap = style.lineCap;
+    }
+    if (style.lineJoin !== undefined) {
+      context.lineJoin = style.lineJoin;
+    }
     if (style.strokeStyle !== undefined) {
       context.strokeStyle = style.strokeStyle;
       context.lineWidth = style.lineWidth ?? 1;

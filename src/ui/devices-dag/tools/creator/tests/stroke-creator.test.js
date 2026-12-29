@@ -997,5 +997,156 @@ describe("StrokeCreatorTool", () => {
         cleanup();
       }
     });
+
+    test("0-RTT 分子预分配：board 提供 allocateMolId 时，beginMol 悬起期间首点与追点立即发出 amendMol", async () => {
+      const { boardApi, deviceContext } = createMolBoardDeviceContext("200", {
+        boardApiOverrides: {
+          beginMol: jest.fn(() => new Promise(() => {})),
+        },
+      });
+      deviceContext.services.board.allocateMolId = jest.fn(() => "demo/mol-1");
+      const tool = new StrokeCreatorTool();
+
+      tool.process(
+        {
+          signals: [{ type: "position", context: { value: new Vector(10, 20) } }],
+        },
+        deviceContext,
+      );
+      tool.process(
+        {
+          signals: [{ type: "position", context: { value: new Vector(25, 35) } }],
+        },
+        deviceContext,
+      );
+
+      expect(boardApi.beginMol).toHaveBeenCalledWith(["200"], {
+        create: true,
+        supraKey: "S",
+        molId: "demo/mol-1",
+      });
+      // 不等待 beginMol Promise 兑现，首点与追点均立即发出 amendMol
+      expect(boardApi.amendMol).toHaveBeenCalledTimes(2);
+      expect(boardApi.amendMol).toHaveBeenNthCalledWith(1, "demo/mol-1", {
+        200: { append: { key: "points", items: [{ x: 0, y: 0 }] } },
+      });
+      expect(boardApi.amendMol).toHaveBeenNthCalledWith(2, "demo/mol-1", {
+        200: { append: { key: "points", items: [{ x: 15, y: 15 }] } },
+      });
+    });
+
+    test("本地零延迟墨迹预绘：按 Worker 已渲染点数裁剪尾段，提交后待新帧落地原子消隐", async () => {
+      let resolveCommit;
+      const commitPromise = new Promise((resolve) => {
+        resolveCommit = resolve;
+      });
+      const { deviceContext } = createMolBoardDeviceContext("201", {
+        boardApiOverrides: {
+          beginMol: jest.fn(() => "demo/mol-2"),
+          commitObjects: jest.fn(() => commitPromise),
+        },
+      });
+
+      let renderedFrameCount = 5;
+      const renderedCounts = new Map();
+      const viewport = {
+        zoom: 2,
+        get renderedFrameCount() {
+          return renderedFrameCount;
+        },
+        getRenderedStrokePointCount: (id) => renderedCounts.get(id) ?? 0,
+        requestViewportUiRender: jest.fn(),
+        uiRenderer: { invalidateViewport: jest.fn() },
+      };
+      deviceContext.services.viewport = viewport;
+
+      const tool = new StrokeCreatorTool({
+        property: { color: "#ff0000", width: 3 },
+      });
+
+      // 1. pointerdown 首点：Worker 尚未渲染，应立即输出 point 条目
+      tool.process(
+        {
+          signals: [{ type: "position", context: { value: new Vector(10, 20) } }],
+        },
+        deviceContext,
+      );
+      let entries = tool.collectUiOverlayEntries({ viewport });
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        source: "stroke-creator:local-ink",
+        type: "point",
+        geometry: { worldPoint: { x: 10, y: 20 }, radius: 3 },
+        style: { fillStyle: "#ff0000" },
+      });
+
+      // 2. 追两点：Worker 仍为 0 点，应输出完整 3 点 path
+      tool.process(
+        {
+          signals: [{ type: "position", context: { value: new Vector(20, 20) } }],
+        },
+        deviceContext,
+      );
+      tool.process(
+        {
+          signals: [{ type: "position", context: { value: new Vector(30, 25) } }],
+        },
+        deviceContext,
+      );
+      entries = tool.collectUiOverlayEntries({ viewport });
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        type: "path",
+        geometry: {
+          worldPoints: [
+            { x: 10, y: 20 },
+            { x: 20, y: 20 },
+            { x: 30, y: 25 },
+          ],
+        },
+        style: { strokeStyle: "#ff0000", lineWidth: 6, lineCap: "round", lineJoin: "round" },
+      });
+
+      // 3. Worker 追上至第 2 点：只绘制尾部 [p1, p2]（重叠 1 点防接缝）
+      renderedCounts.set("201", 2);
+      entries = tool.collectUiOverlayEntries({ viewport });
+      expect(entries).toHaveLength(1);
+      expect(entries[0].geometry.worldPoints).toEqual([
+        { x: 20, y: 20 },
+        { x: 30, y: 25 },
+      ]);
+
+      // 4. Worker 追齐全部 3 点：不重复叠画
+      renderedCounts.set("201", 3);
+      expect(tool.collectUiOverlayEntries({ viewport })).toEqual([]);
+
+      // 5. 松手再追加末点（此时 Worker 仅画到第 3 点，末段未渲染）：提交期间应保住尾段，不闪空
+      tool.process(
+        {
+          signals: [
+            { type: "position", context: { value: new Vector(40, 30) } },
+            { type: "end", context: {} },
+          ],
+        },
+        deviceContext,
+      );
+      entries = tool.collectUiOverlayEntries({ viewport });
+      expect(entries).toHaveLength(1);
+      expect(entries[0].geometry.worldPoints).toEqual([
+        { x: 30, y: 25 },
+        { x: 40, y: 30 },
+      ]);
+
+      // 6. commitObjects 兑现但新渲染帧尚未到达：继续保留尾段
+      resolveCommit(["201"]);
+      await flushMicrotasks();
+      expect(tool.collectUiOverlayEntries({ viewport })).toHaveLength(1);
+
+      // 7. 提交后的 render-frame 落地（renderedFrameCount 递增）：尾段原子消隐
+      renderedFrameCount = 6;
+      expect(tool.collectUiOverlayEntries({ viewport })).toEqual([]);
+
+      tool.umount(deviceContext);
+    });
   });
 });

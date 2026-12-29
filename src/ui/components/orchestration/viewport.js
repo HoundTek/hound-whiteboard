@@ -212,6 +212,20 @@ class Viewport {
   #receivedFrameCount = 0;
 
   /**
+   * 已绘制到显示层 canvas 的 render-frame 计数（供本地墨迹预览同步交接）
+   * @type {number}
+   * @private
+   */
+  #renderedFrameCount = 0;
+
+  /**
+   * 最近一帧 Worker 已渲染的活动笔画点数索引（objectId → 点数）
+   * @type {Map<string, number>}
+   * @private
+   */
+  #renderedStrokePointCounts = new Map();
+
+  /**
    * 上一次 flush 请求时已收到的帧数
    * @type {number}
    * @private
@@ -754,11 +768,28 @@ class Viewport {
   }
 
   /**
+   * 已绘制到显示层 canvas 的渲染帧计数
+   * @type {number}
+   */
+  get renderedFrameCount() {
+    return this.#renderedFrameCount;
+  }
+
+  /**
+   * 查询最近一帧 Worker 已渲染的活动笔画点数
+   * @param {string} objectId - 笔画对象 id
+   * @returns {number} 已渲染点数（未在活动层时为 0）
+   */
+  getRenderedStrokePointCount(objectId) {
+    return this.#renderedStrokePointCounts.get(objectId) ?? 0;
+  }
+
+  /**
    * 处理来自 Worker 的一帧渲染结果
-   * @param {{ viewportId?: string | number, liveBitmap?: ImageBitmap }} frameData - 渲染帧消息
+   * @param {{ viewportId?: string | number, liveBitmap?: ImageBitmap, activeStrokePointCounts?: Record<string, number> }} frameData - 渲染帧消息
    */
   onRenderFrame(frameData) {
-    const { liveBitmap } = frameData ?? {};
+    const { liveBitmap, activeStrokePointCounts } = frameData ?? {};
 
     if (liveBitmap && this.#canvasCtx) {
       const canvas = this.#canvas;
@@ -767,6 +798,19 @@ class Viewport {
       this.#canvasCtx.drawImage(liveBitmap, 0, 0, canvas.width, canvas.height);
       liveBitmap.close();
     }
+
+    this.#renderedStrokePointCounts.clear();
+    if (
+      activeStrokePointCounts &&
+      typeof activeStrokePointCounts === "object"
+    ) {
+      for (const [id, count] of Object.entries(activeStrokePointCounts)) {
+        if (Number.isInteger(count) && count > 0) {
+          this.#renderedStrokePointCounts.set(id, count);
+        }
+      }
+    }
+    this.#renderedFrameCount += 1;
 
     this.uiRenderer?.invalidateViewport();
   }
@@ -792,6 +836,7 @@ class Viewport {
     }
     this.#pendingRenderFrame?.liveBitmap?.close?.();
     this.#pendingRenderFrame = null;
+    this.#renderedStrokePointCounts.clear();
 
     this.#worker.removeEventListener("message", this.#workerMessageListener);
     this.#awarenessListeners.clear();

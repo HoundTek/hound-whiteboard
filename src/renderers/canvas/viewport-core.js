@@ -18,6 +18,7 @@ import {
 import { ChunkObjectManager } from "../../kernel/chunk/chunk-object-manager.js";
 import { ViewportRenderer } from "./viewport-renderer.js";
 import { BoardCore } from "../../kernel/board/board-core.js";
+import { StrokeObject } from "../../kernel/objects/stroke/stroke.js";
 import { clampViewportZoom } from "./viewport-zoom.js";
 import { quantizeOriginToDevicePixel } from "./tile-grid.js";
 
@@ -663,6 +664,21 @@ class ViewportCore {
       this.#renderer._scheduler.flush();
     }
 
+    let activeStrokePointCounts;
+    const activeIndex = this.#boardCore?.activeObjectManager?.activeObjectIndex;
+    if (activeIndex && activeIndex.size > 0) {
+      for (const objectInstance of activeIndex.values()) {
+        if (!(objectInstance instanceof StrokeObject)) continue;
+        const points =
+          objectInstance.rich?.localPathRange?.points ??
+          objectInstance.data?.points;
+        if (Array.isArray(points) && objectInstance.id != null) {
+          if (!activeStrokePointCounts) activeStrokePointCounts = {};
+          activeStrokePointCounts[objectInstance.id] = points.length;
+        }
+      }
+    }
+
     const liveBitmap = outputCanvas.transferToImageBitmap?.();
 
     this.#restoreTransferredBitmapToCanvas(outputCanvas, liveBitmap);
@@ -670,15 +686,17 @@ class ViewportCore {
     const transferList = liveBitmap ? [liveBitmap] : [];
     const frameId = ++this.#frameId;
 
-    this.#postRenderFrame(
-      {
-        type: "render-frame",
-        viewportId: this.#viewportId,
-        frameId,
-        liveBitmap,
-      },
-      transferList,
-    );
+    const frameMessage = {
+      type: "render-frame",
+      viewportId: this.#viewportId,
+      frameId,
+      liveBitmap,
+    };
+    if (activeStrokePointCounts !== undefined) {
+      frameMessage.activeStrokePointCounts = activeStrokePointCounts;
+    }
+
+    this.#postRenderFrame(frameMessage, transferList);
 
     this.#frameDirty = false;
     return true;
