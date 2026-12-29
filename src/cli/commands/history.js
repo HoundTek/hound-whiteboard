@@ -6,7 +6,7 @@
  */
 
 import { t } from "../i18n.js";
-import { usageError } from "../errors.js";
+import { notFoundError, usageError } from "../errors.js";
 import { canonicalJson } from "../../kernel/utils/canonical-json.js";
 import { formatHistoryDag } from "../../kernel/hit/history-dag-text.js";
 import { detectGraphSymbols } from "../graph-symbols.js";

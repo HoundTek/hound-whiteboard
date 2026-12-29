@@ -6,7 +6,7 @@
  */
 
 import { t } from "../i18n.js";
-import { usageError } from "../errors.js";
+import { notFoundError, usageError } from "../errors.js";
 import {
   multiplyMatrix,
   normalizeJsonValue,

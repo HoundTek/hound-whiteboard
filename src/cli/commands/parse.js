@@ -6,6 +6,7 @@
  */
 
 import fs from "node:fs/promises";
+import { resolveBoardPath } from "../board-path.js";
 import { t } from "../i18n.js";
 import { usageError } from "../errors.js";
 

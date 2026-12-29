@@ -5,6 +5,7 @@
  * @author Zhou Chenyu
  */
 
+import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveBoardPath } from "../board-path.js";
 import { exportBoard, importBoard } from "../board-zip.js";
@@ -18,6 +19,12 @@ import {
   parseRect,
   printResult,
 } from "./parse.js";
+
+/**
+ * 点查询使用的极小面积，保证退化矩形仍参与相交判定
+ * @type {number}
+ */
+const FIND_POINT_EPSILON = 1e-6;
 
 /**
  * export 命令：导出板目录为 .hwb 文件
