@@ -179,6 +179,20 @@ class AwarenessOverlay {
   #molStates = new Map();
 
   /**
+   * 分子提交定格后的超时兜底定时器表（molId → 定时器）
+   * @type {Map<string, ReturnType<typeof setTimeout>>}
+   * @private
+   */
+  #molEndTimers = new Map();
+
+  /**
+   * 等待本轮 refresh 完成后原子清除的预览对象 id 集合
+   * @type {Set<string>}
+   * @private
+   */
+  #pendingDropPreviewIds = new Set();
+
+  /**
    * @param {Object} options - 选项
    * @param {Object} options.boardApi - BoardApi RPC 面（须含 queryRemoteChoices 与 queryObjects）
    * @param {import("../orchestration/viewport.js").Viewport} options.viewport - 视口实例
@@ -236,6 +250,8 @@ class AwarenessOverlay {
     this.#previews.clear();
     this.#molIndex.clear();
     this.#molStates.clear();
+    this.#clearAllMolEndTimers();
+    this.#pendingDropPreviewIds.clear();
     this.#groups = [];
     this.#viewport.uiRenderer?.invalidateViewport?.();
   }
@@ -249,8 +265,21 @@ class AwarenessOverlay {
   #handleAwarenessMessage(message) {
     switch (message?.awarenessType) {
       case "remote-activity":
-        this.#dropPreviewsByIds(message.data?.ids);
+        // 将待清理预览推迟到 refresh 更新 #groups 的同一帧原子删除，避免选框在 RPC 期间闪回旧位
+        for (const id of message.data?.ids ?? []) {
+          this.#pendingDropPreviewIds.add(id);
+        }
         void this.refresh();
+        return;
+      case "hit-changed":
+        if (this.#molEndTimers.size > 0) {
+          for (const molId of [...this.#molEndTimers.keys()]) {
+            for (const objectId of this.#molIndex.get(molId) ?? []) {
+              this.#pendingDropPreviewIds.add(objectId);
+            }
+          }
+          void this.refresh();
+        }
         return;
       case "cursor":
         this.#applyRemoteCursor(message.source, message.data?.point);
@@ -304,6 +333,8 @@ class AwarenessOverlay {
     this.#previews.clear();
     this.#molIndex.clear();
     this.#molStates.clear();
+    this.#clearAllMolEndTimers();
+    this.#pendingDropPreviewIds.clear();
     this.#viewport.uiRenderer?.invalidateViewport?.();
   }
 
@@ -409,13 +440,46 @@ class AwarenessOverlay {
         }
         break;
       }
-      case "mol-end":
+      case "mol-end": {
+        if (typeof data.molId !== "string") return;
+        this.#molStates.set(data.molId, { source, seq: Infinity, closed: true });
+        if (this.#molStates.size > 1000) {
+          this.#molStates.delete(this.#molStates.keys().next().value);
+        }
+        const ids = this.#molIndex.get(data.molId);
+        if (ids !== undefined) {
+          let hasFrozenMovePreview = false;
+          for (const objectId of [...ids]) {
+            const preview = this.#previews.get(objectId);
+            if (!preview) {
+              ids.delete(objectId);
+              continue;
+            }
+            if (preview.type !== undefined) {
+              // 创建中预览按原有契约随 mol-end 立即清理
+              if (this.#previews.delete(objectId)) changed = true;
+              ids.delete(objectId);
+            } else {
+              // 修改/移动预览（含远程选择框偏移）在 mol-end 时冻结定格，待 remote-activity/refresh 原子交接
+              hasFrozenMovePreview = true;
+            }
+          }
+          if (ids.size === 0) {
+            this.#molIndex.delete(data.molId);
+            this.#clearMolEndTimer(data.molId);
+          } else if (hasFrozenMovePreview) {
+            this.#scheduleMolEndFallback(data.molId);
+          }
+        }
+        break;
+      }
       case "mol-abort": {
         if (typeof data.molId !== "string") return;
         this.#molStates.set(data.molId, { source, seq: Infinity, closed: true });
         if (this.#molStates.size > 1000) {
           this.#molStates.delete(this.#molStates.keys().next().value);
         }
+        this.#clearMolEndTimer(data.molId);
         const ids = this.#molIndex.get(data.molId);
         if (ids !== undefined) {
           this.#molIndex.delete(data.molId);
@@ -463,6 +527,56 @@ class AwarenessOverlay {
   }
 
   /**
+   * 为 mol-end 冻结定格的移动预览挂超时兜底清理
+   * @param {string} molId - 分子 id
+   * @returns {void}
+   * @private
+   */
+  #scheduleMolEndFallback(molId) {
+    this.#clearMolEndTimer(molId);
+    const timer = setTimeout(() => {
+      this.#molEndTimers.delete(molId);
+      const ids = this.#molIndex.get(molId);
+      if (ids === undefined) return;
+      this.#molIndex.delete(molId);
+      let changed = false;
+      for (const objectId of ids) {
+        if (this.#previews.delete(objectId)) changed = true;
+      }
+      if (changed) {
+        this.#viewport.uiRenderer?.invalidateViewport?.();
+      }
+    }, CURSOR_EXPIRY_MS);
+    this.#molEndTimers.set(molId, timer);
+  }
+
+  /**
+   * 清理单个分子的 mol-end 超时兜底定时器
+   * @param {string} molId - 分子 id
+   * @returns {void}
+   * @private
+   */
+  #clearMolEndTimer(molId) {
+    const timer = this.#molEndTimers.get(molId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.#molEndTimers.delete(molId);
+    }
+  }
+
+  /**
+   * 清空全部 mol-end 超时兜底定时器
+   * @returns {void}
+   * @private
+   */
+  #clearAllMolEndTimers() {
+    for (const timer of this.#molEndTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.#molEndTimers.clear();
+  }
+
+  /**
    * 清理某来源的全部预览（对端离开）
    * @param {string} source - 来源标识
    * @returns {void}
@@ -471,7 +585,10 @@ class AwarenessOverlay {
   #dropSourcePreviews(source) {
     let changed = false;
     for (const [molId, state] of this.#molStates) {
-      if (state.source === source) this.#molStates.delete(molId);
+      if (state.source === source) {
+        this.#molStates.delete(molId);
+        this.#clearMolEndTimer(molId);
+      }
     }
     for (const [objectId, preview] of this.#previews) {
       if (preview.source === source) {
@@ -684,6 +801,21 @@ class AwarenessOverlay {
             .map((id) => byId.get(id))
             .filter(Boolean),
         }));
+        if (this.#pendingDropPreviewIds.size > 0) {
+          for (const id of this.#pendingDropPreviewIds) {
+            this.#previews.delete(id);
+          }
+          this.#pendingDropPreviewIds.clear();
+          for (const [molId, ids] of this.#molIndex) {
+            for (const id of [...ids]) {
+              if (!this.#previews.has(id)) ids.delete(id);
+            }
+            if (ids.size === 0) {
+              this.#molIndex.delete(molId);
+              this.#clearMolEndTimer(molId);
+            }
+          }
+        }
         this.#prunePreviews();
         this.#viewport.uiRenderer?.invalidateViewport?.();
       } catch {

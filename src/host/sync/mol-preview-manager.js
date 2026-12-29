@@ -184,7 +184,19 @@ class MolPreviewManager {
         }
         break;
       }
-      case "mol-end":
+      case "mol-end": {
+        if (typeof data.molId !== "string") return;
+        // 提交结束：仅冻结定格并拒绝迟到 amend，保留预览到正式记录落地（applyFormalRecords）再原子交接，避免闪回原位
+        const key = molPreviewKey(source, data.molId);
+        this.#states.set(key, { seq: Infinity, closed: true });
+        if (this.#states.size > MAX_MOL_PREVIEW_STATES) {
+          this.#states.delete(this.#states.keys().next().value);
+        }
+        if (this.#previews.has(key)) {
+          this.#resetTimer(key);
+        }
+        break;
+      }
       case "mol-abort": {
         if (typeof data.molId !== "string") return;
         changed = this.#closePreview(source, data.molId);

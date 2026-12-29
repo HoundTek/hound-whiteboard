@@ -747,4 +747,115 @@ describe("AwarenessOverlay", () => {
       jest.useRealTimers();
     }
   });
+
+  test("移动提交时 mol-end 冻结远端选框，remote-activity 刷新完成后原子清除不闪回原位，mol-abort 立即回弹", async () => {
+    let resolveChoices;
+    const boardApi = createMockBoardApi({
+      choices: [{ source: "dev-b", name: "hold", ids: ["b/1"] }],
+    });
+    const viewport = createMockViewport();
+    const overlay = new AwarenessOverlay({ boardApi, viewport });
+    overlay.start();
+    await overlay.refresh();
+    await new Promise((r) => setTimeout(r, 0));
+
+    const provider = viewport.registerUiOverlayProvider.mock.calls[0][0];
+    expect(provider().find((e) => e.objectId === "b/1").geometry.worldRect.left).toBe(10);
+
+    // 拖动过程：从 x=10 移到 x=180
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-begin",
+      source: "dev-b",
+      data: {
+        kind: "mol-begin",
+        molId: "dev-b/mol-move",
+        entries: [{ objectId: "b/1", before: { position: { x: 10, y: 10 } } }],
+      },
+    });
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-amend",
+      source: "dev-b",
+      data: {
+        kind: "mol-amend",
+        mols: [
+          {
+            molId: "dev-b/mol-move",
+            seq: 1,
+            entries: [{ objectId: "b/1", patch: { position: { x: 180, y: 10 } } }],
+          },
+        ],
+      },
+    });
+    expect(provider().find((e) => e.objectId === "b/1").geometry.worldRect.left).toBe(180);
+
+    // mol-end 到达但正式记录与 remote-activity 尚未落地：选框必须定格在 180，不得闪回 10
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-end",
+      source: "dev-b",
+      data: { kind: "mol-end", molId: "dev-b/mol-move" },
+    });
+    expect(provider().find((e) => e.objectId === "b/1").geometry.worldRect.left).toBe(180);
+
+    // remote-activity 到达、refresh RPC 尚在途中：选框依然定格在 180，不闪回旧坐标
+    boardApi.queryRemoteChoices.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveChoices = resolve; }),
+    );
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "remote-activity",
+      data: { ids: ["b/1"] },
+    });
+    expect(provider().find((e) => e.objectId === "b/1").geometry.worldRect.left).toBe(180);
+
+    // refresh RPC 完成（远程选择已提交释放）：选框在更新 #groups 同一帧原子消失
+    boardApi.queryRemoteChoices.mockResolvedValue([]);
+    resolveChoices([]);
+    await overlay.refresh();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(provider().find((e) => e.objectId === "b/1")).toBeUndefined();
+
+    // 对比：mol-abort（取消拖动）应立刻清预览回弹到原位 10
+    boardApi.queryRemoteChoices.mockResolvedValue([
+      { source: "dev-b", name: "hold", ids: ["b/1"] },
+    ]);
+    await overlay.refresh();
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-begin",
+      source: "dev-b",
+      data: {
+        kind: "mol-begin",
+        molId: "dev-b/mol-cancel",
+        entries: [{ objectId: "b/1", before: { position: { x: 10, y: 10 } } }],
+      },
+    });
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-amend",
+      source: "dev-b",
+      data: {
+        kind: "mol-amend",
+        mols: [
+          {
+            molId: "dev-b/mol-cancel",
+            seq: 1,
+            entries: [{ objectId: "b/1", patch: { position: { x: 220, y: 10 } } }],
+          },
+        ],
+      },
+    });
+    expect(provider().find((e) => e.objectId === "b/1").geometry.worldRect.left).toBe(220);
+    viewport.emitAwareness({
+      type: "awareness",
+      awarenessType: "mol-abort",
+      source: "dev-b",
+      data: { kind: "mol-abort", molId: "dev-b/mol-cancel" },
+    });
+    expect(provider().find((e) => e.objectId === "b/1").geometry.worldRect.left).toBe(10);
+
+    overlay.stop();
+  });
 });

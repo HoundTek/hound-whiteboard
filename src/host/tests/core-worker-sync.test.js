@@ -660,7 +660,7 @@ describe("CoreWorker 同步接线", () => {
       ]));
 
       a.coordinator.sendAwareness({
-        kind: "mol-end",
+        kind: "mol-abort",
         molId,
         groupId: "main",
         baseParentIds: [],
@@ -679,7 +679,7 @@ describe("CoreWorker 同步接线", () => {
         () => host.postedMessages.some((message) =>
           message.type === "awareness" && message.awarenessType === "mol-amend"
         ),
-        "A 结束后 B 的 amend 已送达",
+        "A 中止后 B 的 amend 已送达",
       );
       expect(clearPreviewSpy.mock.calls).toContainEqual(["a/live"]);
       expect(clearPreviewSpy.mock.calls).not.toContainEqual(["b/live"]);

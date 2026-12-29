@@ -190,4 +190,77 @@ describe("MolPreviewManager", () => {
 
     manager.clearAll();
   });
+
+  test("mol-end 应冻结定格预览直至正式记录落地不闪回，mol-abort 则立即清除", () => {
+    jest.useFakeTimers();
+    const host = createMockHost({ timeoutMs: 200 });
+    const manager = new MolPreviewManager(host);
+
+    manager.applyMessage("peer-a", {
+      kind: "mol-begin",
+      molId: "m-commit",
+      groupId: "main",
+      baseParentIds: ["op-1"],
+      entries: [{ objectId: "obj-1", before: { position: { x: 10, y: 10 } } }],
+    });
+    manager.applyMessage("peer-a", {
+      kind: "mol-amend",
+      mols: [
+        {
+          molId: "m-commit",
+          seq: 1,
+          groupId: "main",
+          baseParentIds: ["op-1"],
+          entries: [{ objectId: "obj-1", patch: { position: { x: 80, y: 90 } } }],
+        },
+      ],
+    });
+    const rendersBeforeEnd = host.renderCount;
+
+    // 提交信号 mol-end 到达：预览冻结在 (80, 90)，不触发闪回原位的重绘
+    manager.applyMessage("peer-a", {
+      kind: "mol-end",
+      molId: "m-commit",
+      groupId: "main",
+      baseParentIds: ["op-1"],
+    });
+    expect(host.previewPositions.get("obj-1")).toEqual({ x: 80, y: 90 });
+    expect(host.renderCount).toBe(rendersBeforeEnd);
+
+    // 迟到的旧 amend 不得改写已冻结的分子
+    manager.applyMessage("peer-a", {
+      kind: "mol-amend",
+      mols: [
+        {
+          molId: "m-commit",
+          seq: 2,
+          groupId: "main",
+          baseParentIds: ["op-1"],
+          entries: [{ objectId: "obj-1", patch: { position: { x: 999, y: 999 } } }],
+        },
+      ],
+    });
+    expect(host.previewPositions.get("obj-1")).toEqual({ x: 80, y: 90 });
+
+    // 正式记录落地后原子清除预览
+    manager.applyFormalRecords([{ source: "peer-a", molId: "m-commit" }]);
+    expect(host.previewPositions.has("obj-1")).toBe(false);
+    expect(host.renderCount).toBe(rendersBeforeEnd + 1);
+
+    // 对比：mol-abort（取消）必须立刻清预览回弹原位
+    manager.applyMessage("peer-a", {
+      kind: "mol-begin",
+      molId: "m-abort",
+      groupId: "main",
+      baseParentIds: ["op-1"],
+      entries: [{ objectId: "obj-2", before: { position: { x: 5, y: 5 } } }],
+    });
+    manager.applyMessage("peer-a", {
+      kind: "mol-abort",
+      molId: "m-abort",
+      groupId: "main",
+      baseParentIds: ["op-1"],
+    });
+    expect(host.previewPositions.has("obj-2")).toBe(false);
+  });
 });
