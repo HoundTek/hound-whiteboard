@@ -420,4 +420,50 @@ describe("RectangleObjectChooserTool", () => {
     tool.clearSelectionRegion(context);
     expect(sendAwareness).not.toHaveBeenCalled();
   });
+
+  test("异步 RPC 模式下 createProcessor 在 end 信号时同步返回 undefined 不触发 DAG 异步校验报错", async () => {
+    const tool = new RectangleObjectChooserTool();
+    const stateAccess = createStateAccess();
+    const selectedSummary = {
+      id: "obj-async",
+      type: "StrokeObject",
+      position: { x: 10, y: 10 },
+      range: new RectangleRange(0, 0, 20, 20),
+      boundingBox: new RectangleRange(0, 0, 20, 20),
+      property: {},
+      data: { points: [{ x: 0, y: 0 }] },
+    };
+    const boardApi = {
+      hitTest: jest.fn(async () => ["obj-async"]),
+      queryObjects: jest.fn(async () => [selectedSummary]),
+      addActiveObjects: jest.fn(async () => ["obj-async"]),
+      discardActiveObjects: jest.fn(),
+    };
+    const context = {
+      services: { boardApi, viewport: { requestViewportUiRender: jest.fn() } },
+      path: "/viewport/mouse/primary/default/select/first",
+      getNodeState: stateAccess.getState,
+      setNodeState: stateAccess.setState,
+    };
+
+    const processor = tool.createProcessor();
+    const completed = new Promise((resolve) => tool.on("action:complete", () => resolve()));
+
+    expect(
+      processor({ signals: [{ type: "position", context: { value: new Vector(0, 0) } }] }, context),
+    ).toBeUndefined();
+    const endReturn = processor(
+      {
+        signals: [
+          { type: "position", context: { value: new Vector(50, 50) } },
+          { type: "end", context: {} },
+        ],
+      },
+      context,
+    );
+    expect(endReturn).toBeUndefined();
+
+    await completed;
+    expect(stateAccess.getState().objects).toEqual([selectedSummary]);
+  });
 });

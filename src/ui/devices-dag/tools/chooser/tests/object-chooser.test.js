@@ -87,8 +87,11 @@ describe("ObjectChooserTool", () => {
     });
     const afterChoose = jest.fn();
     tool.on("afterChoose", afterChoose);
+    const completed = new Promise((resolve) =>
+      tool.on("action:complete", () => resolve()),
+    );
 
-    await tool.process(
+    const processResult = tool.process(
       {
         signals: [
           { type: "position", context: { value: new Vector(0, 0) } },
@@ -97,6 +100,8 @@ describe("ObjectChooserTool", () => {
       },
       deviceContext,
     );
+    expect(processResult).toBeUndefined();
+    await completed;
 
     expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["1", "2"], {
       supraKey: undefined,

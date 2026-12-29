@@ -569,7 +569,13 @@ class ObjectChooserTool extends GestureTool {
       this._overlaySelectedObjects = [];
     }
 
-    return super.process(signalPacket, context);
+    const result = super.process(signalPacket, context);
+    // DAG handler 必须是同步的：异步选择提交经 afterChoose / action:complete 交付，不向 DAG 透出 Promise
+    if (result instanceof Promise) {
+      result.catch(() => {});
+      return undefined;
+    }
+    return result;
   }
 
   /**
