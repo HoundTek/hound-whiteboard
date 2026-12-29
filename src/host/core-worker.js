@@ -77,6 +77,12 @@ function normalizeViewportKey(viewportId) {
 const RENDER_FRAME_BATCH_MS = 16;
 
 /**
+ * 远端橡皮预览超时兜底时长（毫秒）
+ * @type {number}
+ */
+const REMOTE_ERASE_PREVIEW_TIMEOUT_MS = 3000;
+
+/**
  * Core Worker 运行时
  * @class
  * @description
@@ -275,6 +281,18 @@ class CoreWorkerRuntime {
   #unsubscribeTraceOpAppend;
 
   /**
+   * 远端橡皮预览超时兜底定时器表（source → timer）
+   * @type {Map<string, ReturnType<typeof setTimeout>>}
+   */
+  #remoteErasePreviewTimers;
+
+  /**
+   * 已提交定格、等待正式擦除记录落地的远端来源集合
+   * @type {Set<string>}
+   */
+  #frozenRemoteEraseSources;
+
+  /**
    * @param {{ postMessage: Function, addEventListener: Function, removeEventListener: Function }} host - Worker 消息宿主
    */
   constructor(host) {
@@ -313,7 +331,7 @@ class CoreWorkerRuntime {
           viewportCore.renderer?.clearPreviewPosition?.(objectId);
         }
       },
-      requestStaticRender: () => this.#requestStaticRender(),
+      requestStaticRender: () => this.#requestPreviewRender(),
     });
     this.#rpcDispatcher = new WorkerRpcDispatcher({
       log: this.#log,
@@ -345,6 +363,8 @@ class CoreWorkerRuntime {
     this.#traceRecorder = new DebugTraceRecorder({ role: "client" });
     this.#offTraceLogs = null;
     this.#unsubscribeTraceOpAppend = null;
+    this.#remoteErasePreviewTimers = new Map();
+    this.#frozenRemoteEraseSources = new Set();
   }
 
   /**
@@ -576,15 +596,35 @@ class CoreWorkerRuntime {
     );
 
     this.#boardApi = new BoardApi(this.#boardCore, {
-      onErasePreviewChange: ({ affectedIds, previews }) => {
+      onErasePreviewChange: ({ affectedIds, previews, phase, committedIds }) => {
         const localColor = resolveSourceColor(this.#boardCore?.source ?? "");
         for (const viewportCore of this.#viewportCores.values()) {
           viewportCore.renderer?.setLocalErasePreviews?.(previews, localColor);
           viewportCore.markFrameDirty();
         }
+        const groupId = this.#boardApi?.queryViewDigest().groupId ?? "main";
+        if (phase === "commit" && Array.isArray(committedIds) && committedIds.length > 0) {
+          this.#broadcastAwareness({
+            kind: "erase-preview",
+            phase: "commit",
+            groupId,
+            affectedIds: committedIds,
+          });
+          return;
+        }
+        if (phase === "cancel" || (phase === "commit" && (!committedIds || committedIds.length === 0))) {
+          this.#broadcastAwareness({
+            kind: "erase-preview",
+            phase: "cancel",
+            groupId,
+            affectedIds: [],
+          });
+          return;
+        }
         this.#broadcastAwareness({
           kind: "erase-preview",
-          groupId: this.#boardApi?.queryViewDigest().groupId ?? "main",
+          phase: "update",
+          groupId,
           affectedIds,
         });
       },
@@ -762,23 +802,50 @@ class CoreWorkerRuntime {
         if (data?.kind === "erase-preview") {
           const localGroupId = this.#boardApi?.queryViewDigest().groupId ?? "main";
           if (data.groupId === localGroupId) {
-            for (const viewportCore of this.#viewportCores.values()) {
-              viewportCore.renderer?.setRemoteErasePreviewIds?.(
-                source,
-                data.affectedIds ?? [],
-              );
-              viewportCore.markFrameDirty();
+            const affectedIds = Array.isArray(data.affectedIds) ? data.affectedIds : [];
+            const phase = data.phase;
+            if (phase === "cancel" || (phase === undefined && affectedIds.length === 0)) {
+              this.#clearRemoteErasePreviewTimer(source);
+              this.#frozenRemoteEraseSources.delete(source);
+              for (const viewportCore of this.#viewportCores.values()) {
+                viewportCore.renderer?.setRemoteErasePreviewIds?.(source, []);
+              }
+              this.#requestPreviewRender();
+            } else if (phase === "commit" && affectedIds.length > 0) {
+              this.#frozenRemoteEraseSources.add(source);
+              for (const viewportCore of this.#viewportCores.values()) {
+                viewportCore.renderer?.setRemoteErasePreviewIds?.(
+                  source,
+                  affectedIds,
+                );
+              }
+              this.#resetRemoteErasePreviewTimer(source);
+              this.#requestPreviewRender();
+            } else {
+              this.#frozenRemoteEraseSources.delete(source);
+              for (const viewportCore of this.#viewportCores.values()) {
+                viewportCore.renderer?.setRemoteErasePreviewIds?.(
+                  source,
+                  affectedIds,
+                );
+              }
+              this.#resetRemoteErasePreviewTimer(source);
+              this.#requestPreviewRender();
             }
           }
           return;
         }
         if (data?.kind === "peer-left" || data?.kind === "peer-reset") {
+          this.#clearRemoteErasePreviewTimer(source);
+          this.#frozenRemoteEraseSources.delete(source);
           for (const viewportCore of this.#viewportCores.values()) {
             viewportCore.renderer?.setRemoteErasePreviewIds?.(source, []);
             viewportCore.markFrameDirty();
           }
           if (this.#molPreviewManager.clearForSource(source)) {
             this.#requestStaticRender();
+          } else {
+            this.#scheduleFlushRenderFrames();
           }
         }
         const isMol =
@@ -801,6 +868,25 @@ class CoreWorkerRuntime {
       onRecordsApplied: (records) => {
         if (this.#boardGeneration !== generation) return;
         this.#molPreviewManager.applyFormalRecords(records);
+        let clearedErase = false;
+        for (const record of Array.isArray(records) ? records : []) {
+          const recordSource = record?.source;
+          if (
+            typeof recordSource === "string" &&
+            this.#frozenRemoteEraseSources.has(recordSource)
+          ) {
+            this.#clearRemoteErasePreviewTimer(recordSource);
+            this.#frozenRemoteEraseSources.delete(recordSource);
+            for (const viewportCore of this.#viewportCores.values()) {
+              viewportCore.renderer?.setRemoteErasePreviewIds?.(recordSource, []);
+              viewportCore.markFrameDirty();
+            }
+            clearedErase = true;
+          }
+        }
+        if (clearedErase || (Array.isArray(records) && records.length > 0)) {
+          this.#scheduleFlushRenderFrames();
+        }
       },
       onHistoryViewChange: () => {
         if (this.#boardGeneration !== generation) return;
@@ -809,6 +895,8 @@ class CoreWorkerRuntime {
           awarenessType: "history-view-changed",
           data: this.#boardApi?.queryViewDigest() ?? null,
         });
+        this.#clearAllRemoteErasePreviewTimers();
+        this.#frozenRemoteEraseSources.clear();
         for (const viewportCore of this.#viewportCores.values()) {
           viewportCore.renderer?.clearAllPreviewPositions?.();
           viewportCore.renderer?.clearRemoteErasePreviews?.();
@@ -820,6 +908,8 @@ class CoreWorkerRuntime {
         if (this.#boardGeneration !== generation) return;
         // 断线瞬间对端手势状态不可信：通知 UI 清空全部预览与光标，重连后重建
         this.#postMessage({ type: "awareness", awarenessType: "disconnect" });
+        this.#clearAllRemoteErasePreviewTimers();
+        this.#frozenRemoteEraseSources.clear();
         for (const viewportCore of this.#viewportCores.values()) {
           viewportCore.renderer?.clearAllPreviewPositions?.();
           viewportCore.renderer?.clearRemoteErasePreviews?.();
@@ -849,9 +939,21 @@ class CoreWorkerRuntime {
   }
 
   /**
+   * 仅标记帧变脏并主动调度回传（复用预览与橡皮已提交的精确局部脏区）
+   * @returns {void}
+   * @private
+   */
+  #requestPreviewRender() {
+    for (const viewportCore of this.#viewportCores.values()) {
+      viewportCore.markFrameDirty();
+    }
+    this.#scheduleFlushRenderFrames();
+  }
+
+  /**
    * 调度一次静态层全量刷新（预览坐标变化后缓存按新位置重建）
    * @description invalidateCachedObjects 置缓存脏，invalidateViewport 经调度器安排 rAF flush，
-   * markFrameDirty 标记帧回传；三者缺一不可。
+   * markFrameDirty 标记帧回传并主动调度 flush。
    * @returns {void}
    * @private
    */
@@ -861,6 +963,52 @@ class CoreWorkerRuntime {
       viewportCore.renderer?.invalidateViewport?.();
       viewportCore.markFrameDirty();
     }
+    this.#scheduleFlushRenderFrames();
+  }
+
+  /**
+   * 清理单个来源的远端橡皮预览超时兜底定时器
+   * @param {string} source - 远端来源标识
+   * @returns {void}
+   * @private
+   */
+  #clearRemoteErasePreviewTimer(source) {
+    const timer = this.#remoteErasePreviewTimers.get(source);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.#remoteErasePreviewTimers.delete(source);
+    }
+  }
+
+  /**
+   * 清空全部远端橡皮预览超时兜底定时器
+   * @returns {void}
+   * @private
+   */
+  #clearAllRemoteErasePreviewTimers() {
+    for (const timer of this.#remoteErasePreviewTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.#remoteErasePreviewTimers.clear();
+  }
+
+  /**
+   * 重置单个来源的远端橡皮预览超时兜底定时器
+   * @param {string} source - 远端来源标识
+   * @returns {void}
+   * @private
+   */
+  #resetRemoteErasePreviewTimer(source) {
+    this.#clearRemoteErasePreviewTimer(source);
+    const timer = setTimeout(() => {
+      this.#remoteErasePreviewTimers.delete(source);
+      this.#frozenRemoteEraseSources.delete(source);
+      for (const viewportCore of this.#viewportCores.values()) {
+        viewportCore.renderer?.setRemoteErasePreviewIds?.(source, []);
+      }
+      this.#requestPreviewRender();
+    }, REMOTE_ERASE_PREVIEW_TIMEOUT_MS);
+    this.#remoteErasePreviewTimers.set(source, timer);
   }
 
   /**
@@ -960,6 +1108,8 @@ class CoreWorkerRuntime {
     }
     this.#amendForwarder?.close();
     this.#amendForwarder = null;
+    this.#clearAllRemoteErasePreviewTimers();
+    this.#frozenRemoteEraseSources.clear();
     this.#molPreviewManager.clearAll();
     if (this.#coordinator) {
       await this.#coordinator.close();
@@ -1111,6 +1261,8 @@ class CoreWorkerRuntime {
    * @private
    */
   #rebuildViewportsForCurrentBoard() {
+    this.#clearAllRemoteErasePreviewTimers();
+    this.#frozenRemoteEraseSources.clear();
     this.#molPreviewManager.clearAll();
     const states = [...this.#viewportCores.values()].map((viewportCore) => ({
       viewportId: viewportCore.viewportId,

@@ -674,6 +674,9 @@ describe("BoardApi 原子橡皮会话", () => {
         previewEvents.push({
           affectedIds: [...state.affectedIds],
           survivingCount: state.previews.get("s1")?.surviving.length ?? 0,
+          phase: state.phase,
+          committedIds: [...(state.committedIds ?? [])],
+          logSize: boardCore.operationLog.size,
         });
       },
     });
@@ -710,6 +713,9 @@ describe("BoardApi 原子橡皮会话", () => {
     expect(previewEvents.at(-1)).toEqual({
       affectedIds: ["s1"],
       survivingCount: 4,
+      phase: "update",
+      committedIds: [],
+      logSize: logSizeBefore,
     });
 
     // 抬笔提交：对 s1 只产 1 条 modify-object + 3 条最终分裂段 add-object
@@ -722,10 +728,15 @@ describe("BoardApi 原子橡皮会话", () => {
     const addRecords = newRecords.filter((r) => r.type === "add-object");
     expect(modifyRecords).toHaveLength(1);
     expect(addRecords).toHaveLength(3);
+    // 提交预览通知在正式记录落入日志之后才发出，并携带 phase=commit 与 committedIds
     expect(previewEvents.at(-1)).toEqual({
       affectedIds: [],
       survivingCount: 0,
+      phase: "commit",
+      committedIds: ["s1"],
+      logSize: boardCore.operationLog.size,
     });
+    expect(previewEvents.at(-1).logSize).toBeGreaterThan(logSizeBefore);
     expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
     expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
 
@@ -742,7 +753,10 @@ describe("BoardApi 原子橡皮会话", () => {
     const previewSnapshots = [];
     const api = new BoardApi(boardCore, {
       onErasePreviewChange: (state) => {
-        previewSnapshots.push([...state.affectedIds]);
+        previewSnapshots.push({
+          affectedIds: [...state.affectedIds],
+          phase: state.phase,
+        });
       },
     });
     await createStaticStroke(api, "s1");
@@ -756,11 +770,17 @@ describe("BoardApi 原子橡皮会话", () => {
         { x: 20, y: 105 },
       ],
     });
-    expect(previewSnapshots.at(-1)).toEqual(["s1"]);
+    expect(previewSnapshots.at(-1)).toEqual({
+      affectedIds: ["s1"],
+      phase: "update",
+    });
 
     const res = await api.cancelEraseSession({ sessionId });
     expect(res).toEqual({ cancelled: true });
-    expect(previewSnapshots.at(-1)).toEqual([]);
+    expect(previewSnapshots.at(-1)).toEqual({
+      affectedIds: [],
+      phase: "cancel",
+    });
     expect(boardCore.operationLog.size).toBe(logSizeBefore);
     expect(boardCore.getObjectById("s1").data.points).toEqual(horizontalPoints());
   });

@@ -67,7 +67,7 @@ class BoardApiEraseService {
 
   /**
    * 橡皮预览态变更回调
-   * @type {((state: { affectedIds: string[], previews: Map<string, { surviving: Object[] }> }) => void) | null}
+   * @type {((state: { affectedIds: string[], previews: Map<string, { surviving: Object[] }>, phase: "update"|"commit"|"cancel", committedIds: string[] }) => void) | null}
    * @private
    */
   #onErasePreviewChange = null;
@@ -84,10 +84,11 @@ class BoardApiEraseService {
 
   /**
    * 通知宿主与渲染层橡皮预览态已变化
+   * @param {{ phase?: "update"|"commit"|"cancel", committedIds?: string[] }} [options={}] - 阶段信息
    * @returns {void}
    * @private
    */
-  #notifyErasePreviewChanged() {
+  #notifyErasePreviewChanged({ phase = "update", committedIds = [] } = {}) {
     if (!this.#onErasePreviewChange) return;
     const previews = new Map();
     for (const session of this.#eraseSessions.values()) {
@@ -98,6 +99,8 @@ class BoardApiEraseService {
     this.#onErasePreviewChange({
       affectedIds: [...previews.keys()],
       previews,
+      phase,
+      committedIds,
     });
   }
 
@@ -117,6 +120,7 @@ class BoardApiEraseService {
       radius: Number.isFinite(payload?.radius) && payload.radius > 0 ? payload.radius : 0,
       drafts: new Map(),
       affectedIds: new Set(),
+      committing: false,
     });
     return { sessionId };
   }
@@ -142,6 +146,9 @@ class BoardApiEraseService {
     const session = this.#eraseSessions.get(payload?.sessionId);
     if (!session) {
       return { affectedIds: [] };
+    }
+    if (session.committing) {
+      return { affectedIds: [...session.affectedIds] };
     }
     const points = Array.isArray(payload?.points) ? payload.points : [];
     const radius =
@@ -277,10 +284,11 @@ class BoardApiEraseService {
     const result = { modified: [], created: [], deleted: [] };
     const session = this.#eraseSessions.get(payload?.sessionId);
     if (!session) return result;
-    this.#eraseSessions.delete(session.sessionId);
-    this.#notifyErasePreviewChanged();
+    session.committing = true;
 
     if (session.affectedIds.size === 0) {
+      this.#eraseSessions.delete(session.sessionId);
+      this.#notifyErasePreviewChanged({ phase: "cancel", committedIds: [] });
       return result;
     }
 
@@ -291,6 +299,7 @@ class BoardApiEraseService {
       "route:commitEraseSession",
     );
     const internalKey = this.#host.beginInternalSupra();
+    let committed = false;
     try {
       const modifiedStaticObjects = [];
       const previousWorldRects = new Map();
@@ -456,6 +465,7 @@ class BoardApiEraseService {
             previousWorldRects,
           );
         }
+        committed = true;
       } catch (error) {
         if (boardCore.operationLog.size === logSizeBefore) {
           for (const objectId of [...createdIds].reverse()) {
@@ -482,6 +492,18 @@ class BoardApiEraseService {
     } finally {
       boardCore.hitCommitter.endSupra(internalKey);
       release?.();
+      this.#eraseSessions.delete(session.sessionId);
+      if (committed) {
+        this.#notifyErasePreviewChanged({
+          phase: "commit",
+          committedIds: affectedIds,
+        });
+      } else {
+        this.#notifyErasePreviewChanged({
+          phase: "cancel",
+          committedIds: [],
+        });
+      }
     }
     return result;
   }
@@ -495,7 +517,7 @@ class BoardApiEraseService {
     const run = this.#eraseDataQueue.then(() => {
       const existed = this.#eraseSessions.delete(payload?.sessionId);
       if (existed) {
-        this.#notifyErasePreviewChanged();
+        this.#notifyErasePreviewChanged({ phase: "cancel", committedIds: [] });
       }
       return { cancelled: existed };
     });

@@ -1328,4 +1328,131 @@ describe("CoreWorker 同步接线", () => {
       restoreCanvas();
     }
   });
+
+  test("远端橡皮 commit 定格预览直至正式记录到达，cancel 立即清除且 mol-amend 主动出帧", async () => {
+    const restoreCanvas = installNoopOffscreenCanvas();
+    const eraseCalls = [];
+    const setEraseSpy = jest
+      .spyOn(ViewportRenderer.prototype, "setRemoteErasePreviewIds")
+      .mockImplementation(function (source, ids) {
+        eraseCalls.push({ source, ids: [...(ids ?? [])] });
+      });
+    const hostA = new FakeWorkerHost();
+    const hostB = new FakeWorkerHost();
+    const countBFrames = () =>
+      hostB.postedMessages.filter((m) => m.type === "render-frame").length;
+    try {
+      server = createRelayServer({ port: 0 });
+      await server.ready;
+      for (const [host, source] of [[hostA, "a"], [hostB, "b"]]) {
+        const runtime = new CoreWorkerRuntime(host);
+        runtime.start();
+        await rpc(host, "createBoard", {
+          width: 800,
+          height: 600,
+          source,
+          syncUrl: `ws://127.0.0.1:${server.port}`,
+          boardId: "erase-freeze-room",
+        });
+        await rpc(host, "createViewport", {
+          options: { viewportId: "v1", width: 800, height: 600 },
+        });
+      }
+
+      await createStrokeViaRpc(hostA, "a/s1");
+      await until(
+        () => rpc(hostB, "queryObjects", { ids: ["a/s1"] }).then((items) => items.length === 1),
+        "b 收到初始笔画",
+      );
+
+      // 模拟远端 erase-preview update → commit（定格，不立刻清空）
+      hostA.emit({
+        type: "awareness-send",
+        data: { kind: "erase-preview", phase: "update", groupId: "main", affectedIds: ["a/s1"] },
+      });
+      await until(
+        () => eraseCalls.some((c) => c.source === "a" && c.ids.join(",") === "a/s1"),
+        "b 显示远端橡皮预览",
+      );
+      eraseCalls.length = 0;
+      const framesBeforeCommit = countBFrames();
+      hostA.emit({
+        type: "awareness-send",
+        data: { kind: "erase-preview", phase: "commit", groupId: "main", affectedIds: ["a/s1"] },
+      });
+      await until(
+        () => eraseCalls.some((c) => c.source === "a" && c.ids.join(",") === "a/s1"),
+        "b 收到 commit 定格并保持预览",
+      );
+      expect(eraseCalls.some((c) => c.source === "a" && c.ids.length === 0)).toBe(false);
+      await until(() => countBFrames() > framesBeforeCommit, "b 主动回传渲染帧");
+
+      // 正式记录到达后才清除定格预览
+      await rpc(hostA, "deleteObjects", { objectIds: ["a/s1"] });
+      await until(
+        () => eraseCalls.some((c) => c.source === "a" && c.ids.length === 0),
+        "正式记录落地后原子清除远端橡皮预览",
+      );
+
+      // cancel 立即清除预览
+      eraseCalls.length = 0;
+      hostA.emit({
+        type: "awareness-send",
+        data: { kind: "erase-preview", phase: "update", groupId: "main", affectedIds: ["a/s2"] },
+      });
+      await until(
+        () => eraseCalls.some((c) => c.source === "a" && c.ids.join(",") === "a/s2"),
+        "b 显示第二轮远端橡皮预览",
+      );
+      hostA.emit({
+        type: "awareness-send",
+        data: { kind: "erase-preview", phase: "cancel", groupId: "main", affectedIds: [] },
+      });
+      await until(
+        () => eraseCalls.some((c) => c.source === "a" && c.ids.length === 0),
+        "cancel 立即清除预览",
+      );
+
+      // mol-amend 主动触发 render-frame 回传
+      const framesBeforeMol = countBFrames();
+      hostA.emit({
+        type: "awareness-send",
+        data: {
+          kind: "mol-begin",
+          molId: "a/mol-rt",
+          source: "a",
+          groupId: "main",
+          baseParentIds: [],
+          entries: [{ objectId: "a/s2", before: { position: { x: 0, y: 0 } } }],
+        },
+      });
+      hostA.emit({
+        type: "awareness-send",
+        data: {
+          kind: "mol-amend",
+          mols: [
+            {
+              molId: "a/mol-rt",
+              source: "a",
+              groupId: "main",
+              baseParentIds: [],
+              seq: 1,
+              entries: [{ objectId: "a/s2", patch: { position: { x: 50, y: 50 } } }],
+            },
+          ],
+        },
+      });
+      await until(
+        () => countBFrames() > framesBeforeMol,
+        "mol-amend 后 Worker 主动调度渲染帧回传",
+      );
+    } finally {
+      await Promise.all([
+        rpc(hostA, "destroyBoard").catch(() => {}),
+        rpc(hostB, "destroyBoard").catch(() => {}),
+      ]);
+      setEraseSpy.mockRestore();
+      restoreCanvas();
+    }
+  });
 });
