@@ -19,65 +19,11 @@ import {
   Range,
 } from "../range/index.js";
 import { createDefaultAomRenderHooks } from "./aom-render-hooks.js";
-
-/**
- * 匿名选择的名字
- * @description 未显式命名 choice 的选择（GUI 手势、CLI 单对象自动链）落入的共享匿名桶；
- * 匿名选择不进日志载荷、不进 choices 查询面。
- * @type {string}
- */
-const ANONYMOUS_CHOICE_NAME = "~";
-
-/**
- * choice 名的最大长度
- * @type {number}
- */
-const CHOICE_NAME_MAX_LENGTH = 64;
-
-/**
- * 判定 choice 名是否合法
- * @param {*} name - 候选名字
- * @returns {boolean} 是否合法
- *
- * @description
- * choice 名在线路形态 `"{source}/{choice}"` 中充当分段，故禁止含 `/`；
- * `~` 前缀保留给匿名桶。合法名为 1 至 64 个字符的字符串。
- */
-function isValidChoiceName(name) {
-  return (
-    typeof name === "string" &&
-    name.length > 0 &&
-    name.length <= CHOICE_NAME_MAX_LENGTH &&
-    !name.includes("/") &&
-    !name.startsWith(ANONYMOUS_CHOICE_NAME)
-  );
-}
-
-/**
- * 拼接远程 choice 引用的序列化形态
- * @param {string} source - 来源标识
- * @param {string} name - choice 名（匿名为 `~`）
- * @returns {string} 序列化引用，形如 `"{source}/{choice}"`
- * @private
- */
-function serializeChoiceRef(source, name) {
-  return `${source}/${name}`;
-}
-
-/**
- * 解析远程 choice 引用的序列化形态
- * @param {string} ref - 序列化引用
- * @returns {{ source: string, name: string|undefined }} 解析结果（匿名选择的 name 为 undefined）
- * @private
- */
-function parseChoiceRef(ref) {
-  const sep = ref.indexOf("/");
-  const name = ref.slice(sep + 1);
-  return {
-    source: ref.slice(0, sep),
-    name: name === ANONYMOUS_CHOICE_NAME ? undefined : name,
-  };
-}
+import {
+  ANONYMOUS_CHOICE_NAME,
+  isValidChoiceName,
+  RemoteChoiceRegistry,
+} from "./choice-registry.js";
 
 /**
  * 层类
@@ -176,20 +122,11 @@ class ActiveObjectManager {
   #localChoiceIndex = new Map();
 
   /**
-   * 远程命名选择注册表
-   * @description 来源标识到（choice 名 → 成员对象 id 集合）的映射；远程 choose 登记，
-   * unchoose/commit 与断线清理注销。匿名为 `~` 单桶。
-   * @type {Map<string, Map<string, Set<string>>>}
+   * 远端命名选择注册表
+   * @type {RemoteChoiceRegistry}
+   * @private
    */
-  #remoteChoices = new Map();
-
-  /**
-   * 远程 choice 反向索引（对象 id → 序列化 choice 引用集合）
-   * @description 引用形如 `"{source}/{choice}"`。不同来源可同时选择同一对象（并发 choose），
-   * 各自独立注销；同一来源对同一对象只保留一个 choice（后登记者迁移）。
-   * @type {Map<string, Set<string>>}
-   */
-  #remoteChoiceIndex = new Map();
+  #remoteChoiceRegistry = new RemoteChoiceRegistry();
 
   /**
    * 对象所在的层
@@ -1703,7 +1640,7 @@ class ActiveObjectManager {
    * @returns {boolean} 是否远程活动
    */
   isRemoteActive(objectId) {
-    return (this.#remoteChoiceIndex.get(objectId)?.size ?? 0) > 0;
+    return this.#remoteChoiceRegistry.isRemoteActive(objectId);
   }
 
   /**
@@ -1712,9 +1649,7 @@ class ActiveObjectManager {
    * @returns {string|undefined} 来源标识（多来源时返回其中之一）
    */
   remoteActiveSource(objectId) {
-    const refs = this.#remoteChoiceIndex.get(objectId);
-    if (refs === undefined || refs.size === 0) return undefined;
-    return parseChoiceRef(refs.values().next().value).source;
+    return this.#remoteChoiceRegistry.remoteActiveSource(objectId);
   }
 
   /**
@@ -1723,9 +1658,7 @@ class ActiveObjectManager {
    * @returns {{ source: string, name: string|undefined }[]} choice 引用列表（匿名为 name undefined）
    */
   remoteChoicesOf(objectId) {
-    const refs = this.#remoteChoiceIndex.get(objectId);
-    if (refs === undefined) return [];
-    return [...refs].map(parseChoiceRef);
+    return this.#remoteChoiceRegistry.remoteChoicesOf(objectId);
   }
 
   /**
@@ -1804,13 +1737,7 @@ class ActiveObjectManager {
    */
   queryMemberIds() {
     const ids = new Set(this.onLayer.keys());
-    for (const byName of this.#remoteChoices.values()) {
-      for (const members of byName.values()) {
-        for (const objectId of members) {
-          ids.add(objectId);
-        }
-      }
-    }
+    this.#remoteChoiceRegistry.collectMemberIds(ids);
     return [...ids];
   }
 
@@ -1819,34 +1746,16 @@ class ActiveObjectManager {
    * @returns {{ source: string, name: string|undefined, ids: string[] }[]} 远程选择列表（按来源与 choice 名展开；匿名为 name undefined）
    */
   queryRemoteChoices() {
-    const choices = [];
-    for (const [source, byName] of this.#remoteChoices) {
-      for (const [name, members] of byName) {
-        choices.push({
-          source,
-          name: name === ANONYMOUS_CHOICE_NAME ? undefined : name,
-          ids: [...members],
-        });
-      }
-    }
-    return choices;
+    return this.#remoteChoiceRegistry.queryAll();
   }
 
   /**
    * 撤销对象的远程活动登记（本地选择优先）
    * @param {string} objectId - 对象 id
    * @returns {void}
-   *
-   * @description
-   * 并发 choose 冲突时本地 choose 效果在链上后到者胜出：本地进入动态图即撤销该对象的
-   * 全部远程 choice 登记，两端按同一链序收敛到同一登记状态。
    */
   revokeRemoteActive(objectId) {
-    const refs = this.#remoteChoiceIndex.get(objectId);
-    if (refs === undefined) return;
-    for (const ref of [...refs]) {
-      this.#removeRemoteChoiceRef(objectId, ref);
-    }
+    this.#remoteChoiceRegistry.revoke(objectId);
   }
 
   /**
@@ -1855,25 +1764,11 @@ class ActiveObjectManager {
    * @param {string} source - 来源标识
    * @param {string} [choice] - 来源的 choice 名（缺省为匿名桶）
    * @returns {void}
-   *
-   * @description
-   * 本地活跃中的对象忽略远程登记（并发 choose 冲突：本地进入动态图的效果会撤销远程登记）。
-   * 同一来源对同一对象只保留一个 choice：重复登记即迁移到新 choice。
    */
   applyRemoteChoose(objectIds, source, choice) {
-    const name = choice ?? ANONYMOUS_CHOICE_NAME;
-    for (const id of objectIds) {
-      if (typeof id !== "string" || this.isActive(id)) continue;
-      const refs = this.#remoteChoiceIndex.get(id);
-      if (refs !== undefined) {
-        for (const ref of [...refs]) {
-          if (parseChoiceRef(ref).source === source) {
-            this.#removeRemoteChoiceRef(id, ref);
-          }
-        }
-      }
-      this.#addRemoteChoiceMember(source, name, id);
-    }
+    this.#remoteChoiceRegistry.applyChoose(objectIds, source, choice, (id) =>
+      this.isActive(id),
+    );
   }
 
   /**
@@ -1881,21 +1776,9 @@ class ActiveObjectManager {
    * @param {Iterable<string>} objectIds - 对象 id 集合
    * @param {string} source - 来源标识
    * @returns {void}
-   *
-   * @description
-   * 远程 unchoose/commit 与断线清理共用本路径。同一来源对同一对象只保留一个 choice，
-   * 故按（来源，对象）注销即完备，无需指定 choice。
    */
   applyRemoteUnchoose(objectIds, source) {
-    for (const id of objectIds) {
-      const refs = this.#remoteChoiceIndex.get(id);
-      if (refs === undefined) continue;
-      for (const ref of [...refs]) {
-        if (parseChoiceRef(ref).source === source) {
-          this.#removeRemoteChoiceRef(id, ref);
-        }
-      }
-    }
+    this.#remoteChoiceRegistry.applyUnchoose(objectIds, source);
   }
 
   /**
@@ -1904,70 +1787,7 @@ class ActiveObjectManager {
    * @returns {string[]} 被清理的对象 id 列表
    */
   clearRemoteActive(source) {
-    const removed = [];
-    const choices = this.#remoteChoices.get(source);
-    if (choices === undefined) return removed;
-    for (const [name, members] of [...choices]) {
-      for (const id of [...members]) {
-        this.#removeRemoteChoiceRef(id, serializeChoiceRef(source, name));
-        removed.push(id);
-      }
-    }
-    return removed;
-  }
-
-  /**
-   * 登记一条远程 choice 成员关系（写双侧索引）
-   * @param {string} source - 来源标识
-   * @param {string} name - choice 名（含匿名桶）
-   * @param {string} objectId - 对象 id
-   * @private
-   */
-  #addRemoteChoiceMember(source, name, objectId) {
-    let choices = this.#remoteChoices.get(source);
-    if (choices === undefined) {
-      choices = new Map();
-      this.#remoteChoices.set(source, choices);
-    }
-    let members = choices.get(name);
-    if (members === undefined) {
-      members = new Set();
-      choices.set(name, members);
-    }
-    members.add(objectId);
-    let refs = this.#remoteChoiceIndex.get(objectId);
-    if (refs === undefined) {
-      refs = new Set();
-      this.#remoteChoiceIndex.set(objectId, refs);
-    }
-    refs.add(serializeChoiceRef(source, name));
-  }
-
-  /**
-   * 移除一条远程 choice 的序列化引用（清双侧索引）
-   * @param {string} objectId - 对象 id
-   * @param {string} ref - 序列化引用
-   * @private
-   */
-  #removeRemoteChoiceRef(objectId, ref) {
-    const refs = this.#remoteChoiceIndex.get(objectId);
-    if (refs === undefined || !refs.has(ref)) return;
-    refs.delete(ref);
-    if (refs.size === 0) {
-      this.#remoteChoiceIndex.delete(objectId);
-    }
-    const { source, name } = parseChoiceRef(ref);
-    const members = this.#remoteChoices.get(source)?.get(name ?? ANONYMOUS_CHOICE_NAME);
-    if (members !== undefined) {
-      members.delete(objectId);
-      if (members.size === 0) {
-        const choices = this.#remoteChoices.get(source);
-        choices.delete(name ?? ANONYMOUS_CHOICE_NAME);
-        if (choices.size === 0) {
-          this.#remoteChoices.delete(source);
-        }
-      }
-    }
+    return this.#remoteChoiceRegistry.clearSource(source);
   }
 
   /**
