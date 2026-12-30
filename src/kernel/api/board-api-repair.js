@@ -503,7 +503,11 @@ class BoardApiRepairService {
         }
         this.#host.markRemoteChoicesDirtyIfRemoteActive(id);
       } else {
-        this.#host.addObjectEffect({ objectId: id, data: expectedData, ref: expectedRef }, affectedChunks);
+        const added = this.#host.addObjectEffect(
+          { objectId: id, data: expectedData, ref: expectedRef },
+          affectedChunks,
+        );
+        if (!added) return false;
       }
       boardCore.trash.delete(id);
       return true;

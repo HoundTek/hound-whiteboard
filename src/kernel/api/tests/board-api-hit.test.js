@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { BoardApi } from "../board-api.js";
+import { BoardApiEffectsService } from "../board-api-effects.js";
 import { BoardCore } from "../../board/board-core.js";
 import { createDefaultAomRenderHooks } from "../../board/aom-render-hooks.js";
 import { createDefaultPersistenceAdapter } from "../../board/persistence-adapter.js";
@@ -673,5 +674,62 @@ describe("重做", () => {
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
     expect(api.redo()).toEqual({ redone: false, targetNodeId: null });
+  });
+});
+
+describe("discard 快照完整性与批量删除调和", () => {
+  test("discardActiveObjects 写入的 restoreRef 快照保留完整 id 与 type", async () => {
+    const boardCore = createBoardCore();
+    const api = new BoardApi(boardCore);
+    await createStaticStroke(api, "s1");
+
+    await api.addActiveObjects(["s1"]);
+    api.modifyObject("s1", { position: { x: 120, y: 80 } });
+    api.discardActiveObjects(["s1"]);
+
+    const unchoose = boardCore.operationLog.toArray().find((r) => r.type === "unchoose-object");
+    expect(unchoose).toBeDefined();
+    expect(unchoose.discard).toBe(true);
+    expect(unchoose.payload.restoreRef?.type).toBe("StrokeObject");
+    const stored = boardCore.blobStore.get(unchoose.payload.restoreRef.hash);
+    expect(stored.id).toBe("s1");
+    expect(stored.type).toBe("StrokeObject");
+    expect(stored.position).toEqual({ x: 0, y: 0 });
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+
+    // 删除后撤销应无告警且完整恢复
+    api.deleteObjects(["s1"]);
+    expect(boardCore.trash.has("s1")).toBe(true);
+    api.undo();
+    expect(boardCore.getObjectById("s1")).toBeDefined();
+    expect(boardCore.getObjectById("s1").position).toEqual({ x: 0, y: 0 });
+  });
+
+  test("addObjectEffect 遇缺少 type 的损坏载荷返回 false", () => {
+    const boardCore = createBoardCore();
+    const affectedChunks = new Set();
+    const corrupt = { position: { x: 0, y: 0 }, data: { points: [] } };
+    const ref = boardCore.blobStore.put(corrupt);
+    const service = new BoardApiEffectsService({
+      boardCore,
+      chooseSnapshots: new Map(),
+      pendingObjectCreations: new Set(),
+      resolveBlob: (r) => (r?.hash ? boardCore.blobStore.get(r.hash) : undefined),
+      currentHistoryOperationSet: () => null,
+      markRemoteChoicesDirty: () => {},
+    });
+    const warnings = [];
+    const origWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.join(" "));
+    let ok;
+    try {
+      ok = service.addObjectEffect({ objectId: "bad-1", ref }, affectedChunks);
+    } finally {
+      console.warn = origWarn;
+    }
+    expect(ok).toBe(false);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("bad-1");
+    expect(boardCore.getObjectById("bad-1")).toBeUndefined();
   });
 });

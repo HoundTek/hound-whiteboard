@@ -624,12 +624,7 @@ class BoardApiMutationService {
             // 放弃型闭合标志：对象退出活动层且状态回选择前快照；
             // restore 快照供重放/重做/远端还原（实例的本地还原本路径上方已完成）
             discard: true,
-            restore: {
-              position: snapshot.position,
-              transform: snapshot.transform,
-              property: snapshot.property,
-              data: snapshot.data,
-            },
+            restore: cloneSnapshot(snapshot),
             // 提交边：discard 写回静态图后的实际层位边（实况如何，记录即如何）
             chunks: effectsService.captureLayerEdges(obj.id),
           });

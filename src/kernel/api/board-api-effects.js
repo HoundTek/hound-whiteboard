@@ -345,14 +345,14 @@ class BoardApiEffectsService {
    * 旧记录未携带时回退几何派生——按后到者居上写入相交区块。
    * @param {Object} payload - 增加对象分子载荷
    * @param {Set<import("../chunk/chunk.js").Chunk>} affectedChunks - 受影响区块集合（输出参数）
-   * @returns {void}
+   * @returns {boolean} 是否成功确保对象在板
    * @private
    */
   addObjectEffect(payload, affectedChunks) {
     const boardCore = this.#host.boardCore;
-    if (boardCore.getObjectById(payload.objectId)) return;
+    if (boardCore.getObjectById(payload.objectId)) return true;
     const snapshot = this.#host.resolveBlob(payload.ref);
-    if (!snapshot) return;
+    if (!snapshot) return false;
     let obj;
     try {
       obj = deserialize(snapshot);
@@ -362,17 +362,17 @@ class BoardApiEffectsService {
       console.warn(
         `[board-api] 跳过不可反序列化的增加对象载荷（${String(payload.objectId)}）：${error?.message ?? error}`,
       );
-      return;
+      return false;
     }
     const ref = payload.ref ?? boardCore.blobStore.put(snapshot);
     boardCore.setObjectBlobHash(obj.id, ref.hash);
     boardCore.registerObjectInstance(obj);
     // 不变量：对象在垍即无 trash 条目（重放/重插入自愈僵尸条目）
     boardCore.trash.delete(payload.objectId);
-    if (boardCore.width <= 0 || boardCore.height <= 0) return;
+    if (boardCore.width <= 0 || boardCore.height <= 0) return true;
     this.collectObjectChunks(obj, affectedChunks);
     const rect = getObjectWorldRect(obj);
-    if (!rect) return;
+    if (!rect) return true;
     const covered = ChunkObjectManager.calculateCoveredChunkIdsForRange(
       rect,
       boardCore.width,
@@ -389,7 +389,7 @@ class BoardApiEffectsService {
       this.#applyRecordedLayerEdges(payload.objectId, payload.chunks, affectedChunks);
       // 缝合：此刻在册但记录时刻不在静态图的相交对象（trash 中或会话中），新对象居上
       this.#stitchUnrecordedIntersections(obj, payload.chunks, affectedChunks, "above");
-      return;
+      return true;
     }
     for (const chunkId of covered) {
       const chunk = boardCore.getChunkById(chunkId);
@@ -403,6 +403,7 @@ class BoardApiEffectsService {
         : [];
       chunk.addObject(obj, below, []);
     }
+    return true;
   }
 
   /**
