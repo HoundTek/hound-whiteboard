@@ -2,9 +2,11 @@
 
 import { OperationLog } from "../operation-log.js";
 import { PersistentOperationSet } from "../operation-set.js";
-import { resolveOperationActivation } from "../operation-activation.js";
+import { resolveOperationActivation, resolveUndoableActivation } from "../operation-activation.js";
 import {
   createAddObjectOperation,
+  createDeleteObjectOperation,
+  createModifyObjectOperation,
   createUndoOperation,
   createRedoOperation,
 } from "../operation.js";
@@ -139,5 +141,208 @@ describe("目标操作的 active 判定", () => {
 
     expect(active.get("a/op-1")).toBe(true);
     expect(active.get("a/op-2")).toBe(true);
+  });
+});
+
+describe("擦除分裂并发冲突抑制", () => {
+  test("并发 modify 胜出时抑制落败的擦除 modify 及其 splitFrom 子对象", () => {
+    const log = new OperationLog();
+    let set = new PersistentOperationSet();
+    set = applyAll(log, set, [
+      createAddObjectOperation({
+        id: "a/op-1", source: "a", time: 1, chunkId: "1", objectId: "s1", data: {},
+        sourceWatermark: { a: 1 },
+      }),
+      createModifyObjectOperation({
+        id: "a/op-2", source: "a", time: 10, chunkId: "1", objectId: "s1",
+        properties: ["data"], before: {}, after: {}, sourceWatermark: { a: 2 },
+      }),
+      createAddObjectOperation({
+        id: "a/op-3", source: "a", time: 10, chunkId: "1", objectId: "a/core/1", data: {},
+        splitFrom: { objectId: "s1", recordId: "a/op-2" }, sourceWatermark: { a: 3 },
+      }),
+      createModifyObjectOperation({
+        id: "b/op-1", source: "b", time: 20, chunkId: "1", objectId: "s1",
+        properties: ["position"], before: {}, after: {}, sourceWatermark: { a: 1, b: 1 },
+      }),
+    ]);
+    const active = resolveOperationActivation(set, log);
+    expect(active.get("a/op-2")).toBe(false);
+    expect(active.get("a/op-3")).toBe(false);
+    expect(active.get("b/op-1")).toBe(true);
+  });
+
+  test("因果后继 modify（watermark 含擦除序号）不会抑制 splitFrom 子对象", () => {
+    const log = new OperationLog();
+    let set = new PersistentOperationSet();
+    set = applyAll(log, set, [
+      createAddObjectOperation({
+        id: "a/op-1", source: "a", time: 1, chunkId: "1", objectId: "s1", data: {},
+        sourceWatermark: { a: 1 },
+      }),
+      createModifyObjectOperation({
+        id: "a/op-2", source: "a", time: 10, chunkId: "1", objectId: "s1",
+        properties: ["data"], before: {}, after: {}, sourceWatermark: { a: 2 },
+      }),
+      createAddObjectOperation({
+        id: "a/op-3", source: "a", time: 10, chunkId: "1", objectId: "a/core/1", data: {},
+        splitFrom: { objectId: "s1", recordId: "a/op-2" }, sourceWatermark: { a: 3 },
+      }),
+      createModifyObjectOperation({
+        id: "b/op-1", source: "b", time: 20, chunkId: "1", objectId: "s1",
+        properties: ["position"], before: {}, after: {}, sourceWatermark: { a: 3, b: 1 },
+      }),
+    ]);
+    const active = resolveOperationActivation(set, log);
+    expect(active.get("a/op-2")).toBe(true);
+    expect(active.get("a/op-3")).toBe(true);
+    expect(active.get("b/op-1")).toBe(true);
+  });
+
+  test("并发 delete 无论时间早晚均抑制擦除 modify 及其 splitFrom 子对象", () => {
+    const log = new OperationLog();
+    let set = new PersistentOperationSet();
+    set = applyAll(log, set, [
+      createAddObjectOperation({
+        id: "a/op-1", source: "a", time: 1, chunkId: "1", objectId: "s1", data: {},
+        sourceWatermark: { a: 1 },
+      }),
+      createDeleteObjectOperation({
+        id: "b/op-1", source: "b", time: 5, chunkId: "1", objectId: "s1",
+        data: {}, chunks: [], sourceWatermark: { a: 1, b: 1 },
+      }),
+      createModifyObjectOperation({
+        id: "a/op-2", source: "a", time: 10, chunkId: "1", objectId: "s1",
+        properties: ["data"], before: {}, after: {}, sourceWatermark: { a: 2 },
+      }),
+      createAddObjectOperation({
+        id: "a/op-3", source: "a", time: 10, chunkId: "1", objectId: "a/core/1", data: {},
+        splitFrom: { objectId: "s1", recordId: "a/op-2" }, sourceWatermark: { a: 3 },
+      }),
+    ]);
+    const active = resolveOperationActivation(set, log);
+    expect(active.get("b/op-1")).toBe(true);
+    expect(active.get("a/op-2")).toBe(false);
+    expect(active.get("a/op-3")).toBe(false);
+  });
+
+  test("链式离线分裂与对落败分裂子的后续编辑被传递抑制", () => {
+    const log = new OperationLog();
+    let set = new PersistentOperationSet();
+    set = applyAll(log, set, [
+      createAddObjectOperation({
+        id: "a/op-1", source: "a", time: 1, chunkId: "1", objectId: "s1", data: {},
+        sourceWatermark: { a: 1 },
+      }),
+      createModifyObjectOperation({
+        id: "a/op-2", source: "a", time: 10, chunkId: "1", objectId: "s1",
+        properties: ["data"], before: {}, after: {}, sourceWatermark: { a: 2 },
+      }),
+      createAddObjectOperation({
+        id: "a/op-3", source: "a", time: 10, chunkId: "1", objectId: "a/core/1", data: {},
+        splitFrom: { objectId: "s1", recordId: "a/op-2" }, sourceWatermark: { a: 3 },
+      }),
+      createModifyObjectOperation({
+        id: "a/op-4", source: "a", time: 11, chunkId: "1", objectId: "a/core/1",
+        properties: ["data"], before: {}, after: {}, sourceWatermark: { a: 4 },
+      }),
+      createAddObjectOperation({
+        id: "a/op-5", source: "a", time: 11, chunkId: "1", objectId: "a/core/2", data: {},
+        splitFrom: { objectId: "a/core/1", recordId: "a/op-4" }, sourceWatermark: { a: 5 },
+      }),
+      createDeleteObjectOperation({
+        id: "a/op-6", source: "a", time: 12, chunkId: "1", objectId: "a/core/2",
+        data: {}, chunks: [], sourceWatermark: { a: 6 },
+      }),
+      createModifyObjectOperation({
+        id: "b/op-1", source: "b", time: 20, chunkId: "1", objectId: "s1",
+        properties: ["position"], before: {}, after: {}, sourceWatermark: { a: 1, b: 1 },
+      }),
+    ]);
+    const active = resolveOperationActivation(set, log);
+    expect(active.get("b/op-1")).toBe(true);
+    for (const id of ["a/op-2", "a/op-3", "a/op-4", "a/op-5", "a/op-6"]) {
+      expect(active.get(id)).toBe(false);
+    }
+  });
+
+  test("撤销胜出并发记录后落败擦除与 splitFrom 子对象复活，重做后再次抑制", () => {
+    const log = new OperationLog();
+    let set = new PersistentOperationSet();
+    set = applyAll(log, set, [
+      createAddObjectOperation({
+        id: "a/op-1", source: "a", time: 1, chunkId: "1", objectId: "s1", data: {},
+        sourceWatermark: { a: 1 },
+      }),
+      createModifyObjectOperation({
+        id: "a/op-2", source: "a", time: 10, chunkId: "1", objectId: "s1",
+        properties: ["data"], before: {}, after: {}, sourceWatermark: { a: 2 },
+      }),
+      createAddObjectOperation({
+        id: "a/op-3", source: "a", time: 10, chunkId: "1", objectId: "a/core/1", data: {},
+        splitFrom: { objectId: "s1", recordId: "a/op-2" }, sourceWatermark: { a: 3 },
+      }),
+      createModifyObjectOperation({
+        id: "b/op-1", source: "b", time: 20, chunkId: "1", objectId: "s1",
+        properties: ["position"], before: {}, after: {}, sourceWatermark: { a: 1, b: 1 },
+      }),
+      createUndoOperation({
+        id: "b/op-2", source: "b", time: 30, targetOperationIds: ["b/op-1"],
+        sourceWatermark: { a: 1, b: 2 },
+      }),
+    ]);
+    const afterUndo = resolveOperationActivation(set, log);
+    expect(afterUndo.get("b/op-1")).toBe(false);
+    expect(afterUndo.get("a/op-2")).toBe(true);
+    expect(afterUndo.get("a/op-3")).toBe(true);
+
+    const redoRecord = createRedoOperation({
+      id: "b/op-3", source: "b", time: 40, targetUndoId: "b/op-2",
+      sourceWatermark: { a: 1, b: 3 },
+    });
+    log.append(redoRecord);
+    const afterRedo = resolveOperationActivation(set.add(redoRecord.id), log);
+    expect(afterRedo.get("b/op-1")).toBe(true);
+    expect(afterRedo.get("a/op-2")).toBe(false);
+    expect(afterRedo.get("a/op-3")).toBe(false);
+  });
+
+  test("被并发抑制的擦除与 splitFrom 子对象在 resolveUndoableActivation 中仍可作为撤销目标", () => {
+    const log = new OperationLog();
+    let set = new PersistentOperationSet();
+    set = applyAll(log, set, [
+      createAddObjectOperation({
+        id: "a/op-1", source: "a", time: 1, chunkId: "1", objectId: "s1", data: {},
+        sourceWatermark: { a: 1 },
+      }),
+      createModifyObjectOperation({
+        id: "a/op-2", source: "a", time: 10, chunkId: "1", objectId: "s1",
+        properties: ["data"], before: {}, after: {}, sourceWatermark: { a: 2 },
+      }),
+      createAddObjectOperation({
+        id: "a/op-3", source: "a", time: 10, chunkId: "1", objectId: "a/core/1", data: {},
+        splitFrom: { objectId: "s1", recordId: "a/op-2" }, sourceWatermark: { a: 3 },
+      }),
+      createModifyObjectOperation({
+        id: "b/op-1", source: "b", time: 20, chunkId: "1", objectId: "s1",
+        properties: ["position"], before: {}, after: {}, sourceWatermark: { a: 1, b: 1 },
+      }),
+    ]);
+    const projected = resolveOperationActivation(set, log);
+    const undoable = resolveUndoableActivation(set, log);
+    expect(projected.get("a/op-2")).toBe(false);
+    expect(projected.get("a/op-3")).toBe(false);
+    expect(undoable.get("a/op-2")).toBe(true);
+    expect(undoable.get("a/op-3")).toBe(true);
+
+    // 显式撤销后两者在基线激活表中也转为 false
+    const undoA = createUndoOperation({
+      id: "a/op-4", source: "a", time: 30, targetOperationIds: ["a/op-2", "a/op-3"],
+      sourceWatermark: { a: 4, b: 1 },
+    });
+    log.append(undoA);
+    const afterUndoA = resolveUndoableActivation(set.add(undoA.id), log);
+    expect(afterUndoA.get("a/op-2")).toBe(false);
+    expect(afterUndoA.get("a/op-3")).toBe(false);
   });
 });

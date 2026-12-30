@@ -10,6 +10,7 @@ import {
   createBranchGroupOperation,
   createChooseObjectOperation,
   createDeleteObjectOperation,
+  createModifyObjectOperation,
   createRedoOperation,
   createUndoOperation,
 } from "../../hit/operation.js";
@@ -269,5 +270,92 @@ describe("HistoryProjection", () => {
     expect(changed.stateHash).toBe(full.stateHash);
     expect(changed.getObject("a/1").location).toBe("absent");
     expect(changed.getObject("a/2").location).toBe("objects");
+  });
+
+  test("splitFrom 血缘下并发竞争到达、乱序到达与撤销胜者时增量与全量投影一致", () => {
+    const makeData = (id, x = 0) => ({
+      type: "StrokeObject",
+      id,
+      position: { x, y: 0 },
+      transform: { a: 1, b: 0, c: 0, d: 1 },
+      property: { width: 2 },
+      data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
+    });
+    const rAddS1 = createAddObjectOperation({
+      id: "a/op-1", source: "a", time: 1, parentIds: [], parentId: null,
+      chunkId: "1", objectId: "s1", data: makeData("s1", 0),
+      sourceWatermark: { a: 1 },
+    });
+    const rEraseMod = createModifyObjectOperation({
+      id: "a/op-2", source: "a", time: 10, parentIds: ["a/op-1"], parentId: "a/op-1",
+      chunkId: "1", objectId: "s1", properties: ["data"],
+      before: makeData("s1", 0), after: makeData("s1", 1),
+      sourceWatermark: { a: 2 },
+    });
+    const rSplitAdd = createAddObjectOperation({
+      id: "a/op-3", source: "a", time: 10, parentIds: ["a/op-2"], parentId: "a/op-2",
+      chunkId: "1", objectId: "a/core/1", data: makeData("a/core/1", 5),
+      splitFrom: { objectId: "s1", recordId: "a/op-2" },
+      sourceWatermark: { a: 3 },
+    });
+    const rRivalMod = createModifyObjectOperation({
+      id: "b/op-1", source: "b", time: 20, parentIds: ["a/op-1"], parentId: "a/op-1",
+      chunkId: "1", objectId: "s1", properties: ["position"],
+      before: makeData("s1", 0), after: makeData("s1", 200),
+      sourceWatermark: { a: 1, b: 1 },
+    });
+    const rUndoRival = createUndoOperation({
+      id: "b/op-2", source: "b", time: 30, parentIds: ["b/op-1"], parentId: "b/op-1",
+      targetOperationIds: ["b/op-1"],
+      sourceWatermark: { a: 1, b: 2 },
+    });
+
+    // 1) 并发胜者后到（抑制分裂）-> 撤销胜者（复活分裂）
+    const log1 = new OperationLog();
+    const history1 = new HistoryProjection({ log: log1, width: 800, height: 600 });
+    let s1 = new PersistentOperationSet();
+    for (const r of [rAddS1, rEraseMod, rSplitAdd]) {
+      expect(log1.append(r)).toEqual([]);
+      s1 = s1.add(r.id);
+    }
+    history1.project(s1);
+
+    expect(log1.append(rRivalMod)).toEqual([]);
+    const s2 = s1.add(rRivalMod.id);
+    const incSuppressed = history1.projectChangedObjects({ operationSet: s1 }, s2);
+    const fullSuppressed = new HistoryProjection({ log: log1, width: 800, height: 600 }).project(s2);
+    expect(incSuppressed.stateHash).toBe(fullSuppressed.stateHash);
+    expect(incSuppressed.layerHash).toBe(fullSuppressed.layerHash);
+    expect(incSuppressed.getObject("a/core/1").location).toBe("absent");
+
+    expect(log1.append(rUndoRival)).toEqual([]);
+    const s3 = s2.add(rUndoRival.id);
+    const incRevived = history1.projectChangedObjects({ operationSet: s2 }, s3);
+    const fullRevived = new HistoryProjection({ log: log1, width: 800, height: 600 }).project(s3);
+    expect(incRevived.stateHash).toBe(fullRevived.stateHash);
+    expect(incRevived.layerHash).toBe(fullRevived.layerHash);
+    expect(incRevived.getObject("a/core/1").location).toBe("objects");
+
+    // 2) 操作集视角下 splitAdd 先于 eraseRecord 出现（模拟乱序子集）且并发胜者已在基线
+    const log2 = new OperationLog();
+    const history2 = new HistoryProjection({ log: log2, width: 800, height: 600 });
+    for (const r of [rAddS1, rEraseMod, rSplitAdd, rRivalMod]) {
+      expect(log2.append(r)).toEqual([]);
+    }
+    const t1 = new PersistentOperationSet().add(rAddS1.id).add(rRivalMod.id);
+    history2.project(t1);
+
+    const t2 = t1.add(rSplitAdd.id);
+    const incOutOfOrder1 = history2.projectChangedObjects({ operationSet: t1 }, t2);
+    const fullOutOfOrder1 = new HistoryProjection({ log: log2, width: 800, height: 600 }).project(t2);
+    expect(incOutOfOrder1.stateHash).toBe(fullOutOfOrder1.stateHash);
+    expect(incOutOfOrder1.layerHash).toBe(fullOutOfOrder1.layerHash);
+
+    const t3 = t2.add(rEraseMod.id);
+    const incOutOfOrder2 = history2.projectChangedObjects({ operationSet: t2 }, t3);
+    const fullOutOfOrder2 = new HistoryProjection({ log: log2, width: 800, height: 600 }).project(t3);
+    expect(incOutOfOrder2.stateHash).toBe(fullOutOfOrder2.stateHash);
+    expect(incOutOfOrder2.layerHash).toBe(fullOutOfOrder2.layerHash);
+    expect(incOutOfOrder2.getObject("a/core/1").location).toBe("absent");
   });
 });

@@ -304,6 +304,7 @@ class BoardApiEraseService {
       const modifiedStaticObjects = [];
       const previousWorldRects = new Map();
       const splitRebuilds = [];
+      const splitOriginById = new Map();
       const modifiedInfos = [];
       const logSizeBefore = boardCore.operationLog.size;
       const createdIds = [];
@@ -388,6 +389,7 @@ class BoardApiEraseService {
               }
             }
             splitIds.push(newObjectId);
+            splitOriginById.set(newObjectId, objectId);
             result.created.push(newObjectId);
           }
           splitRebuilds.push({ originId: objectId, splitIds, zSnapshot });
@@ -416,10 +418,11 @@ class BoardApiEraseService {
             ]),
           );
           const committer = boardCore.hitCommitter;
+          const modifyRecordByOrigin = new Map();
           for (const { objectId, beforeErase, zSnapshot, properties } of modifiedInfos) {
             const obj = boardCore.getObjectById(objectId);
             if (!obj) continue;
-            committer.commitModify({
+            const modifyRecord = committer.commitModify({
               chunkId: this.#host.resolveObjectChunkId(objectId),
               objectId,
               properties,
@@ -435,15 +438,21 @@ class BoardApiEraseService {
               },
               supraKey: internalKey,
             });
+            modifyRecordByOrigin.set(objectId, modifyRecord);
           }
           for (const splitId of result.created) {
             const obj = boardCore.getObjectById(splitId);
             if (!obj) continue;
+            const originId = splitOriginById.get(splitId);
+            const originRecord = originId ? modifyRecordByOrigin.get(originId) : null;
             committer.commitAdd({
               chunkId: this.#host.resolveObjectChunkId(splitId),
               objectId: splitId,
               data: obj.serialize(),
               chunks: splitLayerEdges.get(splitId),
+              ...(originId && originRecord
+                ? { splitFrom: { objectId: originId, recordId: originRecord.id } }
+                : {}),
               supraKey: internalKey,
             });
             this.#host.pendingObjectCreations.delete(splitId);
@@ -611,6 +620,7 @@ class BoardApiEraseService {
       const modifiedStaticObjects = [];
       const previousWorldRects = new Map();
       const splitRebuilds = [];
+      const splitOriginById = new Map();
       const modifiedInfos = [];
       const plans = [];
       for (const objectId of candidateIds) {
@@ -721,6 +731,7 @@ class BoardApiEraseService {
                 }
               }
               splitIds.push(newObjectId);
+              splitOriginById.set(newObjectId, objectId);
               result.created.push(newObjectId);
             }
             splitRebuilds.push({ originId: objectId, splitIds, zSnapshot });
@@ -747,10 +758,11 @@ class BoardApiEraseService {
             result.created.map((splitId) => [splitId, this.#host.captureLayerEdges(splitId)]),
           );
           const committer = boardCore.hitCommitter;
+          const modifyRecordByOrigin = new Map();
           for (const { objectId, beforeErase, zSnapshot, properties } of modifiedInfos) {
             const obj = boardCore.getObjectById(objectId);
             if (!obj) continue;
-            committer.commitModify({
+            const modifyRecord = committer.commitModify({
               chunkId: this.#host.resolveObjectChunkId(objectId),
               objectId,
               properties,
@@ -766,15 +778,21 @@ class BoardApiEraseService {
               },
               supraKey,
             });
+            modifyRecordByOrigin.set(objectId, modifyRecord);
           }
           for (const splitId of result.created) {
             const obj = boardCore.getObjectById(splitId);
             if (!obj) continue;
+            const originId = splitOriginById.get(splitId);
+            const originRecord = originId ? modifyRecordByOrigin.get(originId) : null;
             committer.commitAdd({
               chunkId: this.#host.resolveObjectChunkId(splitId),
               objectId: splitId,
               data: obj.serialize(),
               chunks: splitLayerEdges.get(splitId),
+              ...(originId && originRecord
+                ? { splitFrom: { objectId: originId, recordId: originRecord.id } }
+                : {}),
               supraKey,
             });
             this.#host.pendingObjectCreations.delete(splitId);

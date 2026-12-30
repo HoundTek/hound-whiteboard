@@ -278,6 +278,7 @@ class HitCommitter {
    * @param {import("./blob-store.js").ObjectBlobRef} [effect.ref] - 快照内容寻址引用
    * @param {Object} [effect.data] - 对象全量内容（自动写入 BlobStore 并换取薄引用）
    * @param {Array<{chunkId: string, below: Iterable<string>, above: Iterable<string>}>} [effect.chunks] - 提交时刻主体的层位边
+   * @param {{objectId: string, recordId: string}} [effect.splitFrom] - 擦除分裂来源（源对象 id 与对应修改记录 id）
    * @param {string} [effect.supraKey] - 指定进入的超分子 key（缺省独立成录）
    * @param {string} [effect.molId] - 增量式分子 id（创建手势的 endMol 物化携带）
    * @returns {import("./operation.js").OperationRecord} 分子操作记录

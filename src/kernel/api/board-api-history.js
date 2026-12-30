@@ -19,6 +19,7 @@ import { FollowGroupRegistry } from "../hit/follow-group-registry.js";
 import { PersistentOperationSet } from "../hit/operation-set.js";
 import {
   resolveOperationActivation,
+  resolveUndoableActivation,
   resolveUndoRegistry,
 } from "../hit/operation-activation.js";
 import { BoardCore } from "../board/board-core.js";
@@ -596,7 +597,8 @@ class BoardApiHistoryService {
   undoCore(targetNodeId) {
     const boardCore = this.#host.boardCore;
     const operationSet = this.currentHistoryOperationSet();
-    const active = resolveOperationActivation(operationSet, boardCore.operationLog);
+    // 撤销目标按 Undo/Redo 基线判定，不跳过被并发擦除分裂抑制的记录，避免误撤更早操作
+    const active = resolveUndoableActivation(operationSet, boardCore.operationLog);
     const targetId = this.#resolveHistoryUndoTarget(targetNodeId, active);
     if (targetId === null) {
       return { undone: false, targetNodeId: null };

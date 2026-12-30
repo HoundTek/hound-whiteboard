@@ -331,6 +331,7 @@ function _normalizeRestoreSnapshot(snapshot) {
  * @param {import("./blob-store.js").ObjectBlobRef} [fields.ref] - 对象快照内容寻址引用
  * @param {Object} [fields.data] - 对象全量内容（未传 ref 时自动提取薄引用）
  * @param {Array<{chunkId: string, below: Iterable<string>, above: Iterable<string>}>} [fields.chunks] - 提交时刻主体在各覆盖区块的层位边
+ * @param {{objectId: string, recordId: string}} [fields.splitFrom] - 擦除分裂来源（源对象 id 与对应修改记录 id）
  * @returns {OperationRecord} 增加对象操作记录
  */
 function createAddObjectOperation(fields) {
@@ -341,6 +342,17 @@ function createAddObjectOperation(fields) {
     ref,
     ...(fields.chunks !== undefined
       ? { chunks: normalizeLayerEdgeChunks(fields.chunks) }
+      : {}),
+    ...(fields.splitFrom !== undefined
+      ? {
+          splitFrom:
+            fields.splitFrom !== null && typeof fields.splitFrom === "object"
+              ? {
+                  objectId: fields.splitFrom.objectId,
+                  recordId: fields.splitFrom.recordId,
+                }
+              : fields.splitFrom,
+        }
       : {}),
   });
 }
@@ -686,6 +698,18 @@ function _validatePayload(record, errors) {
       requireString("objectId");
       if (!isValidBlobRef(payload.ref)) {
         errors.push("add-object 载荷缺合法 ref");
+      }
+      if (payload.splitFrom !== undefined) {
+        if (
+          payload.splitFrom === null ||
+          typeof payload.splitFrom !== "object" ||
+          Array.isArray(payload.splitFrom) ||
+          typeof payload.splitFrom.objectId !== "string" ||
+          payload.splitFrom.objectId.length === 0 ||
+          parseOperationId(payload.splitFrom.recordId) === null
+        ) {
+          errors.push("add-object 载荷的 splitFrom 必须是合法 {objectId, recordId}");
+        }
       }
       _validateLayerStackSnapshot(payload, errors);
       _validateLayerEdgeChunks(payload.chunks, errors, "add-object");

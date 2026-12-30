@@ -328,11 +328,13 @@ describe("声明式并发冲突与橡皮分裂场景", () => {
         },
         { at: 0.1, source: "b", action: moveObject("s1", 0, 200) },
         { at: 2.5, source: "a", action: custom(({ api }) => api.undo()) },
+        { at: 4.5, source: "b", action: custom(({ api }) => api.undo()) },
       ],
       checkpoints: {
         "a-erased-only": 0.4,
         "after-conflict": 2.0,
         "after-erase-undo": 4.0,
+        "after-b-undo": 6.0,
       },
     });
 
@@ -346,19 +348,27 @@ describe("声明式并发冲突与橡皮分裂场景", () => {
     expect(cChunk1.hasEdge("s1", "cover-l")).toBe(true);
     expectFullMaterializedConvergence(sim, ["a", "c"]);
 
-    // T=2.0: 擦除与移动并发汇合，三端对象数据、层位边与哈希完全一致
+    // T=2.0: 擦除与移动并发汇合，B 的移动时间标记更晚（0.1 > 0），A 的擦除及其分裂段 a/core/1 被抑制
     const atConflict = await sim.runTo("after-conflict");
-    expect(atConflict.a.objectIds).toEqual(["a/core/1", "cover-l", "cover-r", "s1"]);
-    // B 的移动时间标记更晚（0.1 > 0），s1 按 LWW 落到 y=200，分裂段留在原处且在 cover-r 之下
+    expect(atConflict.a.objectIds).toEqual(["cover-l", "cover-r", "s1"]);
     expect(sim.peer("a").boardCore.getObjectById("s1").position.y).toBe(200);
-    expect(sim.peer("b").boardCore.getObjectById("a/core/1")).toBeDefined();
+    expect(sim.peer("a").boardCore.getObjectById("s1").data.points).toHaveLength(9);
+    expect(sim.peer("b").boardCore.getObjectById("a/core/1")).toBeUndefined();
     expectFullMaterializedConvergence(sim, ["a", "b", "c"]);
 
-    // T=4.0: A 撤销整次擦除超分子后，分裂段 a/core/1 从三端全部消失，B 的移动结果保留，三端依然一致
+    // T=4.0: A 的 undo() 按 Undo/Redo 基线正确撤销自己被抑制的擦除超分子，不误撤 cover-r，B 的移动结果保留
     const afterUndo = await sim.runTo("after-erase-undo");
     expect(afterUndo.a.objectIds).toEqual(["cover-l", "cover-r", "s1"]);
     expect(sim.peer("c").boardCore.getObjectById("a/core/1")).toBeUndefined();
     expect(sim.peer("c").boardCore.getObjectById("s1").position.y).toBe(200);
+    expectFullMaterializedConvergence(sim, ["a", "b", "c"]);
+
+    // T=6.0: B 也撤销自己的移动后，A 已经撤过的擦除与分裂段 a/core/1 不会复活，s1 回到原位且完整保留 9 个点
+    const afterBUndo = await sim.runTo("after-b-undo");
+    expect(afterBUndo.a.objectIds).toEqual(["cover-l", "cover-r", "s1"]);
+    expect(sim.peer("c").boardCore.getObjectById("a/core/1")).toBeUndefined();
+    expect(sim.peer("c").boardCore.getObjectById("s1").position.y).toBe(0);
+    expect(sim.peer("c").boardCore.getObjectById("s1").data.points).toHaveLength(9);
     expectFullMaterializedConvergence(sim, ["a", "b", "c"]);
   });
 
@@ -398,22 +408,158 @@ describe("声明式并发冲突与橡皮分裂场景", () => {
 
     const sim = await eraseVsDelete.start();
 
-    // T=2.0: 并发擦除 + 删除汇合后，s1 在 trash（不能同时存在于活体），分裂段 a/core/1 仍在活体
+    // T=2.0: 并发擦除 + 删除汇合后，s1 在 trash，落败擦除的分裂段 a/core/1 被抑制（不留幽灵残段）
     const atConflict = await sim.runTo("after-delete-conflict");
-    expect(atConflict.a.objectIds).toEqual(["a/core/1"]);
-    expect(atConflict.b.objectIds).toEqual(["a/core/1"]);
-    expect(atConflict.c.objectIds).toEqual(["a/core/1"]);
+    expect(atConflict.a.objectIds).toEqual([]);
+    expect(atConflict.b.objectIds).toEqual([]);
+    expect(atConflict.c.objectIds).toEqual([]);
     for (const id of ["a", "b", "c"]) {
       expect(sim.peer(id).boardCore.trash.has("s1")).toBe(true);
     }
     expectFullMaterializedConvergence(sim, ["a", "b", "c"]);
 
-    // T=4.5: B 撤销删除复活 s1 后，三端均从 trash 移除 s1 并恢复为被擦短后的左段，与分裂段共存且全量收敛
+    // T=4.5: B 撤销删除复活 s1 后，A 的擦除与分裂段 a/core/1 一并复活且三端全量收敛
     const afterRevive = await sim.runTo("after-revive");
     expect(afterRevive.a.objectIds).toEqual(["a/core/1", "s1"]);
     for (const id of ["a", "b", "c"]) {
       expect(sim.peer(id).boardCore.trash.has("s1")).toBe(false);
       // 复活后 s1 应反映 A 的擦除切割（不再是 9 个原始点）
+      expect(
+        sim.peer(id).boardCore.getObjectById("s1").data.points.length,
+      ).toBeLessThan(9);
+    }
+    expectFullMaterializedConvergence(sim, ["a", "b", "c"]);
+  });
+
+  test("场景 6c：离线并发双向擦除同一对象（零双胞胎），撤销胜者后败者擦除与分裂段完整复活", async () => {
+    const eraseVsErase = defineSyncScenario({
+      peers: ["a", "b", "c"],
+      latency: {
+        a: { b: 1.0, c: 0.2 },
+        b: { a: 1.0, c: 1.2 },
+        c: { a: 0.3, b: 0.3 },
+      },
+      setup: [["a", drawLongHorizontal("s1", 100)]],
+      timeline: [
+        {
+          at: 0,
+          source: "a",
+          action: atomicErase([
+            { x: 25, y: 95 },
+            { x: 25, y: 105 },
+          ]),
+        },
+        {
+          at: 0.1,
+          source: "b",
+          action: atomicErase([
+            { x: 55, y: 95 },
+            { x: 55, y: 105 },
+          ]),
+        },
+        { at: 2.5, source: "b", action: custom(({ api }) => api.undo()) },
+      ],
+      checkpoints: {
+        "after-conflict": 2.0,
+        "after-undo-winner": 4.5,
+      },
+    });
+
+    const sim = await eraseVsErase.start();
+
+    // T=2.0: 胜者 B（0.1 > 0）的切割与分裂段 b/core/1 存活；败者 A 的分裂段 a/core/1 被抑制
+    const atConflict = await sim.runTo("after-conflict");
+    expect(atConflict.a.objectIds).toEqual(["b/core/1", "s1"]);
+    expect(atConflict.b.objectIds).toEqual(["b/core/1", "s1"]);
+    expect(atConflict.c.objectIds).toEqual(["b/core/1", "s1"]);
+    expectFullMaterializedConvergence(sim, ["a", "b", "c"]);
+
+    // T=4.5: B 撤销胜者擦除后，A 的切割与分裂段 a/core/1 在三端复活且全量收敛
+    const afterUndo = await sim.runTo("after-undo-winner");
+    expect(afterUndo.a.objectIds).toEqual(["a/core/1", "s1"]);
+    expect(afterUndo.b.objectIds).toEqual(["a/core/1", "s1"]);
+    expect(afterUndo.c.objectIds).toEqual(["a/core/1", "s1"]);
+    expectFullMaterializedConvergence(sim, ["a", "b", "c"]);
+  });
+
+  test("场景 6d：在线因果擦除后移动同一对象，分裂段完好保留不被误抑制", async () => {
+    const causalEraseThenMove = defineSyncScenario({
+      peers: ["a", "b", "c"],
+      latency: {
+        a: { b: 0.2, c: 0.2 },
+        b: { a: 0.2, c: 0.2 },
+        c: { a: 0.2, b: 0.2 },
+      },
+      setup: [["a", drawLongHorizontal("s1", 100)]],
+      timeline: [
+        {
+          at: 0,
+          source: "a",
+          action: atomicErase([
+            { x: 45, y: 95 },
+            { x: 45, y: 105 },
+          ]),
+        },
+        { at: 1.0, source: "b", action: moveObject("s1", 0, 200) },
+      ],
+      checkpoints: {
+        converged: 2.0,
+      },
+    });
+
+    const sim = await causalEraseThenMove.start();
+    const end = await sim.runTo("converged");
+    expect(end.a.objectIds).toEqual(["a/core/1", "s1"]);
+    expect(sim.peer("a").boardCore.getObjectById("s1").position.y).toBe(200);
+    expect(sim.peer("a").boardCore.getObjectById("a/core/1")).toBeDefined();
+    expectFullMaterializedConvergence(sim, ["a", "b", "c"]);
+  });
+
+  test("场景 6e：并发删除时间早于并发擦除时仍抑制分裂段，撤销删除后擦除与分裂段共同复活", async () => {
+    const deleteBeforeErase = defineSyncScenario({
+      peers: ["a", "b", "c"],
+      latency: {
+        a: { b: 1.0, c: 0.2 },
+        b: { a: 1.0, c: 1.4 },
+        c: { a: 0.3, b: 0.3 },
+      },
+      setup: [["a", drawLongHorizontal("s1", 100)]],
+      timeline: [
+        {
+          at: 0,
+          source: "b",
+          action: custom(({ api }) => api.deleteObjects(["s1"])),
+        },
+        {
+          at: 0.1,
+          source: "a",
+          action: atomicErase([
+            { x: 45, y: 95 },
+            { x: 45, y: 105 },
+          ]),
+        },
+        { at: 2.5, source: "b", action: custom(({ api }) => api.undo()) },
+      ],
+      checkpoints: {
+        "after-conflict": 2.0,
+        "after-revive": 4.5,
+      },
+    });
+
+    const sim = await deleteBeforeErase.start();
+    const atConflict = await sim.runTo("after-conflict");
+    expect(atConflict.a.objectIds).toEqual([]);
+    expect(atConflict.b.objectIds).toEqual([]);
+    expect(atConflict.c.objectIds).toEqual([]);
+    for (const id of ["a", "b", "c"]) {
+      expect(sim.peer(id).boardCore.trash.has("s1")).toBe(true);
+    }
+    expectFullMaterializedConvergence(sim, ["a", "b", "c"]);
+
+    const afterRevive = await sim.runTo("after-revive");
+    expect(afterRevive.a.objectIds).toEqual(["a/core/1", "s1"]);
+    for (const id of ["a", "b", "c"]) {
+      expect(sim.peer(id).boardCore.trash.has("s1")).toBe(false);
       expect(
         sim.peer(id).boardCore.getObjectById("s1").data.points.length,
       ).toBeLessThan(9);

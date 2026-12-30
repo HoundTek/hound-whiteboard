@@ -92,6 +92,20 @@ class HistoryProjection {
   #pendingReindexedIds = new Set();
 
   /**
+   * 源对象 id 到其擦除分裂子对象 id 集合的索引
+   * @type {Map<string, Set<string>>}
+   * @private
+   */
+  #splitsByOrigin = new Map();
+
+  /**
+   * 擦除分裂子对象 id 到其源对象 id 的索引
+   * @type {Map<string, string>}
+   * @private
+   */
+  #splitOriginOf = new Map();
+
+  /**
    * operationSetRoot 到投影分析的缓存
    * @type {Map<string, {projection: DerivedBoardProjection, workBySource: Map<string, Object[]>}>}
    * @private
@@ -163,6 +177,8 @@ class HistoryProjection {
     ) {
       return this.#analysisFor(incomingSet).projection;
     }
+    const expandedObjectIds = this.#expandSplitLineage(objectIds);
+    for (const id of expandedObjectIds) objectIds.add(id);
     const stateObjectIds = new Set(objectIds);
     this.#includeLayerDependencies(objectIds, baseAnalysis.projection, incomingRecords, baseAnalysis.spatialIndex);
     onLayerObjects?.(objectIds);
@@ -293,16 +309,16 @@ class HistoryProjection {
     const added = [];
     const remaining = [];
     let needsRemaining = false;
+    const seenIds = new Set();
     for (const objectId of objectIds) {
-      let baseEvents = new PersistentOperationSet();
-      let incomingEvents = new PersistentOperationSet();
-      for (const id of this.#byObject.get(objectId) ?? []) {
-        if (baseSet.has(id)) baseEvents = baseEvents.add(id);
-        if (incomingSet.has(id)) incomingEvents = incomingEvents.add(id);
-      }
+      const baseEvents = this.#eventsForObjectLineage(objectId, baseSet);
+      const incomingEvents = this.#eventsForObjectLineage(objectId, incomingSet);
       const baseActive = resolveOperationActivation(baseEvents, this.#log, baseWorkBySource);
       const incomingActive = resolveOperationActivation(incomingEvents, this.#log, workBySource);
+      const ownIds = this.#byObject.get(objectId);
       for (const id of incomingEvents.ids()) {
+        if (seenIds.has(id) || !ownIds?.has(id)) continue;
+        seenIds.add(id);
         const record = this.#log.get(id);
         if (!record) continue;
         if (latestRestore !== null && compareRecords(record, latestRestore) <= 0) continue;
@@ -424,6 +440,60 @@ class HistoryProjection {
   }
 
   /**
+   * 展开对象集合的擦除分裂血缘连通分量（源对象 ↔ 分裂子对象）
+   * @param {Iterable<string>} seedObjectIds - 初始对象 id 集合
+   * @returns {Set<string>} 包含全部相关源对象与分裂子对象的集合
+   * @private
+   */
+  #expandSplitLineage(seedObjectIds) {
+    const visited = new Set();
+    const queue = [];
+    for (const id of seedObjectIds) {
+      if (visited.has(id)) continue;
+      visited.add(id);
+      if (this.#splitsByOrigin.has(id) || this.#splitOriginOf.has(id)) {
+        queue.push(id);
+      }
+    }
+    while (queue.length > 0) {
+      const current = queue.pop();
+      const parentId = this.#splitOriginOf.get(current);
+      if (parentId !== undefined && !visited.has(parentId)) {
+        visited.add(parentId);
+        queue.push(parentId);
+      }
+      const children = this.#splitsByOrigin.get(current);
+      if (children) {
+        for (const childId of children) {
+          if (!visited.has(childId)) {
+            visited.add(childId);
+            queue.push(childId);
+          }
+        }
+      }
+    }
+    return visited;
+  }
+
+  /**
+   * 收集对象及其擦除分裂血缘在指定操作集中的全部事件
+   * @param {string} objectId - 对象 id
+   * @param {PersistentOperationSet} operationSet - 操作集合
+   * @returns {PersistentOperationSet} 血缘事件集合
+   * @private
+   */
+  #eventsForObjectLineage(objectId, operationSet) {
+    const lineage = this.#expandSplitLineage([objectId]);
+    let events = new PersistentOperationSet();
+    for (const memberId of lineage) {
+      for (const id of this.#byObject.get(memberId) ?? []) {
+        if (operationSet.has(id)) events = events.add(id);
+      }
+    }
+    return events;
+  }
+
+  /**
    * 计算单个对象的最终投影
    * @param {string} objectId - 对象 id
    * @param {PersistentOperationSet} operationSet - 操作集合
@@ -433,12 +503,10 @@ class HistoryProjection {
    * @private
    */
   #analysisForObject(objectId, operationSet, workBySource, latestRestore = null) {
-    let events = new PersistentOperationSet();
-    for (const id of this.#byObject.get(objectId) ?? []) {
-      if (operationSet.has(id)) events = events.add(id);
-    }
+    const events = this.#eventsForObjectLineage(objectId, operationSet);
     const active = resolveOperationActivation(events, this.#log, workBySource);
-    const records = events.ids()
+    const records = [...(this.#byObject.get(objectId) ?? [])]
+      .filter((id) => operationSet.has(id))
       .map((id) => this.#log.get(id))
       .filter(Boolean)
       .filter((record) => WHITEBOARD_OPERATION_TYPES.includes(record.type) && active.get(record.id) === true)
@@ -546,6 +614,19 @@ class HistoryProjection {
       const ids = this.#byChunk.get(chunkId) ?? new Set();
       ids.add(record.id);
       this.#byChunk.set(chunkId, ids);
+    }
+    if (record.type === OPERATION_TYPES.ADD_OBJECT && record.payload?.splitFrom) {
+      const { objectId: originId, recordId: eraseRecordId } = record.payload.splitFrom;
+      const splitId = record.payload.objectId;
+      if (typeof originId === "string" && typeof splitId === "string") {
+        const children = this.#splitsByOrigin.get(originId) ?? new Set();
+        children.add(splitId);
+        this.#splitsByOrigin.set(originId, children);
+        this.#splitOriginOf.set(splitId, originId);
+      }
+      if (typeof eraseRecordId === "string" && !this.#log.has(eraseRecordId)) {
+        this.#addWaitingRecord(this.#waitingForOperation, eraseRecordId, record.id);
+      }
     }
     this.#reindexWaiting(this.#waitingForOperation, record.id, reindexedIds, true);
     const supraId = record.type === OPERATION_TYPES.CLOSE_SUPRA
