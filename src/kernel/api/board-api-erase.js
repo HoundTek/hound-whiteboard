@@ -404,49 +404,51 @@ class BoardApiEraseService {
           }
         }
 
-        if (result.deleted.length > 0) {
-          this.#host.deleteObjects(result.deleted, { supraKey: internalKey });
-        }
+        this.#host.runBatchedCommit(() => {
+          if (result.deleted.length > 0) {
+            this.#host.deleteObjects(result.deleted, { supraKey: internalKey });
+          }
 
-        const splitLayerEdges = new Map(
-          result.created.map((splitId) => [
-            splitId,
-            this.#host.captureLayerEdges(splitId),
-          ]),
-        );
-        const committer = boardCore.hitCommitter;
-        for (const { objectId, beforeErase, zSnapshot, properties } of modifiedInfos) {
-          const obj = boardCore.getObjectById(objectId);
-          if (!obj) continue;
-          committer.commitModify({
-            chunkId: this.#host.resolveObjectChunkId(objectId),
-            objectId,
-            properties,
-            before: beforeErase,
-            after: obj.serialize(),
-            chunks: {
-              before: zSnapshot.chunks.map((entry) => ({
-                chunkId: String(entry.chunk.id),
-                below: [...entry.in],
-                above: [...entry.out],
-              })),
-              after: this.#host.captureLayerEdges(objectId),
-            },
-            supraKey: internalKey,
-          });
-        }
-        for (const splitId of result.created) {
-          const obj = boardCore.getObjectById(splitId);
-          if (!obj) continue;
-          committer.commitAdd({
-            chunkId: this.#host.resolveObjectChunkId(splitId),
-            objectId: splitId,
-            data: obj.serialize(),
-            chunks: splitLayerEdges.get(splitId),
-            supraKey: internalKey,
-          });
-          this.#host.pendingObjectCreations.delete(splitId);
-        }
+          const splitLayerEdges = new Map(
+            result.created.map((splitId) => [
+              splitId,
+              this.#host.captureLayerEdges(splitId),
+            ]),
+          );
+          const committer = boardCore.hitCommitter;
+          for (const { objectId, beforeErase, zSnapshot, properties } of modifiedInfos) {
+            const obj = boardCore.getObjectById(objectId);
+            if (!obj) continue;
+            committer.commitModify({
+              chunkId: this.#host.resolveObjectChunkId(objectId),
+              objectId,
+              properties,
+              before: beforeErase,
+              after: obj.serialize(),
+              chunks: {
+                before: zSnapshot.chunks.map((entry) => ({
+                  chunkId: String(entry.chunk.id),
+                  below: [...entry.in],
+                  above: [...entry.out],
+                })),
+                after: this.#host.captureLayerEdges(objectId),
+              },
+              supraKey: internalKey,
+            });
+          }
+          for (const splitId of result.created) {
+            const obj = boardCore.getObjectById(splitId);
+            if (!obj) continue;
+            committer.commitAdd({
+              chunkId: this.#host.resolveObjectChunkId(splitId),
+              objectId: splitId,
+              data: obj.serialize(),
+              chunks: splitLayerEdges.get(splitId),
+              supraKey: internalKey,
+            });
+            this.#host.pendingObjectCreations.delete(splitId);
+          }
+        });
 
         this.#host.refreshMaterializedProjection({
           objectIds: [
@@ -734,48 +736,50 @@ class BoardApiEraseService {
           }
         }
 
-        if (result.deleted.length > 0) {
-          this.#host.deleteObjects(result.deleted, { supraKey });
-        }
+        this.#host.runBatchedCommit(() => {
+          if (result.deleted.length > 0) {
+            this.#host.deleteObjects(result.deleted, { supraKey });
+          }
 
-        // 层位边重建完毕，先锁定分裂段层位边再物化记录：
-        // 避免 commitModify 触发的投影调和把尚未 commitAdd 的分裂段提前洗掉
-        const splitLayerEdges = new Map(
-          result.created.map((splitId) => [splitId, this.#host.captureLayerEdges(splitId)]),
-        );
-        const committer = boardCore.hitCommitter;
-        for (const { objectId, beforeErase, zSnapshot, properties } of modifiedInfos) {
-          const obj = boardCore.getObjectById(objectId);
-          if (!obj) continue;
-          committer.commitModify({
-            chunkId: this.#host.resolveObjectChunkId(objectId),
-            objectId,
-            properties,
-            before: beforeErase,
-            after: obj.serialize(),
-            chunks: {
-              before: zSnapshot.chunks.map((entry) => ({
-                chunkId: String(entry.chunk.id),
-                below: [...entry.in],
-                above: [...entry.out],
-              })),
-              after: this.#host.captureLayerEdges(objectId),
-            },
-            supraKey,
-          });
-        }
-        for (const splitId of result.created) {
-          const obj = boardCore.getObjectById(splitId);
-          if (!obj) continue;
-          committer.commitAdd({
-            chunkId: this.#host.resolveObjectChunkId(splitId),
-            objectId: splitId,
-            data: obj.serialize(),
-            chunks: splitLayerEdges.get(splitId),
-            supraKey,
-          });
-          this.#host.pendingObjectCreations.delete(splitId);
-        }
+          // 层位边重建完毕，先锁定分裂段层位边再物化记录：
+          // 避免 commitModify 触发的投影调和把尚未 commitAdd 的分裂段提前洗掉
+          const splitLayerEdges = new Map(
+            result.created.map((splitId) => [splitId, this.#host.captureLayerEdges(splitId)]),
+          );
+          const committer = boardCore.hitCommitter;
+          for (const { objectId, beforeErase, zSnapshot, properties } of modifiedInfos) {
+            const obj = boardCore.getObjectById(objectId);
+            if (!obj) continue;
+            committer.commitModify({
+              chunkId: this.#host.resolveObjectChunkId(objectId),
+              objectId,
+              properties,
+              before: beforeErase,
+              after: obj.serialize(),
+              chunks: {
+                before: zSnapshot.chunks.map((entry) => ({
+                  chunkId: String(entry.chunk.id),
+                  below: [...entry.in],
+                  above: [...entry.out],
+                })),
+                after: this.#host.captureLayerEdges(objectId),
+              },
+              supraKey,
+            });
+          }
+          for (const splitId of result.created) {
+            const obj = boardCore.getObjectById(splitId);
+            if (!obj) continue;
+            committer.commitAdd({
+              chunkId: this.#host.resolveObjectChunkId(splitId),
+              objectId: splitId,
+              data: obj.serialize(),
+              chunks: splitLayerEdges.get(splitId),
+              supraKey,
+            });
+            this.#host.pendingObjectCreations.delete(splitId);
+          }
+        });
 
         this.#host.refreshMaterializedProjection({
           objectIds: [...new Set([...result.modified, ...result.created, ...result.deleted])],

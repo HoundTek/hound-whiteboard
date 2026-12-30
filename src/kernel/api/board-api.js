@@ -216,6 +216,7 @@ class BoardApi {
       },
       assertWriteAllowed,
       commitObjects: (...args) => this.commitObjects(...args),
+      runBatchedCommit: (fn) => this.#historyService.runBatchedCommit(fn),
       refreshMaterializedProjection: (opts) =>
         this.refreshMaterializedProjection(opts),
     });
@@ -226,6 +227,7 @@ class BoardApi {
         pendingObjectCreations: this.#pendingObjectCreations,
         assertWriteAllowed,
         beginInternalSupra: () => this.#moleculeService.beginInternalSupra(),
+        runBatchedCommit: (fn) => this.#historyService.runBatchedCommit(fn),
         collectHitObjects: (...args) =>
           this.#queryService.collectHitObjects(...args),
         applyObjectPatch: (...args) =>

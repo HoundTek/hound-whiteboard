@@ -732,4 +732,45 @@ describe("discard 快照完整性与批量删除调和", () => {
     expect(warnings[0]).toContain("bad-1");
     expect(boardCore.getObjectById("bad-1")).toBeUndefined();
   });
+
+  test("批量删除多个对象（含经历过 discard 的对象）不会中途复活对象或产生告警", async () => {
+    const boardCore = createBoardCore();
+    const api = new BoardApi(boardCore);
+    const ids = ["s1", "s2", "s3", "s4", "s5"];
+    for (let i = 0; i < ids.length; i += 1) {
+      await createStaticStroke(
+        api,
+        ids[i],
+        horizontalPoints().map((p) => ({ x: p.x, y: p.y + i * 30 })),
+      );
+    }
+    // 模拟 s1 与 s3 经历选择 -> 修改 -> 放弃修改
+    await api.addActiveObjects(["s1", "s3"]);
+    api.modifyObject("s1", { position: { x: 50, y: 50 } });
+    api.modifyObject("s3", { position: { x: 80, y: 20 } });
+    api.discardActiveObjects(["s1", "s3"]);
+
+    const warnSpy = [];
+    const origWarn = console.warn;
+    console.warn = (...args) => warnSpy.push(args.join(" "));
+    try {
+      api.deleteObjects(ids);
+    } finally {
+      console.warn = origWarn;
+    }
+
+    expect(warnSpy).toEqual([]);
+    for (const id of ids) {
+      expect(boardCore.getObjectById(id)).toBeUndefined();
+      expect(boardCore.trash.has(id)).toBe(true);
+    }
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+
+    api.undo();
+    for (const id of ids) {
+      expect(boardCore.getObjectById(id)).toBeDefined();
+      expect(boardCore.trash.has(id)).toBe(false);
+    }
+    expect(api.queryStateHash()).toBe(api.queryDerivedStateHash());
+  });
 });

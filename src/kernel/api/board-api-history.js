@@ -57,11 +57,44 @@ class BoardApiHistoryService {
   #previewBoardCore = null;
 
   /**
+   * 本地批量提交的投影调和挂起深度
+   * @type {number}
+   * @private
+   */
+  #batchReconcileDepth = 0;
+
+  /**
+   * 批量提交期间是否累计了待执行的投影调和
+   * @type {boolean}
+   * @private
+   */
+  #pendingBatchReconcile = false;
+
+  /**
    * @param {Object} host - BoardApi 宿主原语适配器
    */
   constructor(host) {
     this.#host = host;
     this.#lastHistoryViewSignature = this.currentHistoryViewSignature();
+  }
+
+  /**
+   * 在批量提交作用域内执行同步回调，将多条记录触发的投影自愈合并到最外层结束时执行一次
+   * @template T
+   * @param {() => T} fn - 同步提交回调
+   * @returns {T} 回调返回值
+   */
+  runBatchedCommit(fn) {
+    this.#batchReconcileDepth += 1;
+    try {
+      return fn();
+    } finally {
+      this.#batchReconcileDepth -= 1;
+      if (this.#batchReconcileDepth === 0 && this.#pendingBatchReconcile) {
+        this.#pendingBatchReconcile = false;
+        this.#host.repairService.reconcileStateFromProjection({ allowOpenMols: true });
+      }
+    }
   }
 
   /**
@@ -754,7 +787,11 @@ class BoardApiHistoryService {
       boardCore.deleteObjectBlobHash(record.payload.objectId);
     }
     this.#host.effectsService.applyActivityRecord(record);
-    this.#host.repairService.reconcileStateFromProjection({ allowOpenMols: true });
+    if (this.#batchReconcileDepth > 0) {
+      this.#pendingBatchReconcile = true;
+    } else {
+      this.#host.repairService.reconcileStateFromProjection({ allowOpenMols: true });
+    }
     if (
       groupChanged ||
       record.type === OPERATION_TYPES.MERGE_VERSION ||

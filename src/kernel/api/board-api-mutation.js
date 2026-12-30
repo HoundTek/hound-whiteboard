@@ -319,25 +319,27 @@ class BoardApiMutationService {
         ? this.#host.moleculeService.beginInternalSupra()
         : null;
     const supraKey = options.supraKey ?? internalKey;
-    try {
-      for (const objectId of ids) {
-        const chunkId = chunkIds.get(objectId);
-        const payload = deletePayloads.get(objectId);
-        if (chunkId && payload) {
-          committer.commitDelete({
-            chunkId,
-            objectId,
-            data: payload.data,
-            chunks: payload.chunks,
-            supraKey,
-          });
+    this.#host.runBatchedCommit(() => {
+      try {
+        for (const objectId of ids) {
+          const chunkId = chunkIds.get(objectId);
+          const payload = deletePayloads.get(objectId);
+          if (chunkId && payload) {
+            committer.commitDelete({
+              chunkId,
+              objectId,
+              data: payload.data,
+              chunks: payload.chunks,
+              supraKey,
+            });
+          }
+        }
+      } finally {
+        if (internalKey !== null) {
+          committer.endSupra(internalKey);
         }
       }
-    } finally {
-      if (internalKey !== null) {
-        committer.endSupra(internalKey);
-      }
-    }
+    });
 
     if (
       affectedChunks.size > 0 &&
@@ -408,58 +410,60 @@ class BoardApiMutationService {
         ? this.#host.moleculeService.beginInternalSupra()
         : null;
     const supraKey = options.supraKey ?? internalKey;
-    try {
-      for (const obj of committable) {
-        const chunkId = effectsService.resolveObjectChunkId(obj.id);
-        const after = obj.serialize();
-        // apply 已把全部提交对象的层位边写入静态图：逐对象捕获提交后的实际边
-        //（同批对象的相互关系已就位），重放/远端凭记录边应用，不经本地重算
-        const chunks = effectsService.captureLayerEdges(obj.id);
-        if (wasStatic.get(obj.id)) {
-          const before = beforeSnapshots.get(obj.id);
-          if (before === undefined) {
-            throw new Error(`对象 ${obj.id} 缺选择前快照`);
-          }
-          const properties = this.diffProperties(before, after);
-          // 无实际差异时不产生修改分子；层位变化由 choose/unchoose 记录的层位边承载
-          // 已被 endMol 物化覆盖（已物化水位）的对象不重复产生修改分子，只产取消选择分子
-          if (properties.length > 0 && !this.#host.materializedMarks.has(obj.id)) {
-            committer.commitModify({
+    this.#host.runBatchedCommit(() => {
+      try {
+        for (const obj of committable) {
+          const chunkId = effectsService.resolveObjectChunkId(obj.id);
+          const after = obj.serialize();
+          // apply 已把全部提交对象的层位边写入静态图：逐对象捕获提交后的实际边
+          //（同批对象的相互关系已就位），重放/远端凭记录边应用，不经本地重算
+          const chunks = effectsService.captureLayerEdges(obj.id);
+          if (wasStatic.get(obj.id)) {
+            const before = beforeSnapshots.get(obj.id);
+            if (before === undefined) {
+              throw new Error(`对象 ${obj.id} 缺选择前快照`);
+            }
+            const properties = this.diffProperties(before, after);
+            // 无实际差异时不产生修改分子；层位变化由 choose/unchoose 记录的层位边承载
+            // 已被 endMol 物化覆盖（已物化水位）的对象不重复产生修改分子，只产取消选择分子
+            if (properties.length > 0 && !this.#host.materializedMarks.has(obj.id)) {
+              committer.commitModify({
+                chunkId,
+                objectId: obj.id,
+                properties,
+                before,
+                after,
+                supraKey,
+              });
+            }
+            committer.commitUnchoose({
               chunkId,
               objectId: obj.id,
-              properties,
-              before,
-              after,
+              supraKey,
+              choice: choiceOfObject.get(obj.id),
+              chunks,
+            });
+            this.#host.chooseSnapshots.delete(obj.id);
+            this.#host.materializedMarks.delete(obj.id);
+          } else {
+            // 已被 endMol 物化覆盖（已物化水位）的创建不重复产生增加对象分子
+            if (this.#host.materializedMarks.has(obj.id)) continue;
+            committer.commitAdd({
+              chunkId,
+              objectId: obj.id,
+              data: after,
+              chunks,
               supraKey,
             });
+            this.#host.pendingObjectCreations.delete(obj.id);
           }
-          committer.commitUnchoose({
-            chunkId,
-            objectId: obj.id,
-            supraKey,
-            choice: choiceOfObject.get(obj.id),
-            chunks,
-          });
-          this.#host.chooseSnapshots.delete(obj.id);
-          this.#host.materializedMarks.delete(obj.id);
-        } else {
-          // 已被 endMol 物化覆盖（已物化水位）的创建不重复产生增加对象分子
-          if (this.#host.materializedMarks.has(obj.id)) continue;
-          committer.commitAdd({
-            chunkId,
-            objectId: obj.id,
-            data: after,
-            chunks,
-            supraKey,
-          });
-          this.#host.pendingObjectCreations.delete(obj.id);
+        }
+      } finally {
+        if (internalKey !== null) {
+          committer.endSupra(internalKey);
         }
       }
-    } finally {
-      if (internalKey !== null) {
-        committer.endSupra(internalKey);
-      }
-    }
+    });
     this.#host.refreshMaterializedProjection({
       objectIds: committable.map((obj) => obj.id),
       chunkIds: [...touchedChunks].map((chunk) => chunk.id),
@@ -603,40 +607,42 @@ class BoardApiMutationService {
         ? this.#host.moleculeService.beginInternalSupra()
         : null;
     const supraKey = options.supraKey ?? internalKey;
-    try {
-      for (const obj of discardable) {
-        // 放弃更改仅在对象确经选择时产生取消选择分子
-        if (this.#host.chooseSnapshots.has(obj.id)) {
-          // 用选择前快照还原实例（choose→modify→discard 链的整体回滚），
-          // 否则实例已携带的修改会随失活回到静态层，污染静态图
-          const snapshot = this.#host.chooseSnapshots.get(obj.id);
-          this.applyObjectPatch(obj, {
-            position: snapshot.position,
-            transform: snapshot.transform,
-            property: snapshot.property,
-            data: snapshot.data,
-          });
-          committer.commitUnchoose({
-            chunkId: effectsService.resolveObjectChunkId(obj.id),
-            objectId: obj.id,
-            supraKey,
-            choice: choiceOfObject.get(obj.id),
-            // 放弃型闭合标志：对象退出活动层且状态回选择前快照；
-            // restore 快照供重放/重做/远端还原（实例的本地还原本路径上方已完成）
-            discard: true,
-            restore: cloneSnapshot(snapshot),
-            // 提交边：discard 写回静态图后的实际层位边（实况如何，记录即如何）
-            chunks: effectsService.captureLayerEdges(obj.id),
-          });
-          this.#host.chooseSnapshots.delete(obj.id);
-          this.#host.materializedMarks.delete(obj.id);
+    this.#host.runBatchedCommit(() => {
+      try {
+        for (const obj of discardable) {
+          // 放弃更改仅在对象确经选择时产生取消选择分子
+          if (this.#host.chooseSnapshots.has(obj.id)) {
+            // 用选择前快照还原实例（choose→modify→discard 链的整体回滚），
+            // 否则实例已携带的修改会随失活回到静态层，污染静态图
+            const snapshot = this.#host.chooseSnapshots.get(obj.id);
+            this.applyObjectPatch(obj, {
+              position: snapshot.position,
+              transform: snapshot.transform,
+              property: snapshot.property,
+              data: snapshot.data,
+            });
+            committer.commitUnchoose({
+              chunkId: effectsService.resolveObjectChunkId(obj.id),
+              objectId: obj.id,
+              supraKey,
+              choice: choiceOfObject.get(obj.id),
+              // 放弃型闭合标志：对象退出活动层且状态回选择前快照；
+              // restore 快照供重放/重做/远端还原（实例的本地还原本路径上方已完成）
+              discard: true,
+              restore: cloneSnapshot(snapshot),
+              // 提交边：discard 写回静态图后的实际层位边（实况如何，记录即如何）
+              chunks: effectsService.captureLayerEdges(obj.id),
+            });
+            this.#host.chooseSnapshots.delete(obj.id);
+            this.#host.materializedMarks.delete(obj.id);
+          }
+        }
+      } finally {
+        if (internalKey !== null) {
+          committer.endSupra(internalKey);
         }
       }
-    } finally {
-      if (internalKey !== null) {
-        committer.endSupra(internalKey);
-      }
-    }
+    });
 
     for (const objectId of transientObjectIds) {
       boardCore.objectLoaded.delete(objectId);
