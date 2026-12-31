@@ -22,15 +22,11 @@ import { HistoryGraph } from "../hit/history-graph.js";
 import { INITIAL_VERSION_ID, OPERATION_TYPES } from "../hit/operation.js";
 import { restoreHistoryGraph } from "./history-graph-restore.js";
 import { BlobStore, computeBlobHash, summarizeSnapshotRef } from "../hit/blob-store.js";
-import {
-  CHUNK_LOAD_EVENTS,
-  CHUNK_LOAD_STRATEGIES,
-  ChunkLoader,
-} from "../chunk/chunk-loader.js";
-import { Chunk } from "../chunk/chunk.js";
+import { ChunkLoader } from "../chunk/chunk-loader.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { DirectedGraph } from "../utils/directed-graph.js";
 import { createDefaultPersistenceAdapter } from "./persistence-adapter.js";
+import { BoardResidencyService } from "./chunk-residency.js";
 
 /**
  * @typedef {Object} BoardChunkLoadedState
@@ -215,11 +211,11 @@ class BoardCore {
   #objectIdCounters = new Map();
 
   /**
-   * 区块卸载开关（false 时根加载器不卸载区块，对象全量驻留）
-   * @type {boolean}
+   * 区块驻留与加载生命周期服务
+   * @type {BoardResidencyService}
    * @private
    */
-  #chunkUnloadEnabled = true;
+  #residencyService;
 
   /**
    * 对象类型索引（对象 id → 类型名）
@@ -257,13 +253,6 @@ class BoardCore {
    * @private
    */
   #pristineObjectJson = new Map();
-
-  /**
-   * 驻留管理器（部分驻留 owner 的区块缓存；未设置时按需用临时 loader）
-   * @type {{ensureChunks: Function}|null}
-   * @private
-   */
-  #residencyManager = null;
 
   /**
    * 远端按需 blob 解析器（L3：本地内存与磁盘均未命中时调用）
@@ -332,10 +321,23 @@ class BoardCore {
     this.objectLoaded = new Map();
     this.chunkLoadEventBus = new EventBus();
     this.activityEventBus = new EventBus();
+    this.#residencyService = new BoardResidencyService(this, {
+      chunkUnloadEnabled: options.chunkUnload !== false,
+      log: this.#log,
+      hasCoveredObjectInChunk: (chunkId) => {
+        for (const covered of this.#objectCoverChunks.values()) {
+          if (covered?.has(chunkId)) return true;
+        }
+        return false;
+      },
+      setPristineObjectJson: (objectId, json) => {
+        this.#pristineObjectJson.set(objectId, json);
+      },
+    });
     this.rootChunkLoader = new ChunkLoader({
       resolveChunkById: (chunkId) =>
-        this.#getOrCreateChunkLoadedState(chunkId).chunk,
-      unloadChunk: (chunk) => this.#unloadRootChunk(chunk),
+        this.#residencyService.getOrCreateChunkLoadedState(chunkId).chunk,
+      unloadChunk: (chunk) => this.#residencyService.unloadRootChunk(chunk),
       eventBus: this.chunkLoadEventBus,
       requesterId: "board-core-root",
     });
@@ -344,7 +346,6 @@ class BoardCore {
       options.persistenceAdapter ?? createDefaultPersistenceAdapter();
     this.aomRenderHooks =
       options.aomRenderHooks ?? createDefaultAomRenderHooks();
-    this.#chunkUnloadEnabled = options.chunkUnload !== false;
     this.#lazyRemoteBlobs = Boolean(options.lazyRemoteBlobs);
     this.#blobResolver =
       typeof options.blobResolver === "function" ? options.blobResolver : null;
@@ -391,7 +392,7 @@ class BoardCore {
       this.#observeObjectIdSequence(record.payload?.objectId);
     }
 
-    this.#bindChunkLoadEvents();
+    this.#residencyService.bindChunkLoadEvents();
   }
 
   /**
@@ -444,56 +445,27 @@ class BoardCore {
    * @returns {ChunkLoader}
    */
   createChunkLoader(requesterId) {
-    return new ChunkLoader({
-      resolveChunkById: (chunkId) => this.rootChunkLoader.getChunkById(chunkId),
-      eventBus: this.chunkLoadEventBus,
-      requesterId,
-    });
+    return this.#residencyService.createChunkLoader(requesterId);
   }
 
   /**
    * FullLoad 指定区块并等待全部加载完成
-   * @description 先注册监听再触发加载（加载可能同步完成，事件先于注册会错过）。
-   * 不能用 once：多区块并发加载时首个 LOAD_COMPLETE 会消耗全部 once 监听，
-   * 仅匹配者 resolve、其余监听已被移除而永久挂起（如圆对象跨区块场景）。
-   * @param {Chunk[]} chunks - 待加载的区块实例
+   * @param {import("../chunk/chunk.js").Chunk[]} chunks - 待加载的区块实例
    * @param {number | string} requesterId - loader 请求方 id
    * @returns {Promise<ChunkLoader>} 完成加载的 loader，由调用方负责销毁
    */
   async loadChunksAndWaitComplete(chunks, requesterId) {
-    const loader = this.createChunkLoader(requesterId);
-    await this.loadChunksIntoLoader(loader, chunks);
-    return loader;
+    return this.#residencyService.loadChunksAndWaitComplete(chunks, requesterId);
   }
 
   /**
    * 让指定 loader 以 FULL 策略持有区块并等待加载完成
    * @param {ChunkLoader} loader - 已创建的 loader（会被 track 传入区块）
-   * @param {Chunk[]} chunks - 待加载的区块实例
+   * @param {import("../chunk/chunk.js").Chunk[]} chunks - 待加载的区块实例
    * @returns {Promise<void>}
    */
   async loadChunksIntoLoader(loader, chunks) {
-    await Promise.all(
-      chunks.map((chunk) => {
-        loader.trackChunk(chunk);
-        const promise = new Promise((resolve) => {
-          const handler = (payload) => {
-            if (payload.chunkId === chunk.id) {
-              this.chunkLoadEventBus.off(
-                CHUNK_LOAD_EVENTS.LOAD_COMPLETE,
-                handler,
-              );
-              resolve();
-            }
-          };
-          this.chunkLoadEventBus.on(CHUNK_LOAD_EVENTS.LOAD_COMPLETE, handler);
-        });
-        loader.emitLoadRequest(chunk, {
-          strategy: CHUNK_LOAD_STRATEGIES.FULL,
-        });
-        return promise;
-      }),
-    );
+    return this.#residencyService.loadChunksIntoLoader(loader, chunks);
   }
 
   /**
@@ -529,9 +501,7 @@ class BoardCore {
    * @returns {number}
    */
   getChunkLoadCount(chunkId) {
-    const chunkState = this.chunkLoaded.get(chunkId);
-    if (!chunkState) return 0;
-    return chunkState.tempLoadedCount + chunkState.fullLoadedCount;
+    return this.#residencyService.getChunkLoadCount(chunkId);
   }
 
   /**
@@ -747,7 +717,7 @@ class BoardCore {
    * @returns {void}
    */
   setResidencyManager(manager) {
-    this.#residencyManager = manager ?? null;
+    this.#residencyService.setResidencyManager(manager);
   }
 
   /**
@@ -755,7 +725,7 @@ class BoardCore {
    * @returns {{ensureChunks: Function}|null} 区块驻留缓存
    */
   getResidencyManager() {
-    return this.#residencyManager;
+    return this.#residencyService.getResidencyManager();
   }
 
   /**
@@ -764,17 +734,7 @@ class BoardCore {
    * @returns {Set<number>} 固定区块 id 集合
    */
   getPinnedChunkIds() {
-    const pinned = new Set();
-    const aom = this.activeObjectManager;
-    const objectIds =
-      typeof aom?.queryMemberIds === "function" ? aom.queryMemberIds() : [];
-    for (const objectId of objectIds) {
-      const covered = this.getObjectCoverChunks(objectId);
-      for (const chunkId of covered ?? []) {
-        pinned.add(chunkId);
-      }
-    }
-    return pinned;
+    return this.#residencyService.getPinnedChunkIds();
   }
 
   /**
@@ -785,73 +745,7 @@ class BoardCore {
    * @throws {Error} 已知对象在加载后仍未驻留时抛出
    */
   async ensureObjectsResident(objectIds, reason = "residency") {
-    const ids = [
-      ...new Set(
-        (Array.isArray(objectIds) ? objectIds : []).filter(
-          (objectId) => typeof objectId === "string" && objectId !== "",
-        ),
-      ),
-    ];
-    if (ids.length === 0) return null;
-
-    const chunkIds = new Set();
-    for (const objectId of ids) {
-      const covered = this.getObjectCoverChunks(objectId);
-      // 空集合不是有效索引：继续按已载区块静态图回退，避免恢复缺项时误报驻留失败
-      if (covered !== undefined && covered.size > 0) {
-        for (const chunkId of covered) chunkIds.add(chunkId);
-        continue;
-      }
-      for (const { chunk } of this.chunkLoaded.values()) {
-        if (chunk?.objectManager?.staticGraph?.hasNode?.(objectId)) {
-          chunkIds.add(chunk.id);
-        }
-      }
-    }
-
-    const release = await this.ensureChunksResident([...chunkIds], reason);
-    let missing = ids.filter(
-      (objectId) =>
-        this.isObjectKnown(objectId) &&
-        !this.objectLoaded.has(objectId) &&
-        !this.trash.has(objectId),
-    );
-    if (missing.length > 0) {
-      // 区块可能已是 FULL，但对象条目被其它 loader 的卸载路径顺带清掉；
-      // 按区块静态图补齐后再判定，避免把「仅对象条目缺失」误报为驻留失败
-      await this.#reconcileMissingObjectEntries(missing);
-      missing = ids.filter(
-        (objectId) =>
-          this.isObjectKnown(objectId) &&
-          !this.objectLoaded.has(objectId) &&
-          !this.trash.has(objectId),
-      );
-    }
-    if (missing.length > 0) {
-      release?.();
-      throw new Error(`对象驻留失败：${missing.join(", ")}`);
-    }
-    return release;
-  }
-
-  /**
-   * 按区块静态图补齐缺失的对象条目
-   * @param {string[]} objectIds - 缺失对象 id
-   * @returns {Promise<void>}
-   * @private
-   */
-  async #reconcileMissingObjectEntries(objectIds) {
-    for (const objectId of objectIds) {
-      const chunkIds = new Set(this.getObjectCoverChunks(objectId) ?? []);
-      for (const { chunk } of this.chunkLoaded.values()) {
-        if (chunk?.objectManager?.staticGraph?.hasNode?.(objectId)) {
-          chunkIds.add(chunk.id);
-        }
-      }
-      if (chunkIds.size > 0) {
-        await this.#ensureObjectInstanceLoaded(objectId, chunkIds);
-      }
-    }
+    return this.#residencyService.ensureObjectsResident(objectIds, reason);
   }
 
   /**
@@ -861,80 +755,16 @@ class BoardCore {
    * @returns {Promise<(() => void)|null>} 临时 loader 的释放函数；缓存或无需加载时为 null
    */
   async ensureChunksResident(chunkIds, reason = "residency") {
-    const ids = [
-      ...new Set(
-        (Array.isArray(chunkIds) ? chunkIds : []).filter(Number.isInteger),
-      ),
-    ];
-    if (ids.length === 0) return null;
-    if (this.#residencyManager !== null) {
-      await this.#residencyManager.ensureChunks(ids);
-      this.#assertChunksFull(ids);
-      return null;
-    }
-    if (this.#chunkUnloadEnabled === false) return null;
-
-    const chunks = ids
-      .map((chunkId) => this.getChunkById(chunkId))
-      .filter(Boolean);
-    const toLoad = chunks.filter(
-      (chunk) => !(chunk.isLoad && !chunk.isTempLoad),
-    );
-    if (toLoad.length === 0) {
-      this.#assertChunksFull(ids);
-      return null;
-    }
-
-    const loader = await this.loadChunksAndWaitComplete(
-      toLoad,
-      `${reason}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-    );
-    try {
-      this.#assertChunksFull(ids);
-    } catch (error) {
-      loader.destroy(0);
-      throw error;
-    }
-    return () => loader.destroy(300);
-  }
-
-  /**
-   * 断言区块已完整驻留
-   * @param {number[]} chunkIds - 区块 id 集合
-   * @returns {void}
-   * @throws {Error} 任一区块未完整加载时抛出
-   * @private
-   */
-  #assertChunksFull(chunkIds) {
-    const missing = chunkIds.filter((chunkId) => {
-      const chunk = this.getChunkById(chunkId);
-      return !chunk || !chunk.isLoad || chunk.isTempLoad;
-    });
-    if (missing.length > 0) {
-      throw new Error(`区块驻留失败：${missing.join(", ")}`);
-    }
+    return this.#residencyService.ensureChunksResident(chunkIds, reason);
   }
 
   /**
    * 确保区块元数据已加载
    * @param {Iterable<number>} chunkIds - 区块 id 集合
    * @returns {Promise<void>}
-   *
-   * @description 供只需要静态图的查询使用：TEMP 加载元数据，不持有 FULL 引用，
-   * 对象实例仍按正常驻留路径管理。
    */
   async ensureChunkMetadata(chunkIds) {
-    const ids = [
-      ...new Set(
-        (Array.isArray(chunkIds) ? chunkIds : []).filter(Number.isInteger),
-      ),
-    ];
-    for (const chunkId of ids) {
-      const chunk = this.getChunkById(chunkId);
-      if (chunk && !chunk.isLoad) {
-        await chunk.loadTemp();
-      }
-    }
+    return this.#residencyService.ensureChunkMetadata(chunkIds);
   }
 
   /**
@@ -1317,7 +1147,7 @@ class BoardCore {
     const coveredChunkIds = new Set(options.coveredChunkIds ?? []);
     const loadedCount =
       coveredChunkIds.size > 0
-        ? this.#countFullLoadReferences(coveredChunkIds)
+        ? this.#residencyService.countFullLoadReferences(coveredChunkIds)
         : this.getObjectLoadCount(obj.id);
 
     this.objectLoaded.set(obj.id, {
@@ -1326,7 +1156,7 @@ class BoardCore {
     });
     this.#objectTypes.set(obj.id, obj.type ?? obj.constructor?.name ?? null);
     // 实例回到内存：解除驻留驱逐标记
-    this.#evictedObjectIds.delete(obj.id);
+    this.#residencyService.clearEvictedObjectId(obj.id);
     // 实例 id 也推进计数：createObject 的分配先于计数上报，上报丢失时以此兜底
     this.#observeObjectIdSequence(obj.id);
 
@@ -1370,157 +1200,24 @@ class BoardCore {
   }
 
   /**
-   * 读取对象覆盖区块集合，缺失时回退到指定区块
-   * @param {string} objectId - 对象 id
-   * @param {number} fallbackChunkId - 覆盖索引缺失或为空时的回退区块 id
-   * @returns {Set<number>} 覆盖区块集合
-   * @private
-   */
-  #getEffectiveCoverChunkIds(objectId, fallbackChunkId) {
-    const coveredChunkIds = this.getObjectCoverChunks(objectId);
-    return coveredChunkIds && coveredChunkIds.size > 0
-      ? coveredChunkIds
-      : new Set([fallbackChunkId]);
-  }
-
-  /**
    * 按区块加载对象实例到白板级对象表
-   * @param {Chunk | number} chunkOrId - 区块实例或区块 id
+   * @param {import("../chunk/chunk.js").Chunk | number} chunkOrId - 区块实例或区块 id
    * @param {string} [boardRootPath=this.rootPath] - 白板根路径
    * @returns {Promise<Map<number, BasicObject>>}
    */
   async loadChunkObjectEntries(chunkOrId, boardRootPath = this.rootPath) {
-    const chunk =
-      typeof chunkOrId === "number" ? this.getChunkById(chunkOrId) : chunkOrId;
-    const loadedObjects = new Map();
-    const effectiveBoardRootPath =
-      this.resolvePersistenceRootPath(boardRootPath);
-
-    if (!chunk) return loadedObjects;
-    if (!effectiveBoardRootPath && typeof this.#blobResolver !== "function") {
-      return loadedObjects;
-    }
-
-    const objectIds = new Set(
-      chunk.objectManager?.staticGraph?.getNodes?.() ?? [],
-    );
-    for (const objectId of this.getKnownObjectIds()) {
-      if (this.getObjectCoverChunks(objectId)?.has(chunk.id)) {
-        objectIds.add(objectId);
-      }
-    }
-
-    const objectDataList = [];
-    const unresolvedIds = [];
-    const missingHashes = new Set();
-    const pendingByHash = [];
-    for (const objectId of objectIds) {
-      const hash = this.#objectBlobHashes.get(objectId);
-      if (hash) {
-        const cached = this.blobStore.get(hash);
-        if (cached) {
-          objectDataList.push(cached);
-        } else {
-          missingHashes.add(hash);
-          pendingByHash.push({ objectId, hash });
-        }
-      } else {
-        unresolvedIds.push(objectId);
-      }
-    }
-    // 同步预取该区块关联的 trash 指针快照（供 TEMP → FULL 时的延迟复活修复）
-    const chunkKey = String(chunk.id);
-    for (const [, entry] of this.trash) {
-      const hash = entry?.ref?.hash;
-      if (!hash || this.blobStore.has(hash)) continue;
-      const touchesChunk = (entry.chunks ?? []).some(
-        (c) => String(c.chunkId) === chunkKey,
-      );
-      if (touchesChunk) {
-        missingHashes.add(hash);
-      }
-    }
-
-    if (missingHashes.size > 0) {
-      await this.ensureBlobsLoaded(missingHashes);
-      for (const { hash } of pendingByHash) {
-        const data = this.blobStore.get(hash);
-        if (data) objectDataList.push(data);
-      }
-    }
-
-    // 兼容仅实现旧 loadObjects 的测试替身
-    if (
-      unresolvedIds.length > 0 &&
-      typeof this.persistenceAdapter?.loadObjects === "function"
-    ) {
-      const legacyList = await this.persistenceAdapter.loadObjects(unresolvedIds);
-      for (const data of legacyList ?? []) {
-        if (data) objectDataList.push(data);
-      }
-    }
-
-    for (const objectData of objectDataList) {
-      let obj = null;
-      try {
-        obj = deserialize(objectData);
-      } catch (error) {
-        // 坏对象文件降级：跳过并告警，不阻断区块加载
-        console.warn(
-          `[board-core] 跳过不可反序列化的区块对象（${String(objectData?.id)}）：${error?.message ?? error}`,
-        );
-        continue;
-      }
-      const coveredChunkIds = this.#getEffectiveCoverChunkIds(obj.id, chunk.id);
-      this.#pristineObjectJson.set(obj.id, JSON.stringify(objectData));
-      this.registerObjectInstance(obj, { coveredChunkIds });
-      loadedObjects.set(obj.id, obj);
-    }
-
-    return loadedObjects;
+    return this.#residencyService.loadChunkObjectEntries(chunkOrId, boardRootPath);
   }
 
   /**
    * 保存指定区块归属的对象（写入内容寻址 BlobStore 与持久化适配器）
-   * @param {Chunk | number} chunkOrId - 区块实例或区块 id
+   * @param {import("../chunk/chunk.js").Chunk | number} chunkOrId - 区块实例或区块 id
    * @param {string} [boardRootPath=this.rootPath] - 白板根路径
    * @returns {Promise<void>}
    */
   async saveChunkObjectEntries(chunkOrId, boardRootPath = this.rootPath) {
-    const chunk =
-      typeof chunkOrId === "number" ? this.getChunkById(chunkOrId) : chunkOrId;
-    const effectiveBoardRootPath =
-      this.resolvePersistenceRootPath(boardRootPath);
-    if (!chunk || !effectiveBoardRootPath) return;
-
-    const objectIds = [...(chunk.objectManager?.staticGraph.getNodes() ?? [])];
-    const serializedObjects = objectIds
-      .map((id) => this.getObjectById(id))
-      .filter(Boolean)
-      .map((obj) => obj.serialize());
-
-    if (serializedObjects.length === 0) return;
-
-    const entries = serializedObjects.map((data) => {
-      const ref = this.blobStore.put(data);
-      this.setObjectBlobHash(data.id, ref.hash);
-      return { hash: ref.hash, data };
-    });
-
-    if (typeof this.persistenceAdapter?.saveBlobs === "function") {
-      await this.persistenceAdapter.saveBlobs(entries);
-    } else if (typeof this.persistenceAdapter?.saveObjects === "function") {
-      await this.persistenceAdapter.saveObjects(serializedObjects);
-    }
+    return this.#residencyService.saveChunkObjectEntries(chunkOrId, boardRootPath);
   }
-
-  /**
-   * 驻留驱逐标记：经卸载路径（chunkUnload）离场的对象 id
-   * @description 「合法缺失」的唯一形态：静态图对象只有经卸载路径离场才不算驻留缺失；
-   * 效果缺失（add 效果未放全）不在此列，仍属全量驻留口径下的可比对分歧。注册实例时解除。
-   * @type {Set<string>}
-   */
-  #evictedObjectIds = new Set();
 
   /**
    * 待删除对象 id 队列
@@ -1562,28 +1259,11 @@ class BoardCore {
 
   /**
    * 判断对象是否因覆盖区块均未 FULL 持有而合法未驻留
-   * @description 只读取该对象覆盖索引与区块状态，不扫描全对象集合。
    * @param {string} objectId - 对象 id
    * @returns {boolean} 是否合法未驻留
    */
   isObjectLegallyUnloaded(objectId) {
-    if (this.isObjectEvicted(objectId)) return true;
-    if (!this.isObjectKnown(objectId)) return false;
-    const coveredChunkIds = this.getObjectCoverChunks(objectId);
-    if (coveredChunkIds && coveredChunkIds.size > 0) {
-      for (const chunkId of coveredChunkIds) {
-        const chunk = this.getChunkById(chunkId);
-        if (chunk?.isLoad && !chunk.isTempLoad) return false;
-      }
-      return true;
-    }
-    let foundOnlyTemp = false;
-    for (const { chunk } of this.chunkLoaded.values()) {
-      if (!chunk?.objectManager?.staticGraph?.hasNode(objectId)) continue;
-      if (chunk.isLoad && !chunk.isTempLoad) return false;
-      foundOnlyTemp = true;
-    }
-    return foundOnlyTemp;
+    return this.#residencyService.isObjectLegallyUnloaded(objectId);
   }
 
   /**
@@ -1592,469 +1272,42 @@ class BoardCore {
    * @returns {boolean} 是否被驱逐
    */
   isObjectEvicted(objectId) {
-    return this.#evictedObjectIds.has(objectId);
+    return this.#residencyService.isObjectEvicted(objectId);
   }
 
   /**
    * 是否全量驻留（全部已知对象都在内存）
-   * @description 仅作驻留诊断；对象与层序摘要使用逻辑状态，不再以本结果门控。
    * @returns {boolean} 是否全量驻留
    */
   isFullResidency() {
-    if (this.#evictedObjectIds.size > 0) return false;
-    return this.objectLoaded.size >= this.getKnownObjectIds().size;
+    return this.#residencyService.isFullResidency();
   }
 
   /**
    * 断言对象驻留不变式
-   * @description 区块被 FULL 持有时，区块必须完整加载，其静态图全部节点必须驻留，
-   * 且每个节点的覆盖索引包含该区块。
    * @returns {void}
    * @throws {Error} 不变式被违反时抛出
    */
   assertResidencyInvariant() {
-    for (const [chunkId, chunkState] of this.chunkLoaded) {
-      if ((chunkState.fullLoadedCount ?? 0) <= 0) continue;
-
-      const chunk = chunkState.chunk;
-      if (!chunk?.isLoad || chunk.isTempLoad) {
-        throw new Error(
-          `驻留不变式违反：区块 ${chunkId} 被 FULL 持有但未完整加载`,
-        );
-      }
-
-      const graph = chunk.objectManager?.staticGraph;
-      if (!graph) {
-        throw new Error(`驻留不变式违反：区块 ${chunkId} 缺少静态图`);
-      }
-
-      for (const objectId of graph.getNodes()) {
-        if (!this.objectLoaded.has(objectId)) {
-          throw new Error(
-            `驻留不变式违反：区块 ${chunkId} 的静态图节点 ${objectId} 未驻留`,
-          );
-        }
-        const coveredChunkIds = this.getObjectCoverChunks(objectId);
-        if (!coveredChunkIds?.has(chunkId)) {
-          throw new Error(
-            `驻留不变式违反：对象 ${objectId} 的覆盖索引缺少区块 ${chunkId}`,
-          );
-        }
-      }
-    }
+    return this.#residencyService.assertResidencyInvariant();
   }
 
   /**
    * 根据区块当前加载状态同步其对象 loadedCount，并清理失活对象
-   * @param {Chunk | number} chunkOrId - 区块实例或区块 id
+   * @param {import("../chunk/chunk.js").Chunk | number} chunkOrId - 区块实例或区块 id
    * @returns {Promise<void>}
    */
   async syncChunkObjectEntries(chunkOrId) {
-    const chunk =
-      typeof chunkOrId === "number" ? this.getChunkById(chunkOrId) : chunkOrId;
-    if (!chunk?.objectManager?.staticGraph) return;
-
-    for (const objectId of chunk.objectManager.staticGraph.getNodes()) {
-      await this.#syncObjectEntryForChunk(chunk, objectId);
-    }
+    return this.#residencyService.syncChunkObjectEntries(chunkOrId);
   }
 
   /**
    * 卸载指定区块相关的对象实例
-   * @param {Chunk | number} chunkOrId - 区块实例或区块 id
+   * @param {import("../chunk/chunk.js").Chunk | number} chunkOrId - 区块实例或区块 id
+   * @returns {void}
    */
   unloadChunkObjectEntries(chunkOrId) {
-    const chunk =
-      typeof chunkOrId === "number" ? this.getChunkById(chunkOrId) : chunkOrId;
-    if (!chunk?.objectManager?.staticGraph) return;
-
-    for (const objectId of chunk.objectManager.staticGraph.getNodes()) {
-      const entry = this.objectLoaded.get(objectId);
-      if (!entry) continue;
-
-      const effectiveChunkIds = this.#getEffectiveCoverChunkIds(
-        objectId,
-        chunk.id,
-      );
-      entry.loadedCount = this.#countFullLoadReferences(effectiveChunkIds);
-
-      // chunkUnload 关闭时（CLI / daemon 常驻持板）对象不从内存移除，查询面口径保持全量
-      if (
-        this.#chunkUnloadEnabled !== false &&
-        entry.loadedCount <= 0 &&
-        !this.activeObjectManager?.has?.(objectId) &&
-        !this.activeObjectManager?.isRemoteActive?.(objectId)
-      ) {
-        this.objectLoaded.delete(objectId);
-        // 经卸载路径离场：登记驻留驱逐（「合法缺失」，内容校验和比对因此豁免）
-        this.#evictedObjectIds.add(objectId);
-      }
-    }
-  }
-
-  /**
-   * 绑定区块加载相关事件
-   * @private
-   */
-  #bindChunkLoadEvents() {
-    this.chunkLoadEventBus.on(
-      CHUNK_LOAD_EVENTS.REQUEST_LOAD,
-      ({ requesterId, chunk, strategy, alreadyBuffered }) => {
-        this.#loadChunk(chunk, strategy, alreadyBuffered, requesterId).catch(
-          (error) => {
-            this.#log.error("Failed to load chunk:", error);
-          },
-        );
-      },
-    );
-
-    this.chunkLoadEventBus.on(
-      CHUNK_LOAD_EVENTS.REQUEST_UNLOAD,
-      ({ requesterId, chunk }) => {
-        this.#unloadChunk(chunk, requesterId).catch((error) => {
-          this.#log.error("Failed to unload chunk:", error);
-        });
-      },
-    );
-  }
-
-  /**
-   * 加载区块
-   * @param {Chunk} chunk - 要加载的区块
-   * @param {"temp" | "full"} strategy - 加载策略
-   * @param {boolean} alreadyBuffered - 是否已经在缓冲区中
-   * @param {number | string} requesterId - 请求方 id
-   * @returns {Promise<boolean>}
-   * @private
-   */
-  async #loadChunk(chunk, strategy, alreadyBuffered, requesterId) {
-    if (!chunk || requesterId === undefined) return false;
-
-    const { previousStrategy, effectiveStrategy } =
-      this.#registerChunkLoadRequest(chunk.id, requesterId, strategy);
-
-    if (effectiveStrategy === CHUNK_LOAD_STRATEGIES.FULL) {
-      const changed = await chunk.loadFull();
-      let hasChunkObjects =
-        (chunk.objectManager?.staticGraph.getNodes().length ?? 0) > 0;
-      if (!hasChunkObjects) {
-        for (const covered of this.#objectCoverChunks.values()) {
-          if (covered?.has(chunk.id)) {
-            hasChunkObjects = true;
-            break;
-          }
-        }
-      }
-      if (!hasChunkObjects) {
-        const chunkKey = String(chunk.id);
-        for (const [, entry] of this.trash) {
-          if ((entry.chunks ?? []).some((c) => String(c.chunkId) === chunkKey)) {
-            hasChunkObjects = true;
-            break;
-          }
-        }
-      }
-      if (
-        previousStrategy !== CHUNK_LOAD_STRATEGIES.FULL &&
-        hasChunkObjects
-      ) {
-        // 先单批加载该区块全部对象快照（避免逐对象多次触发 L3 网络拉取）
-        await this.loadChunkObjectEntries(chunk);
-        await this.syncChunkObjectEntries(chunk);
-      }
-      this.chunkLoadEventBus.emit(CHUNK_LOAD_EVENTS.LOAD_COMPLETE, {
-        chunkId: chunk.id,
-      });
-      return changed;
-    }
-
-    if (chunk.isLoad && !chunk.isTempLoad) {
-      this.chunkLoadEventBus.emit(CHUNK_LOAD_EVENTS.LOAD_COMPLETE, {
-        chunkId: chunk.id,
-      });
-      return false;
-    }
-
-    const changed = await chunk.loadTemp();
-    this.chunkLoadEventBus.emit(CHUNK_LOAD_EVENTS.LOAD_COMPLETE, {
-      chunkId: chunk.id,
-    });
-    return changed;
-  }
-
-  /**
-   * 卸载区块
-   * @param {Chunk} chunk - 要卸载的区块
-   * @param {number | string} requesterId - 请求方 id
-   * @returns {Promise<boolean>}
-   * @private
-   */
-  async #unloadChunk(chunk, requesterId) {
-    if (!chunk || requesterId === undefined) return false;
-
-    if (!this.isPersistent()) {
-      return false;
-    }
-
-    const removedStrategy = this.#unregisterChunkLoadRequest(
-      chunk.id,
-      requesterId,
-    );
-    if (!removedStrategy) return false;
-
-    const shouldSyncChunkObjects =
-      (chunk.objectManager?.staticGraph.getNodes().length ?? 0) > 0;
-
-    if (
-      removedStrategy === CHUNK_LOAD_STRATEGIES.FULL &&
-      shouldSyncChunkObjects
-    ) {
-      await this.syncChunkObjectEntries(chunk);
-    }
-
-    const chunkState = this.chunkLoaded.get(chunk.id);
-    const fullLoadedCount = chunkState?.fullLoadedCount ?? 0;
-    const tempLoadedCount = chunkState?.tempLoadedCount ?? 0;
-
-    if (fullLoadedCount > 0) {
-      return false;
-    }
-
-    // chunkUnload 关闭时（CLI / daemon 常驻持板）区块不从内存卸载，仅维护引用计数
-    if (this.#chunkUnloadEnabled === false) {
-      return false;
-    }
-
-    if (tempLoadedCount > 0) {
-      if (!chunk.isLoad) return false;
-      return chunk.isTempLoad ? false : chunk.downgradeToTemp();
-    }
-
-    if (!chunk.isLoad) {
-      this.#releaseChunkLoadedState(chunk);
-      return false;
-    }
-    const unloaded = chunk.isTempLoad ? chunk.unloadTemp() : chunk.unload();
-    this.unloadChunkObjectEntries(chunk);
-    if (unloaded) {
-      this.#releaseChunkLoadedState(chunk);
-    }
-    return unloaded;
-  }
-
-  /**
-   * 回收完全卸载后的区块状态槽
-   * @description
-   * 只有没有 loader 持有、Chunk 已退出加载状态、且没有静态图层/写缓冲时才移除；
-   * 根加载器仍保留 Chunk 实例作为身份缓存，下次加载复用同一实例。
-   * @param {import("../chunk/chunk.js").Chunk} chunk - 区块
-   * @returns {boolean} 是否移除了状态槽
-   * @private
-   */
-  #releaseChunkLoadedState(chunk) {
-    const chunkState = this.chunkLoaded.get(chunk.id);
-    if (!chunkState) return false;
-    if (chunk.isLoad) return false;
-    if (chunk.objectManager) return false;
-    if ((chunkState.fullLoadedCount ?? 0) > 0) return false;
-    if ((chunkState.tempLoadedCount ?? 0) > 0) return false;
-    if ((chunkState.loaderStrategy?.size ?? 0) > 0) return false;
-
-    this.chunkLoaded.delete(chunk.id);
-    return true;
-  }
-
-  /**
-   * 卸载区块（强制）
-   * @param {Chunk} chunk - 要卸载的区块
-   * @returns {boolean}
-   * @private
-   */
-  #unloadRootChunk(chunk) {
-    if (!chunk) return false;
-    if (!this.isPersistent()) return false;
-
-    const chunkState = this.chunkLoaded.get(chunk.id);
-    const fullLoadedCount = chunkState?.fullLoadedCount ?? 0;
-    const tempLoadedCount = chunkState?.tempLoadedCount ?? 0;
-    if (fullLoadedCount > 0 || tempLoadedCount > 0) {
-      return false;
-    }
-
-    // chunkUnload 关闭时（CLI / daemon 常驻持板）区块不从内存卸载
-    if (this.#chunkUnloadEnabled === false) {
-      return false;
-    }
-
-    if (chunk.isLoad) {
-      const unloaded = chunk.isTempLoad ? chunk.unloadTemp() : chunk.unload();
-      if (unloaded === false) return false;
-      this.unloadChunkObjectEntries(chunk);
-    }
-
-    this.chunkLoaded.delete(chunk.id);
-    return true;
-  }
-
-  /**
-   * 获取或创建区块加载状态
-   * @param {number} chunkId - 区块 id
-   * @returns {BoardChunkLoadedState}
-   * @private
-   */
-  #getOrCreateChunkLoadedState(chunkId) {
-    if (!this.chunkLoaded.has(chunkId)) {
-      const chunk =
-        this.rootChunkLoader?.chunksLoaded.get(chunkId) ??
-        Chunk.fromId(chunkId);
-      chunk.board = this;
-      this.chunkLoaded.set(chunkId, {
-        chunk,
-        tempLoadedCount: 0,
-        fullLoadedCount: 0,
-        loaderStrategy: new Map(),
-      });
-    }
-
-    return this.chunkLoaded.get(chunkId);
-  }
-
-  /**
-   * 记录某个区块加载器对某区块的加载持有关系
-   * @param {number} chunkId - 区块 id
-   * @param {number | string} requesterId - 请求方 id
-   * @param {"temp" | "full"} strategy - 加载策略
-   * @returns {{ previousStrategy: "temp" | "full" | undefined, effectiveStrategy: "temp" | "full" }}
-   * @private
-   */
-  #registerChunkLoadRequest(chunkId, requesterId, strategy) {
-    const chunkState = this.#getOrCreateChunkLoadedState(chunkId);
-    const previousStrategy = chunkState.loaderStrategy.get(requesterId);
-    const effectiveStrategy =
-      previousStrategy === CHUNK_LOAD_STRATEGIES.FULL
-        ? CHUNK_LOAD_STRATEGIES.FULL
-        : strategy;
-
-    if (previousStrategy === effectiveStrategy) {
-      return { previousStrategy, effectiveStrategy };
-    }
-
-    if (previousStrategy === CHUNK_LOAD_STRATEGIES.TEMP) {
-      chunkState.tempLoadedCount = Math.max(0, chunkState.tempLoadedCount - 1);
-    } else if (previousStrategy === CHUNK_LOAD_STRATEGIES.FULL) {
-      chunkState.fullLoadedCount = Math.max(0, chunkState.fullLoadedCount - 1);
-    }
-
-    chunkState.loaderStrategy.set(requesterId, effectiveStrategy);
-    if (effectiveStrategy === CHUNK_LOAD_STRATEGIES.FULL) {
-      chunkState.fullLoadedCount += 1;
-    } else {
-      chunkState.tempLoadedCount += 1;
-    }
-
-    return { previousStrategy, effectiveStrategy };
-  }
-
-  /**
-   * 取消某个区域加载器对某区块的加载持有关系
-   * @param {number} chunkId - 区块 id
-   * @param {number | string} requesterId - 请求方 id
-   * @returns {"temp" | "full" | undefined}
-   * @private
-   */
-  #unregisterChunkLoadRequest(chunkId, requesterId) {
-    const chunkState = this.chunkLoaded.get(chunkId);
-    if (!chunkState) return undefined;
-
-    const previousStrategy = chunkState.loaderStrategy.get(requesterId);
-    if (!previousStrategy) return undefined;
-
-    chunkState.loaderStrategy.delete(requesterId);
-
-    if (previousStrategy === CHUNK_LOAD_STRATEGIES.FULL) {
-      chunkState.fullLoadedCount = Math.max(0, chunkState.fullLoadedCount - 1);
-    } else {
-      chunkState.tempLoadedCount = Math.max(0, chunkState.tempLoadedCount - 1);
-    }
-
-    return previousStrategy;
-  }
-
-  /**
-   * 计算指定覆盖区块集合的完整加载引用数
-   * @param {Iterable<number>} chunkIds - 覆盖区块集合
-   * @returns {number}
-   * @private
-   */
-  #countFullLoadReferences(chunkIds) {
-    let loadedCount = 0;
-
-    for (const chunkId of chunkIds) {
-      const chunkState = this.chunkLoaded.get(chunkId);
-      loadedCount += chunkState?.fullLoadedCount ?? 0;
-    }
-
-    return loadedCount;
-  }
-
-  /**
-   * 确保对象实例已加载到白板级注册表
-   * @param {string} objectId - 对象 id
-   * @param {Iterable<number>} candidateChunkIds - 候选区块 id
-   * @returns {Promise<BasicObject | undefined>}
-   * @private
-   */
-  async #ensureObjectInstanceLoaded(objectId, candidateChunkIds) {
-    const existingObject = this.getObjectById(objectId);
-    if (existingObject instanceof BasicObject) {
-      return existingObject;
-    }
-
-    for (const chunkId of candidateChunkIds) {
-      await this.loadChunkObjectEntries(chunkId);
-      const hydratedObject = this.getObjectById(objectId);
-      if (hydratedObject instanceof BasicObject) {
-        return hydratedObject;
-      }
-    }
-
-    return undefined;
-  }
-
-  /**
-   * 同步区块内单个对象的 loadedCount 与实例状态
-   * @param {Chunk} chunk - 区块实例
-   * @param {string} objectId - 对象 id
-   * @returns {Promise<void>}
-   * @private
-   */
-  async #syncObjectEntryForChunk(chunk, objectId) {
-    const effectiveChunkIds = this.#getEffectiveCoverChunkIds(
-      objectId,
-      chunk.id,
-    );
-    const loadedCount = this.#countFullLoadReferences(effectiveChunkIds);
-
-    if (loadedCount > 0) {
-      await this.#ensureObjectInstanceLoaded(objectId, effectiveChunkIds);
-    }
-
-    const entry = this.objectLoaded.get(objectId);
-    if (!entry) return;
-
-    entry.loadedCount = loadedCount;
-
-    // chunkUnload 关闭时（CLI / daemon 常驻持板）对象不从内存移除
-    if (
-      this.#chunkUnloadEnabled !== false &&
-      entry.loadedCount <= 0 &&
-      !this.activeObjectManager?.has?.(objectId) &&
-      !this.activeObjectManager?.isRemoteActive?.(objectId)
-    ) {
-      this.objectLoaded.delete(objectId);
-      // 经卸载路径离场：登记驻留驱逐（「合法缺失」，内容校验和比对因此豁免）
-      this.#evictedObjectIds.add(objectId);
-    }
+    return this.#residencyService.unloadChunkObjectEntries(chunkOrId);
   }
 }
 
