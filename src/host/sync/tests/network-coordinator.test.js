@@ -309,7 +309,7 @@ async function until(predicate, label, timeoutMs = 4000) {
     if (Date.now() - start > timeoutMs) {
       throw new Error(`until 超时：${label}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await new Promise((resolve) => setTimeout(resolve, 3));
   }
 }
 

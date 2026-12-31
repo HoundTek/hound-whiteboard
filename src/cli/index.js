@@ -78,26 +78,33 @@ const START_READY_TIMEOUT_MS = 15000;
 let errorAsJson = false;
 
 /**
+ * 将 CLI 错误格式化为 stderr 文本
+ * @param {Error & {code?: string, exitCode?: number}} error - 错误
+ * @param {boolean} asJson - 是否按 JSON 输出
+ * @returns {string} 格式化后的错误文本
+ */
+function formatCliError(error, asJson) {
+  const message = error?.message ?? String(error);
+  if (asJson) {
+    return JSON.stringify(
+      {
+        ok: false,
+        error: { code: error?.code ?? "error", message },
+      },
+      null,
+      2,
+    );
+  }
+  return message;
+}
+
+/**
  * 输出错误并按退出码结束进程
  * @param {Error & {code?: string, exitCode?: number}} error - 错误
  * @returns {void}
  */
 function reportError(error) {
-  const message = error?.message ?? String(error);
-  if (errorAsJson) {
-    console.error(
-      JSON.stringify(
-        {
-          ok: false,
-          error: { code: error?.code ?? "error", message },
-        },
-        null,
-        2,
-      ),
-    );
-  } else {
-    console.error(message);
-  }
+  console.error(formatCliError(error, errorAsJson));
   process.exit(error?.exitCode ?? EXIT_CODES.GENERAL);
 }
 
@@ -225,7 +232,10 @@ async function runDaemonStart(flags, { restarting = false } = {}) {
     console.log(
       t("out.daemonForeground", { name, path: rootPath, log: logFile }),
     );
-    const child = spawn(process.execPath, childArgs, { stdio: "inherit" });
+    const child = spawn(process.execPath, childArgs, {
+      stdio: "inherit",
+      env: { ...process.env },
+    });
     const code = await new Promise((resolve, reject) => {
       child.once("error", reject);
       child.once("exit", (exitCode) => resolve(exitCode ?? 1));
@@ -242,6 +252,7 @@ async function runDaemonStart(flags, { restarting = false } = {}) {
     child = spawn(process.execPath, childArgs, {
       detached: true,
       stdio: ["ignore", logHandle.fd, logHandle.fd],
+      env: { ...process.env },
     });
   } finally {
     await logHandle.close();
@@ -678,16 +689,17 @@ async function runAutonomousWrite(board, spec, args, flags, source) {
 
 /**
  * CLI 主流程：解析 → 寻址 → 执行命令
+ * @param {string[]} [argv=process.argv.slice(2)] - 命令行参数列表
  * @returns {Promise<void>}
  */
-async function main() {
+async function main(argv = process.argv.slice(2)) {
   initI18n();
-  const parsed = parseArgv(process.argv.slice(2));
+  const parsed = parseArgv(argv);
   const { command, args, flags } = parsed;
   errorAsJson = flags["json-errors"] === true;
   if (flags.version === true) {
     console.log(VERSION);
-    process.exit(0);
+    return;
   }
   // help 路由：--help/-h 与 help 命令统一入口；无主题打总览
   if (command === "help" || flags.help === true) {
@@ -704,17 +716,13 @@ async function main() {
       topicLabel = topicArgs.join(" ");
       topic = resolveTopicName(topicArgs);
       if (topic === null) {
-        reportError(
-          usageError(t("err.unknownHelpTopic", { topic: topicLabel })),
-        );
+        throw usageError(t("err.unknownHelpTopic", { topic: topicLabel }));
       }
     }
     if (flags.json === true) {
       const data = formatHelpJson(topic);
       if (data === null) {
-        reportError(
-          usageError(t("err.unknownHelpTopic", { topic: topicLabel })),
-        );
+        throw usageError(t("err.unknownHelpTopic", { topic: topicLabel }));
       }
       console.log(JSON.stringify(data, null, 2));
       return;
@@ -725,7 +733,7 @@ async function main() {
     }
     const text = formatCommandHelp(topic);
     if (text === null) {
-      reportError(usageError(t("err.unknownHelpTopic", { topic: topicLabel })));
+      throw usageError(t("err.unknownHelpTopic", { topic: topicLabel }));
     }
     console.log(text);
     return;
@@ -733,66 +741,46 @@ async function main() {
   if (command === "completion") {
     const shell = args[0];
     if (typeof shell !== "string" || shell === "") {
-      reportError(usageError(t("err.completionNeedShell")));
+      throw usageError(t("err.completionNeedShell"));
     }
     const script = formatCompletion(shell);
     if (script === null) {
-      reportError(usageError(t("err.unknownShell", { shell })));
+      throw usageError(t("err.unknownShell", { shell }));
     }
     process.stdout.write(script);
-    process.exit(0);
+    return;
   }
   const spec = COMMANDS[command];
   if (!spec) {
     if (command === "daemon") {
-      try {
-        await runDaemonCommand(args, flags);
-      } catch (error) {
-        reportError(error);
-      }
+      await runDaemonCommand(args, flags);
       return;
     }
     if (command === "export") {
       // 离线导出：不接 daemon，直读板文件打包
-      try {
-        await cmdExport(flags);
-      } catch (error) {
-        reportError(error);
-      }
+      await cmdExport(flags);
       return;
     }
     if (command === "import") {
       // 离线导入：解压校验建板，不接 daemon
-      try {
-        await cmdImport(args, flags);
-      } catch (error) {
-        reportError(error);
-      }
+      await cmdImport(args, flags);
       return;
     }
     if (command === "status") {
       // 状态总览：只读 board.json、owner claim 与注册表，不打开板会话
-      try {
-        await cmdStatus(flags);
-      } catch (error) {
-        reportError(error);
-      }
+      await cmdStatus(flags);
       return;
     }
     if (command === "render") {
       // 离线渲染：只读板文件，复用 ViewportRenderer 输出图片
-      try {
-        await cmdRender(flags);
-      } catch (error) {
-        reportError(error);
-      }
+      await cmdRender(flags);
       return;
     }
     console.log(formatOverview());
     if (command) {
-      reportError(usageError(t("err.unknownCommand", { command })));
+      throw usageError(t("err.unknownCommand", { command }));
     }
-    process.exit(0);
+    return;
   }
 
   let commandMode = READ_COMMANDS.has(command) ? "read" : "write";
@@ -822,25 +810,23 @@ async function main() {
   const hasName = typeof flags.daemon === "string" && flags.daemon !== "";
   const hasPath = typeof flags.path === "string" && flags.path !== "";
   if (hasName && hasPath) {
-    reportError(usageError(t("err.daemonPathConflict")));
+    throw usageError(t("err.daemonPathConflict"));
   }
   if (flags.autonomous === true && hasName) {
-    reportError(usageError(t("err.autonomousWithDaemon")));
+    throw usageError(t("err.autonomousWithDaemon"));
   }
   if (!hasName && !hasPath) {
-    reportError(
-      usageError(
-        commandMode === "write"
-          ? t("err.missingTargetWrite", {
-              command,
-              name: t("ph.name"),
-              boardDir: t("ph.boardDir"),
-            })
-          : t("err.missingTargetRead", {
-              name: t("ph.name"),
-              boardDir: t("ph.boardDir"),
-            }),
-      ),
+    throw usageError(
+      commandMode === "write"
+        ? t("err.missingTargetWrite", {
+            command,
+            name: t("ph.name"),
+            boardDir: t("ph.boardDir"),
+          })
+        : t("err.missingTargetRead", {
+            name: t("ph.name"),
+            boardDir: t("ph.boardDir"),
+          }),
     );
   }
 
@@ -921,13 +907,11 @@ async function main() {
 
   const session = await connectDaemonByName(flags.daemon);
   if (session === null) {
-    reportError(
-      rpcError(
-        t("err.daemonUnavailableWithHint", {
-          name: flags.daemon,
-          boardDir: t("ph.boardDir"),
-        }),
-      ),
+    throw rpcError(
+      t("err.daemonUnavailableWithHint", {
+        name: flags.daemon,
+        boardDir: t("ph.boardDir"),
+      }),
     );
   }
   session.mode = "daemon";
@@ -938,4 +922,25 @@ async function main() {
   }
 }
 
-main().catch(reportError);
+/**
+ * 进程内执行一次 CLI 命令（不调用 process.exit，供测试复用热进程消除冷启动开销）
+ * @param {string[]} argv - 命令行参数列表
+ * @returns {Promise<{ exitCode: number }>} 执行结果
+ */
+async function executeCli(argv) {
+  errorAsJson = false;
+  try {
+    await main(argv);
+    return { exitCode: 0 };
+  } catch (error) {
+    console.error(formatCliError(error, errorAsJson));
+    return { exitCode: error?.exitCode ?? EXIT_CODES.GENERAL };
+  }
+}
+
+const CLI_SELF_PATH = fileURLToPath(import.meta.url);
+if (process.argv[1] && path.resolve(process.argv[1]) === CLI_SELF_PATH) {
+  main(process.argv.slice(2)).catch(reportError);
+}
+
+export { executeCli };

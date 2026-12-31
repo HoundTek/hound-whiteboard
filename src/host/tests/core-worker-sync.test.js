@@ -26,6 +26,7 @@ class FakeWorkerHost {
   constructor() {
     this.postedMessages = [];
     this.listeners = new Map();
+    this._waiters = new Map();
   }
 
   addEventListener(type, handler) {
@@ -41,6 +42,11 @@ class FakeWorkerHost {
 
   postMessage(message) {
     this.postedMessages.push(message);
+    if (message?.type === "rpc-response" && this._waiters.has(message.msgId)) {
+      const resolve = this._waiters.get(message.msgId);
+      this._waiters.delete(message.msgId);
+      resolve(message);
+    }
   }
 
   emit(message) {
@@ -59,18 +65,20 @@ class FakeWorkerHost {
  */
 async function rpc(host, method, params) {
   const msgId = `rpc-${Math.random().toString(36).slice(2)}`;
+  const responsePromise = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      host._waiters.delete(msgId);
+      reject(new Error(`RPC 超时：${method}`));
+    }, 3000);
+    host._waiters.set(msgId, (response) => {
+      clearTimeout(timer);
+      resolve(response);
+    });
+  });
   host.emit({ type: "rpc", msgId, method, params });
-  for (let i = 0; i < 200; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    const response = host.postedMessages.find(
-      (m) => m.type === "rpc-response" && m.msgId === msgId,
-    );
-    if (response) {
-      if (response.error) throw new Error(response.error?.message ?? response.error);
-      return response.result;
-    }
-  }
-  throw new Error(`RPC 超时：${method}`);
+  const response = await responsePromise;
+  if (response.error) throw new Error(response.error?.message ?? response.error);
+  return response.result;
 }
 
 /**
@@ -80,9 +88,10 @@ async function rpc(host, method, params) {
  * @returns {Promise<void>}
  */
 async function until(predicate, label) {
-  for (let i = 0; i < 200; i++) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
     if (await predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await new Promise((resolve) => setTimeout(resolve, 3));
   }
   throw new Error(`until 超时：${label}`);
 }

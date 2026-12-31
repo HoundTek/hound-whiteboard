@@ -9,12 +9,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { format } from "node:util";
 import { afterAll, beforeAll } from "@jest/globals";
 import { startBoardDaemon } from "../board-daemon.js";
 import { openBoardSession } from "../board-session.js";
-
-const execFileAsync = promisify(execFile);
+import { executeCli } from "../index.js";
 
 /**
  * CLI 入口文件绝对路径
@@ -64,18 +63,117 @@ export function setupCliTestEnv() {
 }
 
 /**
+ * 在当前进程内执行 CLI 命令并拦截 stdout/stderr，避免每次调用冷启动 Node 子进程
+ * @param {string[]} argv - 命令参数
+ * @param {Object} [env={}] - 环境变量覆盖
+ * @param {boolean} [asBuffer=false] - stdout 是否按 Buffer 返回
+ * @returns {Promise<{stdout: string|Buffer, stderr: string}>} 进程输出
+ */
+async function runCliInProcess(argv, env = {}, asBuffer = false) {
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  const savedEnv = new Map();
+  for (const [key, value] of Object.entries(env)) {
+    savedEnv.set(key, Object.prototype.hasOwnProperty.call(process.env, key) ? process.env[key] : undefined);
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = String(value);
+    }
+  }
+
+  const origLog = console.log;
+  const origError = console.error;
+  const origStdoutWrite = process.stdout.write;
+  const origStderrWrite = process.stderr.write;
+
+  const pushChunk = (target, chunk, encoding) => {
+    if (Buffer.isBuffer(chunk)) {
+      target.push(chunk);
+    } else {
+      target.push(Buffer.from(String(chunk), typeof encoding === "string" ? encoding : "utf-8"));
+    }
+    return true;
+  };
+
+  console.log = (...args) => {
+    stdoutChunks.push(Buffer.from(`${format(...args)}\n`, "utf-8"));
+  };
+  console.error = (...args) => {
+    stderrChunks.push(Buffer.from(`${format(...args)}\n`, "utf-8"));
+  };
+  process.stdout.write = (chunk, encoding, cb) => {
+    pushChunk(stdoutChunks, chunk, encoding);
+    if (typeof encoding === "function") encoding();
+    else if (typeof cb === "function") cb();
+    return true;
+  };
+  process.stderr.write = (chunk, encoding, cb) => {
+    pushChunk(stderrChunks, chunk, encoding);
+    if (typeof encoding === "function") encoding();
+    else if (typeof cb === "function") cb();
+    return true;
+  };
+
+  let exitCode = 0;
+  try {
+    const result = await executeCli(argv);
+    exitCode = result.exitCode;
+  } finally {
+    console.log = origLog;
+    console.error = origError;
+    process.stdout.write = origStdoutWrite;
+    process.stderr.write = origStderrWrite;
+    for (const [key, prev] of savedEnv) {
+      if (prev === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = prev;
+      }
+    }
+  }
+
+  const stdoutBuf = Buffer.concat(stdoutChunks);
+  const stdout = asBuffer ? stdoutBuf : stdoutBuf.toString("utf-8");
+  const stderr = Buffer.concat(stderrChunks).toString("utf-8");
+  if (exitCode !== 0) {
+    throw Object.assign(new Error(stderr || `exit ${exitCode}`), {
+      code: exitCode,
+      stdout,
+      stderr,
+    });
+  }
+  return { stdout, stderr };
+}
+
+/**
  * 运行一次 CLI 命令
  * @param {string[]} argv - 命令参数
  * @param {Object} [env] - 环境变量覆盖（如 { HWB_LANG: "en_US" }）
  * @returns {Promise<{stdout: string, stderr: string}>} 进程输出
  *
  * @description
- * 显式传 env：jest 沙箱下默认 env 快照不含测试期间设置的变量。
+ * 默认在测试热进程内执行，消除数百次 Node 冷启动开销；需要独立子进程的场景（如 --follow）回退 execFile。
  */
 export function runCli(argv, env = {}) {
-  return execFileAsync(process.execPath, [CLI_PATH, ...argv], {
-    env: { ...process.env, ...env },
-  });
+  const isHelp = argv.includes("--help") || argv.includes("-h");
+  const needsSubprocess =
+    !isHelp &&
+    (argv.includes("--follow") ||
+      argv.includes("-f") ||
+      (argv[0] === "daemon" && (argv[1] === "start" || argv[1] === "restart")));
+  if (needsSubprocess) {
+    return new Promise((resolve, reject) => {
+      execFile(process.execPath, [CLI_PATH, ...argv], { env: { ...process.env, ...env } }, (err, stdout, stderr) => {
+        if (err) {
+          reject(Object.assign(err, { stdout, stderr }));
+        } else {
+          resolve({ stdout, stderr });
+        }
+      });
+    });
+  }
+  return runCliInProcess(argv, env, false);
 }
 
 /**
@@ -124,29 +222,7 @@ export function runCliInput(argv, input, env = {}) {
  * 用于图片等二进制 stdout；stderr 仍按 UTF-8 解码。
  */
 export function runCliBuffer(argv, env = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [CLI_PATH, ...argv], {
-      env: { ...process.env, ...env },
-    });
-    const stdoutChunks = [];
-    const stderrChunks = [];
-    child.stdout.on("data", (chunk) => stdoutChunks.push(chunk));
-    child.stderr.on("data", (chunk) => stderrChunks.push(chunk));
-    child.on("error", reject);
-    child.on("close", (code) => {
-      const stdout = Buffer.concat(stdoutChunks);
-      const stderr = Buffer.concat(stderrChunks).toString("utf-8");
-      if (code === 0) {
-        resolve({ stdout, stderr });
-        return;
-      }
-      reject(Object.assign(new Error(stderr || `exit ${code}`), {
-        code,
-        stdout,
-        stderr,
-      }));
-    });
-  });
+  return runCliInProcess(argv, env, true);
 }
 
 /**
