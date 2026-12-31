@@ -13,86 +13,21 @@ import { Chunk } from "../chunk/chunk.js";
 import { ChunkLoader, CHUNK_LOAD_EVENTS } from "../chunk/chunk-loader.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { BasicObject } from "../objects/basic-obj.js";
-import {
-  intersectsRanges,
-  RectangleRange,
-  Range,
-} from "../range/index.js";
 import { createDefaultAomRenderHooks } from "./aom-render-hooks.js";
 import {
   ANONYMOUS_CHOICE_NAME,
   isValidChoiceName,
   RemoteChoiceRegistry,
 } from "./choice-registry.js";
-
-/**
- * 层类
- * @description
- * 每一层包含一个 `activeObjects` 集合、一个 `inactiveGraph` 子图，
- * 以及一个表示该层当前是否仍为活动层的 `active` 标记。
- * 当 `active === false` 时，`activeObjects` 中的对象按 inactive 语义处理。
- * @class
- * @author Zhou Chenyu
- */
-class Layer {
-  /**
-   * 层 id
-   * @type {number}
-   */
-  id;
-
-  /**
-   * 该层上的活动对象 id 集合
-   * @description 当 `active === false` 时，该集合中的对象按 inactive 语义处理
-   * @type {Set<string>}
-   */
-  activeObjects;
-
-  /**
-   * 该层上的非活动对象子图
-   * @type {DirectedGraph<number>}
-   */
-  inactiveGraph;
-
-  /**
-   * 该层当前是否仍是活动层
-   * @type {boolean}
-   */
-  active;
-
-  /**
-   * 该层对象是否已写回静态图但仍保留为层序锚点
-   * @description 当 inactive 层位于 lower active 层上方时，对象立即写入静态图，
-   * 层保留在 layerOrder 中用于后续跨层关系计算，直到不再需要层序锚点后被清理。
-   * @type {boolean}
-   */
-  sealed;
-
-  /**
-   * @constructor
-   * @param {number} id - 层 id
-   */
-  constructor(id) {
-    this.id = id;
-    this.activeObjects = new Set();
-    this.inactiveGraph = new DirectedGraph();
-    this.active = true;
-    this.sealed = false;
-  }
-
-  /**
-   * 清空该层并重置为默认 active 状态
-   */
-  clear() {
-    this.activeObjects.clear();
-    this.inactiveGraph.clear();
-    this.active = true;
-    this.sealed = false;
-    if (this._dormantInstances) {
-      this._dormantInstances.clear();
-    }
-  }
-}
+import {
+  Layer,
+  getObjectWorldRange as computeObjectWorldRange,
+  intersectsObjects as checkObjectsIntersect,
+  calculateCoveredChunkIds as computeCoveredChunkIds,
+  collectLayerSemanticInactiveObjectIds as getLayerSemanticInactiveIds,
+  collectLayerRelationObjectIds as getLayerRelationIds,
+} from "./aom-layer.js";
+import { AomInvalidationTracker } from "./aom-invalidation.js";
 
 /**
  * 全局活动对象管理器
@@ -161,18 +96,22 @@ class ActiveObjectManager {
   activeObjectIndex;
 
   /**
+   * 静态图回写渲染失效追踪器
+   * @type {AomInvalidationTracker}
+   * @private
+   */
+  #invalidationTracker;
+
+  /**
    * 活动对象进入动态图前的世界范围快照
-   * @description 用于在提交回静态层时同时失效旧静态像素与新静态像素。
-   * @type {Map<string, RectangleRange>}
+   * @description 指向 #invalidationTracker.worldRanges，保持对外字段兼容。
+   * @type {Map<string, import("../range/index.js").RectangleRange>}
    */
   baseObjectSnapshotWorldRanges;
 
   /**
    * 活动对象进入动态图前的覆盖区块快照
-   * @description
-   * 用于在 apply 时正确识别应从哪些旧区块中移除对象。
-   * 和 baseObjectSnapshotWorldRanges 不同，该快照不依赖 ownerChunk 的覆盖索引，
-   * 因此多次 apply 间移动对象时仍能定位到正确的旧覆盖区块。
+   * @description 指向 #invalidationTracker.coverChunks，保持对外字段兼容。
    * @type {Map<string, Set<number>>}
    */
   baseObjectSnapshotCoverChunks;
@@ -192,11 +131,11 @@ class ActiveObjectManager {
 
   /**
    * 清层后待随静态失效提交的退出对象
-   * @description 键为对象 id，保证同一对象不会被重复失效。
+   * @description 指向 #invalidationTracker.pendingExitingObjects，保持对外字段兼容。
    * @type {Map<string, BasicObject>}
    * @private
    */
-  _pendingExitingObjects = new Map();
+  _pendingExitingObjects;
 
   /**
    * 区块加载器 id 池
@@ -217,8 +156,16 @@ class ActiveObjectManager {
     this.onLayer = new Map();
     this.layerIndex = new Map();
     this.activeObjectIndex = new Map();
-    this.baseObjectSnapshotWorldRanges = new Map();
-    this.baseObjectSnapshotCoverChunks = new Map();
+    this.#invalidationTracker = new AomInvalidationTracker({
+      requireObjectInstance: (obj) => this.requireObjectInstance(obj),
+      getObjectWorldRange: (obj) => this.getObjectWorldRange(obj),
+      calculateCoveredChunkIds: (obj) => this.calculateCoveredChunkIds(obj),
+      findBoardObjectInstance: (objectId) => this.findBoardObjectInstance(objectId),
+      getRenderHooks: () => this.renderHooks,
+    });
+    this.baseObjectSnapshotWorldRanges = this.#invalidationTracker.worldRanges;
+    this.baseObjectSnapshotCoverChunks = this.#invalidationTracker.coverChunks;
+    this._pendingExitingObjects = this.#invalidationTracker.pendingExitingObjects;
   }
 
   /**
@@ -227,18 +174,7 @@ class ActiveObjectManager {
    * @private
    */
   captureBaseObjectSnapshot(objects = []) {
-    for (const entry of objects ?? []) {
-      const objectInstance = this.requireObjectInstance(entry);
-      if (this.baseObjectSnapshotWorldRanges.has(objectInstance.id)) continue;
-
-      const worldRange = this.getObjectWorldRange(objectInstance);
-      if (!worldRange) continue;
-
-      this.baseObjectSnapshotWorldRanges.set(
-        objectInstance.id,
-        RectangleRange.from(worldRange),
-      );
-    }
+    this.#invalidationTracker.captureWorldRanges(objects);
   }
 
   /**
@@ -247,16 +183,7 @@ class ActiveObjectManager {
    * @private
    */
   captureBaseObjectCoverChunks(objects = []) {
-    for (const entry of objects ?? []) {
-      const objectInstance = this.requireObjectInstance(entry);
-      if (this.baseObjectSnapshotCoverChunks.has(objectInstance.id)) continue;
-
-      const coveredChunkIds = this.calculateCoveredChunkIds(objectInstance);
-      this.baseObjectSnapshotCoverChunks.set(
-        objectInstance.id,
-        new Set(coveredChunkIds),
-      );
-    }
+    this.#invalidationTracker.captureCoverChunks(objects);
   }
 
   /**
@@ -265,11 +192,7 @@ class ActiveObjectManager {
    * @private
    */
   clearBaseObjectSnapshots(objects = []) {
-    for (const entry of objects ?? []) {
-      const objectInstance = this.requireObjectInstance(entry);
-      this.baseObjectSnapshotWorldRanges.delete(objectInstance.id);
-      this.baseObjectSnapshotCoverChunks.delete(objectInstance.id);
-    }
+    this.#invalidationTracker.clearSnapshots(objects);
   }
 
   /**
@@ -328,28 +251,9 @@ class ActiveObjectManager {
    * @private
    */
   requestStaticRenderForObjects(objects = [], fallbackChunks = []) {
-    const normalizedObjects = Array.from(objects, (item) =>
-      this.requireObjectInstance(item),
-    );
-
-    // 清层时退出 AOM 的对象（含 inactiveGraph 非活动成员）随本次失效一并提交。
-    // 它们此后由静态层绘制，漏掉的话只剩与脏区相交的部分能被重画。
-    if (this._pendingExitingObjects.size > 0) {
-      const seen = new Set(normalizedObjects.map((item) => item.id));
-      for (const [objectId, objectInstance] of this._pendingExitingObjects) {
-        if (seen.has(objectId)) continue;
-        normalizedObjects.push(objectInstance);
-      }
-      this._pendingExitingObjects.clear();
-    }
-
-    const normalizedChunks = Array.from(fallbackChunks).filter(Boolean);
-    const previousWorldRects = new Map(this.baseObjectSnapshotWorldRanges);
-
-    this.renderHooks.requestStaticRenderForObjects(
-      normalizedObjects,
-      normalizedChunks,
-      previousWorldRects,
+    this.#invalidationTracker.requestStaticRenderForObjects(
+      objects,
+      fallbackChunks,
     );
   }
 
@@ -361,25 +265,10 @@ class ActiveObjectManager {
    * @private
    */
   collectBaseInvalidationObjects(objects = [], contexts = []) {
-    const invalidationObjectMap = new Map();
-
-    for (const entry of objects ?? []) {
-      const objectInstance = this.requireObjectInstance(entry);
-      invalidationObjectMap.set(objectInstance.id, objectInstance);
-    }
-
-    for (const context of contexts ?? []) {
-      for (const objectId of context?.relatedObjectIds ?? []) {
-        if (invalidationObjectMap.has(objectId)) continue;
-
-        const objectInstance = this.findBoardObjectInstance(objectId);
-        if (!(objectInstance instanceof BasicObject)) continue;
-
-        invalidationObjectMap.set(objectId, objectInstance);
-      }
-    }
-
-    return [...invalidationObjectMap.values()];
+    return this.#invalidationTracker.collectInvalidationObjects(
+      objects,
+      contexts,
+    );
   }
 
   /**
@@ -606,11 +495,7 @@ class ActiveObjectManager {
    * @private
    */
   getObjectWorldRange(obj) {
-    if (!(obj instanceof BasicObject)) return undefined;
-    if (!obj.position || typeof obj.getRange !== "function") return undefined;
-    const range = obj.getRange();
-    if (!range || typeof range.withPosition !== "function") return undefined;
-    return range.withPosition(obj.position);
+    return computeObjectWorldRange(obj);
   }
 
   /**
@@ -651,48 +536,18 @@ class ActiveObjectManager {
    * @private
    */
   intersectsObjects(left, right) {
-    const leftRange = this.getObjectWorldRange(left);
-    const rightRange = this.getObjectWorldRange(right);
-    if (!leftRange || !rightRange) return false;
-    return intersectsRanges(leftRange, rightRange);
+    return checkObjectsIntersect(left, right);
   }
 
   /**
    * 计算对象覆盖区块集合
-   * @param {BasicObject} obj
+   * @param {BasicObject} obj - 对象实例
    * @returns {Set<number>}
    * @private
    */
   calculateCoveredChunkIds(obj) {
-    if (!(obj instanceof BasicObject) || !this.board) {
-      return new Set();
-    }
-
-    const worldRange = this.getObjectWorldRange(obj);
-    if (!worldRange || this.board.width <= 0 || this.board.height <= 0) {
-      const chunkId = Chunk.worldToChunkId(
-        obj.position,
-        this.board.width,
-        this.board.height,
-      );
-      return new Set(chunkId != null ? [chunkId] : []);
-    }
-
-    const chunkIds = ChunkObjectManager.calculateCoveredChunkIdsForRange(
-      worldRange,
-      this.board.width,
-      this.board.height,
-    );
-
-    if (chunkIds.size === 0) {
-      const chunkId = Chunk.worldToChunkId(
-        obj.position,
-        this.board.width,
-        this.board.height,
-      );
-      if (chunkId != null) chunkIds.add(chunkId);
-    }
-    return chunkIds;
+    if (!this.board) return new Set();
+    return computeCoveredChunkIds(obj, this.board.width, this.board.height);
   }
 
   /**
@@ -725,31 +580,17 @@ class ActiveObjectManager {
    * @private
    */
   collectLayerSemanticInactiveObjectIds(layer) {
-    const objectIds = new Set(layer?.inactiveGraph?.getNodes?.() ?? []);
-
-    if (layer?.active === false) {
-      for (const objectId of layer.activeObjects ?? []) {
-        objectIds.add(objectId);
-      }
-    }
-
-    return objectIds;
+    return getLayerSemanticInactiveIds(layer);
   }
 
   /**
    * 收集层在静态关系计算中参与排序的全部对象 id
-   * @description 与绘制语义不同，静态图关系需要把 active 层的活动对象也纳入层位比较；
-   * 尚未进入静态图的活动对象由写入阶段按节点是否存在过滤。
    * @param {Layer} layer - 当前层
    * @returns {Set<string>} 参与层位比较的对象 id
    * @private
    */
   collectLayerRelationObjectIds(layer) {
-    const objectIds = this.collectLayerSemanticInactiveObjectIds(layer);
-    for (const objectId of layer?.activeObjects ?? []) {
-      objectIds.add(objectId);
-    }
-    return objectIds;
+    return getLayerRelationIds(layer);
   }
 
   /**
