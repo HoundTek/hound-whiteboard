@@ -1,5 +1,6 @@
 import { jest } from "@jest/globals";
-import { ObjectModifierTool } from "../object-modifier.js";
+import { ObjectModifierTool, GestureBasedObjectModifierTool } from "../object-modifier.js";
+import { SIGNAL_TYPES, validateSignal } from "../../../dag-core/signal-types.js";
 import { RectangleRange } from "../../../../../kernel/range/index.js";
 import { Vector } from "../../../../../kernel/utils/math.js";
 
@@ -391,6 +392,276 @@ describe("ObjectModifierTool", () => {
       expect(boardApi.modifyObject).toHaveBeenCalledWith("45", {
         position: { x: 13, y: 24 },
       });
+    });
+
+    test("SIGNAL_TYPES.FLIP 仅接受 horizontal / vertical 轴参数", () => {
+      expect(
+        validateSignal({ type: SIGNAL_TYPES.FLIP, context: { axis: "horizontal" } }).valid,
+      ).toBe(true);
+      expect(
+        validateSignal({ type: SIGNAL_TYPES.FLIP, context: { axis: "vertical" } }).valid,
+      ).toBe(true);
+      expect(
+        validateSignal({ type: SIGNAL_TYPES.FLIP, context: { axis: "diagonal" } }).valid,
+      ).toBe(false);
+    });
+
+    test("applyGesturePatch 支持 property.pivot 并同步更新本地条目与 RPC 补丁", () => {
+      class TestModifier extends ObjectModifierTool {
+        modify() {}
+      }
+      const tool = new TestModifier();
+      const entry = {
+        id: "c/10",
+        type: "CircleObject",
+        position: new Vector(0, 0),
+        property: { color: "#000000" },
+        pivot: null,
+      };
+      const boardApi = { modifyObject: jest.fn() };
+      tool.applyGesturePatch(
+        entry,
+        { property: { pivot: { x: 4, y: -5 } } },
+        { context: { services: { boardApi } } },
+      );
+
+      expect(entry.property.pivot).toEqual({ x: 4, y: -5 });
+      expect(entry.pivot).toEqual({ x: 4, y: -5 });
+      expect(boardApi.modifyObject).toHaveBeenCalledWith("c/10", {
+        property: { pivot: { x: 4, y: -5 } },
+      });
+    });
+
+    test("Worker beginMol 挂起期间收到 cancel 应回滚全部几何与属性字段（Review Focus #3）", async () => {
+      let resolveBegin;
+      const beginPromise = new Promise((resolve) => {
+        resolveBegin = resolve;
+      });
+      const boardApi = {
+        beginMol: jest.fn(() => beginPromise),
+        amendMol: jest.fn(() => true),
+        endMol: jest.fn(),
+        abortMol: jest.fn(),
+      };
+      const processor = {
+        begin: jest.fn(),
+        update(modifier, interaction) {
+          for (const obj of interaction.objects) {
+            modifier.applyGesturePatch(
+              obj,
+              {
+                position: { x: 99, y: 88 },
+                transform: { a: 2, b: 0, c: 0, d: 3 },
+                data: { radius: 80 },
+                property: { pivot: { x: 5, y: 5 } },
+              },
+              interaction,
+            );
+          }
+        },
+        complete: jest.fn(),
+        cancel: jest.fn(),
+        displace: jest.fn(),
+        reset: jest.fn(),
+      };
+      class TestGestureModifier extends GestureBasedObjectModifierTool {}
+      const tool = new TestGestureModifier({ processor });
+      const entry = {
+        id: "c/pending",
+        type: "CircleObject",
+        position: new Vector(10, 20),
+        transform: { a: 1, b: 0, c: 0, d: 1 },
+        data: { radius: 20 },
+        property: { pivot: { x: 1, y: 2 } },
+        pivot: { x: 1, y: 2 },
+        geometryMetrics: { radius: 20 },
+        localBounds: { left: -20, top: -20, width: 40, height: 40 },
+        boundingBox: { left: -20, top: -20, width: 40, height: 40 },
+        renderPadding: 1.5,
+      };
+      const context = { services: { boardApi, supraKey: "handoff/1" } };
+      tool.receiveHandoffObjects([entry], context);
+
+      // 首帧启动 pending beginMol 并修改全部维度
+      tool.process({ signals: [{ type: "position", context: { value: { x: 10, y: 20 } } }] }, context);
+      expect(entry.position).toEqual(new Vector(99, 88));
+      expect(entry.transform).toEqual({ a: 2, b: 0, c: 0, d: 3 });
+      expect(entry.data.radius).toBe(80);
+      expect(entry.property.pivot).toEqual({ x: 5, y: 5 });
+
+      // 分子确认前触发 cancel
+      tool.process({ signals: [{ type: "cancel", context: {} }] }, context);
+      expect(entry.position).toEqual(new Vector(10, 20));
+      expect(entry.transform).toEqual({ a: 1, b: 0, c: 0, d: 1 });
+      expect(entry.data.radius).toBe(20);
+      expect(entry.property.pivot).toEqual({ x: 1, y: 2 });
+      expect(entry.pivot).toEqual({ x: 1, y: 2 });
+      expect(entry.geometryMetrics).toEqual({ radius: 20 });
+
+      // 挂起 Promise 延迟兑现后必须走 abortMol 自决
+      resolveBegin("mol/stale-1");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(boardApi.abortMol).toHaveBeenCalledWith("mol/stale-1");
+      expect(boardApi.amendMol).not.toHaveBeenCalled();
+    });
+
+    test("SIGNAL_TYPES.FLIP 走 beginMol→amendMol→endMol 且保持选中态", () => {
+      const boardApi = {
+        beginMol: jest.fn(() => "mol/flip-1"),
+        amendMol: jest.fn(() => true),
+        endMol: jest.fn(),
+        abortMol: jest.fn(),
+      };
+      const processor = {
+        begin: jest.fn(),
+        update: jest.fn(),
+        complete: jest.fn(),
+        cancel: jest.fn(),
+        displace: jest.fn(),
+        reset: jest.fn(),
+        flip: jest.fn((modifier, interaction, axis) => {
+          expect(axis).toBe("horizontal");
+          for (const obj of interaction.objects) {
+            modifier.applyGesturePatch(
+              obj,
+              { transform: { a: -1, b: 0, c: 0, d: 1 } },
+              interaction,
+            );
+          }
+        }),
+      };
+      class TestGestureModifier extends GestureBasedObjectModifierTool {}
+      const tool = new TestGestureModifier({ processor });
+      const entry = {
+        id: "s/flip",
+        type: "StrokeObject",
+        position: new Vector(10, 20),
+        transform: { a: 1, b: 0, c: 0, d: 1 },
+      };
+      const context = { services: { boardApi, supraKey: "handoff/7" } };
+      tool.receiveHandoffObjects([entry], context);
+
+      tool.process(
+        { signals: [{ type: SIGNAL_TYPES.FLIP, context: { axis: "horizontal" } }] },
+        context,
+      );
+
+      expect(processor.flip).toHaveBeenCalledTimes(1);
+      expect(boardApi.beginMol).toHaveBeenCalledWith(["s/flip"], { supraKey: "handoff/7" });
+      expect(boardApi.amendMol).toHaveBeenCalledWith("mol/flip-1", {
+        "s/flip": { transform: { a: -1, b: 0, c: 0, d: 1 } },
+      });
+      expect(boardApi.endMol).toHaveBeenCalledWith("mol/flip-1");
+      expect(tool._overlayModifiedObjects).toHaveLength(1);
+    });
+
+    test("摘要形态条目取消手势时清除新增的 data/property，hit:changed 同步清除残留 data", async () => {
+      const boardApi = {
+        beginMol: jest.fn(() => "mol/sum-1"),
+        amendMol: jest.fn(() => true),
+        endMol: jest.fn(),
+        abortMol: jest.fn(),
+        queryObjects: jest.fn(async () => [
+          {
+            id: "c/sum",
+            type: "CircleObject",
+            isActive: true,
+            position: { x: 100, y: 100 },
+            transform: { a: 1, b: 0, c: 0, d: 1 },
+            localBounds: { left: -50, top: -50, width: 100, height: 100 },
+            geometryMetrics: { radius: 50 },
+            pivot: null,
+          },
+        ]),
+      };
+      const processor = {
+        begin: jest.fn(),
+        update: jest.fn((modifier, interaction) => {
+          modifier.applyGesturePatch(
+            interaction.objects[0],
+            { data: { radius: 80 }, property: { pivot: { x: 5, y: 5 } } },
+            interaction,
+          );
+        }),
+        complete: jest.fn(),
+        cancel: jest.fn(),
+        displace: jest.fn(),
+        reset: jest.fn(),
+      };
+      class TestGestureModifier extends GestureBasedObjectModifierTool {}
+      const tool = new TestGestureModifier({ processor });
+      const entry = {
+        id: "c/sum",
+        type: "CircleObject",
+        position: new Vector(100, 100),
+        transform: { a: 1, b: 0, c: 0, d: 1 },
+        localBounds: { left: -50, top: -50, width: 100, height: 100 },
+        geometryMetrics: { radius: 50 },
+        pivot: null,
+      };
+      const context = { services: { boardApi } };
+      tool.receiveHandoffObjects([entry], context);
+
+      tool.process(
+        { signals: [{ type: SIGNAL_TYPES.POSITION, context: { value: { x: 120, y: 120 } } }] },
+        context,
+      );
+      expect(entry.data).toEqual({ radius: 80 });
+      expect(entry.property).toEqual({ pivot: { x: 5, y: 5 } });
+
+      tool.process({ signals: [{ type: SIGNAL_TYPES.CANCEL, context: {} }] }, context);
+      expect("data" in entry).toBe(false);
+      expect("property" in entry).toBe(false);
+      expect(entry.geometryMetrics.radius).toBe(50);
+      expect(entry.pivot).toBeNull();
+
+      // 手势外收到不含 data 的内核摘要，应清除残留 entry.data 并恢复 geometryMetrics
+      entry.data = { radius: 80 };
+      tool.process({ signals: [{ type: "hit:changed", context: {} }] }, context);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect("data" in entry).toBe(false);
+      expect(entry.geometryMetrics.radius).toBe(50);
+    });
+
+    test("stale hit:changed 与 umount 均调用 processor.reset()", async () => {
+      const processor = {
+        begin: jest.fn(),
+        update: jest.fn(),
+        complete: jest.fn(),
+        cancel: jest.fn(),
+        displace: jest.fn(),
+        reset: jest.fn(),
+      };
+      const boardApi = {
+        commitObjects: jest.fn(),
+        discardActiveObjects: jest.fn(),
+        queryObjects: jest.fn(async () => [
+          { id: "s/a", isActive: false },
+          { id: "s/b", isActive: false },
+        ]),
+      };
+      class TestGestureModifier extends GestureBasedObjectModifierTool {}
+      const tool = new TestGestureModifier({ processor });
+      const context = { services: { boardApi } };
+      tool.receiveHandoffObjects(
+        [
+          { id: "s/a", position: new Vector(0, 0) },
+          { id: "s/b", position: new Vector(50, 0) },
+        ],
+        context,
+      );
+
+      tool.process({ signals: [{ type: "hit:changed", context: {} }] }, context);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(processor.reset).toHaveBeenCalledTimes(1);
+
+      processor.reset.mockClear();
+      tool.receiveHandoffObjects([{ id: "s/c", position: new Vector(10, 10) }], context);
+      tool.umount(context);
+      expect(processor.reset).toHaveBeenCalledTimes(1);
     });
   });
 });

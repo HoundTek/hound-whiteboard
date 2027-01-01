@@ -19,6 +19,7 @@ import { createCompatSelectionEntriesForSummaries } from "../../../components/re
  * @typedef {Object} ModifyGesturePatch
  * @property {import("../../../../kernel/utils/math.js").Vector|import("../../../../kernel/types/types.js").Point2D} [position] - 对象世界坐标位置
  * @property {Record<string, any>} [data] - 类型专属几何数据补丁
+ * @property {Record<string, any>} [property] - 对象样式与行为属性补丁（如自定义旋转中心 pivot）
  * @property {import("../../../../kernel/types/types.js").TransformMatrix2D} [transform] - 对象变换矩阵补丁
  */
 
@@ -35,6 +36,7 @@ import { createCompatSelectionEntriesForSummaries } from "../../../components/re
  * @property {boolean} hasCancelSignal - 是否包含取消信号
  * @property {boolean} hasSuccessSignal - 是否包含提交信号
  * @property {boolean} hasDeleteSignal - 是否包含删除信号
+ * @property {"horizontal"|"vertical"|null} flipAxis - 翻转信号目标轴（无翻转信号时为 null）
  */
 
 /**
@@ -130,8 +132,40 @@ class ObjectModifierTool extends GestureTool {
       return [];
     }
 
+    // Worker 模式下优先读取与当前已上屏 liveBitmap 同帧的位姿快照，根治滞后果冻
+    const displayEntries = objects.map((entry) => {
+      const id = this.resolveObjectId(entry);
+      const renderedPose =
+        id != null && typeof viewport?.getRenderedObjectPose === "function"
+          ? viewport.getRenderedObjectPose(id)
+          : null;
+      if (
+        renderedPose?.boundingBox &&
+        entry &&
+        !(entry instanceof BasicObject) &&
+        renderedPose.transform &&
+        entry.transform &&
+        Math.abs((renderedPose.transform.a ?? 1) - (entry.transform.a ?? 1)) < 1e-6 &&
+        Math.abs((renderedPose.transform.b ?? 0) - (entry.transform.b ?? 0)) < 1e-6 &&
+        Math.abs((renderedPose.transform.c ?? 0) - (entry.transform.c ?? 0)) < 1e-6 &&
+        Math.abs((renderedPose.transform.d ?? 1) - (entry.transform.d ?? 1)) < 1e-6
+      ) {
+        entry.boundingBox = { ...renderedPose.boundingBox };
+      }
+      return renderedPose ?? entry;
+    });
+
+    if (typeof this.processor?.collectOverlayEntries === "function") {
+      return this.processor.collectOverlayEntries(
+        this,
+        displayEntries,
+        viewport,
+        renderer,
+      );
+    }
+
     return createCompatSelectionEntriesForSummaries(
-      objects,
+      displayEntries,
       "modifier",
       viewport,
     );
@@ -240,13 +274,46 @@ class ObjectModifierTool extends GestureTool {
     }
 
     if (patch.data != null) {
-      rpcPatch.data = patch.data;
+      rpcPatch.data = { ...patch.data };
       objectEntry.data = Object.assign({}, objectEntry.data, patch.data);
+      if (objectEntry.type === "CircleObject" && Number.isFinite(patch.data.radius)) {
+        const r = Math.max(0, patch.data.radius);
+        objectEntry.geometryMetrics = { ...(objectEntry.geometryMetrics ?? {}), radius: r };
+        objectEntry.localBounds = { left: -r, top: -r, width: r * 2, height: r * 2 };
+      } else if (
+        objectEntry.type === "EllipseObject" &&
+        (Number.isFinite(patch.data.radiusX) || Number.isFinite(patch.data.radiusY))
+      ) {
+        const rx = Number.isFinite(objectEntry.data.radiusX)
+          ? Math.max(0, objectEntry.data.radiusX)
+          : Math.max(0, objectEntry.geometryMetrics?.radiusX ?? 0);
+        const ry = Number.isFinite(objectEntry.data.radiusY)
+          ? Math.max(0, objectEntry.data.radiusY)
+          : Math.max(0, objectEntry.geometryMetrics?.radiusY ?? 0);
+        objectEntry.geometryMetrics = { radiusX: rx, radiusY: ry };
+        objectEntry.localBounds = { left: -rx, top: -ry, width: rx * 2, height: ry * 2 };
+      }
+      if (!(objectEntry instanceof BasicObject)) {
+        delete objectEntry.boundingBox;
+      }
+    }
+
+    if (patch.property != null) {
+      rpcPatch.property = { ...patch.property };
+      objectEntry.property = Object.assign({}, objectEntry.property, patch.property);
+      if ("pivot" in patch.property) {
+        objectEntry.pivot = patch.property.pivot
+          ? { x: patch.property.pivot.x, y: patch.property.pivot.y }
+          : null;
+      }
     }
 
     if (patch.transform != null) {
       rpcPatch.transform = { ...patch.transform };
       objectEntry.transform = { ...patch.transform };
+      if (!(objectEntry instanceof BasicObject)) {
+        delete objectEntry.boundingBox;
+      }
     }
 
     const objectId = this.resolveObjectId(objectEntry);
@@ -652,6 +719,109 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
    * @returns {void}
    * @private
    */
+  /**
+   * 捕获对象条目的全维度轻量快照（供 abortMol 回滚与 pending resolveMol 补发）
+   * @param {import("../../../../kernel/types/types.js").LightweightObjectEntry} obj - 对象条目
+   * @returns {Object} 快照
+   * @private
+   */
+  #captureEntrySnapshot(obj) {
+    const pos = this.resolveModifiedObjectPosition(obj);
+    return {
+      position: pos ? { x: pos.x, y: pos.y } : null,
+      transform: obj?.transform ? { a: obj.transform.a, b: obj.transform.b, c: obj.transform.c, d: obj.transform.d } : undefined,
+      data: obj?.data ? { ...obj.data } : undefined,
+      property: obj?.property ? { ...obj.property } : undefined,
+      boundingBox: obj?.boundingBox ? { ...obj.boundingBox } : undefined,
+      localBounds: obj?.localBounds ? { ...obj.localBounds } : undefined,
+      renderPadding: obj?.renderPadding,
+      pivot: obj?.pivot ? { x: obj.pivot.x, y: obj.pivot.y } : obj?.pivot === null ? null : undefined,
+      geometryMetrics: obj?.geometryMetrics ? { ...obj.geometryMetrics } : obj?.geometryMetrics === null ? null : undefined,
+      dirtyKeys: {
+        hasData: obj?.data !== undefined,
+        hasProperty: obj?.property !== undefined,
+        hasTransform: obj?.transform !== undefined,
+      },
+    };
+  }
+
+  /**
+   * 将对象条目还原到指定快照
+   * @param {import("../../../../kernel/types/types.js").LightweightObjectEntry} obj - 对象条目
+   * @param {Object} snapshot - 快照
+   * @returns {void}
+   * @private
+   */
+  #restoreEntrySnapshot(obj, snapshot) {
+    if (!obj || !snapshot) return;
+    if (snapshot.position) {
+      obj.position = new Vector(snapshot.position.x ?? 0, snapshot.position.y ?? 0);
+    }
+    if (snapshot.transform !== undefined) {
+      obj.transform = { ...snapshot.transform };
+    } else if (snapshot.dirtyKeys?.hasTransform === false && !(obj instanceof BasicObject)) {
+      delete obj.transform;
+    }
+    if (snapshot.data !== undefined) {
+      obj.data = { ...snapshot.data };
+    } else if (snapshot.dirtyKeys?.hasData === false && !(obj instanceof BasicObject)) {
+      delete obj.data;
+    }
+    if (snapshot.property !== undefined) {
+      obj.property = { ...snapshot.property };
+    } else if (snapshot.dirtyKeys?.hasProperty === false && !(obj instanceof BasicObject)) {
+      delete obj.property;
+    }
+    if (snapshot.boundingBox !== undefined) {
+      obj.boundingBox = { ...snapshot.boundingBox };
+    }
+    if (snapshot.localBounds !== undefined) {
+      obj.localBounds = { ...snapshot.localBounds };
+    }
+    if (snapshot.renderPadding !== undefined) {
+      obj.renderPadding = snapshot.renderPadding;
+    }
+    if (snapshot.pivot !== undefined) {
+      obj.pivot = snapshot.pivot ? { ...snapshot.pivot } : null;
+    }
+    if (snapshot.geometryMetrics !== undefined) {
+      obj.geometryMetrics = snapshot.geometryMetrics ? { ...snapshot.geometryMetrics } : null;
+    }
+  }
+
+  /**
+   * 从内核摘要同步单个本地条目全部可用几何/位姿字段
+   * @param {import("../../../../kernel/types/types.js").LightweightObjectEntry} obj - 本地条目
+   * @param {Object} summary - 内核对象摘要
+   * @returns {void}
+   * @private
+   */
+  #applySummaryToEntry(obj, summary) {
+    if (!obj || !summary) return;
+    const position = Vector.parse(summary.position);
+    if (position) obj.position = position;
+    if (summary.transform) obj.transform = { ...summary.transform };
+    if (summary.data !== undefined) {
+      obj.data = summary.data ? { ...summary.data } : undefined;
+    } else if (!(obj instanceof BasicObject) && "data" in obj) {
+      delete obj.data;
+    }
+    if (summary.boundingBox) obj.boundingBox = { ...summary.boundingBox };
+    if (summary.localBounds !== undefined) {
+      obj.localBounds = summary.localBounds ? { ...summary.localBounds } : null;
+    }
+    if (summary.renderPadding !== undefined) obj.renderPadding = summary.renderPadding;
+    if (summary.pivot !== undefined) {
+      obj.pivot = summary.pivot ? { ...summary.pivot } : null;
+      if (obj.property) {
+        obj.property = { ...obj.property, pivot: obj.pivot ? { ...obj.pivot } : null };
+      }
+    }
+    if (summary.geometryMetrics !== undefined) {
+      obj.geometryMetrics = summary.geometryMetrics ? { ...summary.geometryMetrics } : null;
+    }
+  }
+
   #ensureMol(context, objects) {
     if (this._molId !== null || this._molPending !== null) return;
     const boardApi = context?.services?.boardApi;
@@ -680,7 +850,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
     this._molBeginPositions = new Map(
       objects.map((obj) => [
         this.resolveObjectId(obj) ?? obj,
-        this.resolveModifiedObjectPosition(obj),
+        this.#captureEntrySnapshot(obj),
       ]),
     );
     if (typeof allocated?.then === "function") {
@@ -695,7 +865,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
         return;
       }
       // Worker 兜底模式：molId 经 RPC 确认异步到达；确认前补丁只落本地条目，
-      // 确认后由 #resolveMol 补发最新绝对坐标（幂等覆盖，中间帧由本地渲染承担）
+      // 确认后由 #resolveMol 补发最新绝对位姿（幂等覆盖，中间帧由本地渲染承担）
       const pending = { closing: null, context, objects };
       this._molPending = pending;
       Promise.resolve(allocated).then(
@@ -738,9 +908,22 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
     const patches = {};
     for (const obj of pending.objects) {
       const objectId = this.resolveObjectId(obj);
+      if (objectId == null) continue;
+      const patch = {};
       const position = this.resolveModifiedObjectPosition(obj);
-      if (objectId != null && position) {
-        patches[objectId] = { position: { x: position.x, y: position.y } };
+      if (position) patch.position = { x: position.x, y: position.y };
+      const beginSnap = this._molBeginPositions?.get(objectId);
+      if (obj.transform && (!beginSnap?.transform || JSON.stringify(obj.transform) !== JSON.stringify(beginSnap.transform))) {
+        patch.transform = { a: obj.transform.a, b: obj.transform.b, c: obj.transform.c, d: obj.transform.d };
+      }
+      if (obj.data && (!beginSnap?.data || JSON.stringify(obj.data) !== JSON.stringify(beginSnap.data))) {
+        patch.data = { ...obj.data };
+      }
+      if (obj.property && (!beginSnap?.property || JSON.stringify(obj.property) !== JSON.stringify(beginSnap.property))) {
+        patch.property = { ...obj.property };
+      }
+      if (Object.keys(patch).length > 0) {
+        patches[objectId] = patch;
       }
     }
     const alive =
@@ -777,10 +960,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
         const byId = new Map((summaries ?? []).map((s) => [String(s?.id), s]));
         for (const obj of objects) {
           const summary = byId.get(String(this.resolveObjectId(obj)));
-          const position = Vector.parse(summary?.position);
-          if (position) {
-            obj.position = position;
-          }
+          this.#applySummaryToEntry(obj, summary);
         }
         this.requestUiOverlayRefresh(context);
       })
@@ -845,9 +1025,9 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
     if (!beginPositions) return;
     for (const obj of objects) {
       const key = this.resolveObjectId(obj) ?? obj;
-      const beginPosition = beginPositions.get(key);
-      if (beginPosition) {
-        obj.position = new Vector(beginPosition.x ?? 0, beginPosition.y ?? 0);
+      const beginSnapshot = beginPositions.get(key);
+      if (beginSnapshot) {
+        this.#restoreEntrySnapshot(obj, beginSnapshot);
       }
     }
   }
@@ -902,6 +1082,14 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
    */
   buildModifyInteractionContext(signalPacket, context = {}, objects = []) {
     const baseInteraction = super.buildInteraction(signalPacket, context);
+    const flipSignal = (signalPacket.signals ?? []).find(
+      (s) => s?.type === SIGNAL_TYPES.FLIP,
+    );
+    const flipAxis =
+      flipSignal?.context?.axis === "horizontal" ||
+      flipSignal?.context?.axis === "vertical"
+        ? flipSignal.context.axis
+        : null;
     return {
       ...baseInteraction,
       displacement: this._extractDisplacement(signalPacket, context),
@@ -912,6 +1100,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
       hasDeleteSignal: (signalPacket.signals ?? []).some(
         (s) => s?.type === SIGNAL_TYPES.DELETE,
       ),
+      flipAxis,
     };
   }
 
@@ -926,10 +1115,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
   #syncHeldEntryPositions(held, byId, context) {
     for (const obj of held) {
       const summary = byId.get(String(this.resolveObjectId(obj)));
-      const position = Vector.parse(summary?.position);
-      if (position) {
-        obj.position = position;
-      }
+      this.#applySummaryToEntry(obj, summary);
     }
     this.requestUiOverlayRefresh(context);
   }
@@ -978,6 +1164,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
           // 在途分子一并中止，防止悬挂分子的后续 amend 落到已失效对象
           this.#abortMol(context);
           this._molBeginPositions = null;
+          this.processor.reset();
           if (this.isGestureActive) {
             // 手势进行中：回滚几何
             this.discardAction(context);
@@ -1038,6 +1225,11 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
       return;
     }
 
+    if (interaction.flipAxis) {
+      this._handleFlip(interaction, context, objects);
+      return;
+    }
+
     if (interaction.hasCancelSignal) {
       this._handleCancel(interaction, context, objects);
       return;
@@ -1095,6 +1287,30 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
       supraKey: context?.services?.supraKey,
     });
     this.completeAction(context);
+  }
+
+  /**
+   * 处理 flip 信号：绕当前选区中心按屏幕水平/垂直轴镜像翻转持有对象
+   * @param {ModifyGestureInteraction} interaction - 当前交互上下文
+   * @param {import("../../dag-type.js").DevicesDAGHandlerContext} context - 设备图处理器上下文
+   * @param {import("../../../../kernel/types/types.js").LightweightObjectEntry[]} objects - 活动对象
+   * @private
+   */
+  _handleFlip(interaction, context, objects) {
+    if (typeof this.processor?.flip !== "function") return;
+    if (this.isGestureActive) {
+      this.completeGesture(interaction);
+      this.isGestureActive = false;
+      this.#endMol(context);
+    }
+    this.#ensureMol(context, objects);
+    this.withGeometryMutation(
+      context,
+      () => this.processor.flip(this, interaction, interaction.flipAxis),
+      objects,
+      { captureSnapshot: false },
+    );
+    this.#endMol(context);
   }
 
   /**

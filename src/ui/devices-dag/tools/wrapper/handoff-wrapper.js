@@ -6,8 +6,23 @@
  */
 
 import { SignalPacket } from "../../dag-core/signal.js";
+import { SIGNAL_TYPES } from "../../dag-core/signal-types.js";
 import { normalizeObjectCollection } from "../tool.js";
 import { WrapperTool } from "./wrapper-tool.js";
+
+/**
+ * 在空闲 first 相位到达时不应开启会话超分子的控制/广播信号集合
+ * @type {ReadonlySet<string>}
+ */
+const NON_SESSION_OPEN_SIGNALS = new Set([
+  SIGNAL_TYPES.FLIP,
+  SIGNAL_TYPES.DELETE,
+  SIGNAL_TYPES.CANCEL,
+  SIGNAL_TYPES.SUCCESS,
+  SIGNAL_TYPES.END,
+  SIGNAL_TYPES.END_ACTION,
+  "hit:changed",
+]);
 
 /** 会话超分子模块级单调序号（跨 wrapper 实例唯一） @type {number} */
 let handoffSessionSeq = 0;
@@ -256,8 +271,13 @@ class HandoffWrapperTool extends WrapperTool {
       this.#mirrorPhase(context);
     }
 
-    // first 阶段信号到达 = 一次「选择 → 修改 → 提交」会话开始：开启会话超分子
-    if (this.#phase === "first") {
+    // first 阶段仅在出现非控制/广播信号时开启会话超分子
+    if (
+      this.#phase === "first" &&
+      packet.signals.some(
+        (signal) => signal?.type && !NON_SESSION_OPEN_SIGNALS.has(signal.type),
+      )
+    ) {
       this.#openSessionSupra(context);
     }
 

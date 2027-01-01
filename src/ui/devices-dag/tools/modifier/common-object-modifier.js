@@ -48,8 +48,44 @@ class CommonObjectModifierTool extends GestureBasedObjectModifierTool {
    */
   canBeginGesture(interaction) {
     const { objects, position } = interaction;
+    if (typeof this.processor?.hitTestHandle === "function") {
+      const zoom = interaction?.context?.services?.viewport?.zoom ?? 1;
+      if (this.processor.hitTestHandle(this, objects, position, zoom)) {
+        return true;
+      }
+    }
+    if (typeof this.processor?.containsPoint === "function") {
+      return this.processor.containsPoint(this, objects, position);
+    }
     const result = this._isPositionInsideCombinedRect(objects, position);
     return result;
+  }
+
+  /**
+   * 悬停光标命中检测：优先返回控制点，其次选区内部 move，未命中返回 null
+   * @param {{ x: number, y: number }} worldPos - 指针世界坐标
+   * @param {import("../../../components/orchestration/viewport.js").Viewport} [viewport] - 视口
+   * @returns {Object | { role: "move", cursor: "move" } | null} 命中结果
+   */
+  hitTestHoverHandle(worldPos, viewport) {
+    const objects = this._overlayModifiedObjects;
+    if (!worldPos || !Array.isArray(objects) || objects.length === 0) {
+      return null;
+    }
+    const zoom = Number.isFinite(viewport?.zoom) && viewport.zoom > 0 ? viewport.zoom : 1;
+    if (typeof this.processor?.hitTestHandle === "function") {
+      const handle = this.processor.hitTestHandle(this, objects, worldPos, zoom);
+      if (handle) return handle;
+    }
+    if (typeof this.processor?.containsPoint === "function") {
+      if (this.processor.containsPoint(this, objects, worldPos)) {
+        return { role: "move", cursor: "move" };
+      }
+      return null;
+    }
+    return this._isPositionInsideCombinedRect(objects, worldPos)
+      ? { role: "move", cursor: "move" }
+      : null;
   }
 
   /**

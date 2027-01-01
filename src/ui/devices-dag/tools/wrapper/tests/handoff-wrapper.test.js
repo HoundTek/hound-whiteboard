@@ -565,4 +565,32 @@ describe("HandoffWrapperTool", () => {
       boardCore.operationLog.toArray().filter((r) => r.type === "undo"),
     ).toHaveLength(1);
   });
+
+  test("空闲 first 相位收到控制/广播信号时不开启悬挂会话超分子", () => {
+    const first = new CollectingTool();
+    const second = new CollectingTool();
+    const wrapper = new HandoffWrapperTool({ first, second });
+    const beginSupra = jest.fn();
+    const { dag } = mountHandoff(wrapper, {
+      boardApi: { beginSupra, endSupra: jest.fn() },
+    });
+
+    for (const signal of [
+      { type: "flip", context: { axis: "horizontal" } },
+      { type: "delete", context: {} },
+      { type: "hit:changed", context: {} },
+      { type: "cancel", context: {} },
+      { type: "success", context: {} },
+      { type: "end", context: {} },
+      { type: "end-action", context: {} },
+    ]) {
+      dispatchToHandoff(dag, [signal]);
+    }
+    expect(beginSupra).not.toHaveBeenCalled();
+
+    dispatchToHandoff(dag, [
+      { type: "position", context: { value: { x: 10, y: 20 } } },
+    ]);
+    expect(beginSupra).toHaveBeenCalledTimes(1);
+  });
 });

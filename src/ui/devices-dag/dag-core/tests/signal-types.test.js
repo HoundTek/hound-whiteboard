@@ -21,6 +21,7 @@ describe("SIGNAL_TYPES 与 payload 契约校验", () => {
       OBJECT_CANCEL: "object-cancel",
       SUCCESS: "success",
       DELETE: "delete",
+      FLIP: "flip",
       END_ACTION: "end-action",
       PROPERTY: "property",
       TOOL_SWITCH: "tool-switch",
