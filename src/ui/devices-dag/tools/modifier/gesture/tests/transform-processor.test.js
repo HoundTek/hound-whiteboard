@@ -432,4 +432,95 @@ describe("TransformGestureProcessor", () => {
     const edgeAngle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
     expect(edgeAngle).toBeCloseTo((30 * Math.PI) / 180, 2);
   });
+
+  test("多选旋转后经外部撤销同步回退位姿，再次水平翻转保持组 OBB 角度为 0°", () => {
+    const { modifier, processor } = createTestModifier();
+    const a = makeCircleEntry("c/undo-a", { x: 60, y: 100 }, 20);
+    const b = makeCircleEntry("c/undo-b", { x: 140, y: 100 }, 20);
+    const objects = [a, b];
+
+    // 记录初始位姿（0°）
+    const initPoses = objects.map((obj) => ({
+      position: new Vector(obj.position.x, obj.position.y),
+      transform: { ...obj.transform },
+    }));
+
+    const obb0 = processor.getActiveObb(objects);
+    const rotStart = obbLocalToWorld(obb0, { x: 0, y: -(obb0.halfH + 26) });
+    const pivot = obb0.center;
+    const rad = (30 * Math.PI) / 180;
+    const dx = rotStart.x - pivot.x;
+    const dy = rotStart.y - pivot.y;
+    const rotEnd = {
+      x: pivot.x + dx * Math.cos(rad) - dy * Math.sin(rad),
+      y: pivot.y + dx * Math.sin(rad) + dy * Math.cos(rad),
+    };
+
+    processor.begin(modifier, makeInteraction(objects, rotStart));
+    processor.update(modifier, makeInteraction(objects, rotEnd));
+    processor.complete(modifier, makeInteraction(objects, rotEnd, { hasEndSignal: true }));
+    expect(processor.getActiveObb(objects).angle).toBeCloseTo(rad, 3);
+
+    // 模拟外部 undo 恢复旋转前位姿并通知处理器同步
+    objects.forEach((obj, i) => {
+      obj.position = new Vector(initPoses[i].position.x, initPoses[i].position.y);
+      obj.transform = { ...initPoses[i].transform };
+    });
+    processor.syncExternalState(modifier, objects);
+    expect(processor.getActiveObb(objects).angle).toBeCloseTo(0, 4);
+
+    // 水平翻转后组角度应保持 0°，而不是变成 -30°
+    processor.flip(modifier, makeInteraction(objects, null), "horizontal");
+    expect(processor.getActiveObb(objects).angle).toBeCloseTo(0, 4);
+  });
+
+  test("多选旋转后平移再经外部撤销同步回退到旋转后位姿，保留 30° 且翻转变为 -30°", () => {
+    const { modifier, processor } = createTestModifier();
+    const a = makeCircleEntry("c/undo-mv-a", { x: 60, y: 100 }, 20);
+    const b = makeCircleEntry("c/undo-mv-b", { x: 140, y: 100 }, 20);
+    const objects = [a, b];
+
+    const obb0 = processor.getActiveObb(objects);
+    const rotStart = obbLocalToWorld(obb0, { x: 0, y: -(obb0.halfH + 26) });
+    const pivot = obb0.center;
+    const rad = (30 * Math.PI) / 180;
+    const dx = rotStart.x - pivot.x;
+    const dy = rotStart.y - pivot.y;
+    const rotEnd = {
+      x: pivot.x + dx * Math.cos(rad) - dy * Math.sin(rad),
+      y: pivot.y + dx * Math.sin(rad) + dy * Math.cos(rad),
+    };
+
+    // 旋转 +30°
+    processor.begin(modifier, makeInteraction(objects, rotStart));
+    processor.update(modifier, makeInteraction(objects, rotEnd));
+    processor.complete(modifier, makeInteraction(objects, rotEnd, { hasEndSignal: true }));
+    const rotatedPoses = objects.map((obj) => ({
+      position: new Vector(obj.position.x, obj.position.y),
+      transform: { ...obj.transform },
+    }));
+
+    // 再平移
+    const centerAfterRot = processor.getActiveObb(objects).center;
+    processor.begin(modifier, makeInteraction(objects, centerAfterRot));
+    processor.update(
+      modifier,
+      makeInteraction(objects, { x: centerAfterRot.x + 40, y: centerAfterRot.y + 20 }),
+    );
+    processor.complete(
+      modifier,
+      makeInteraction(objects, { x: centerAfterRot.x + 40, y: centerAfterRot.y + 20 }, { hasEndSignal: true }),
+    );
+
+    // 模拟外部 undo 回到旋转后位姿
+    objects.forEach((obj, i) => {
+      obj.position = new Vector(rotatedPoses[i].position.x, rotatedPoses[i].position.y);
+      obj.transform = { ...rotatedPoses[i].transform };
+    });
+    processor.syncExternalState(modifier, objects);
+    expect(processor.getActiveObb(objects).angle).toBeCloseTo(rad, 3);
+
+    processor.flip(modifier, makeInteraction(objects, null), "horizontal");
+    expect(processor.getActiveObb(objects).angle).toBeCloseTo(-rad, 3);
+  });
 });

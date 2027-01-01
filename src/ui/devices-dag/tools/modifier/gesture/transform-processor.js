@@ -79,12 +79,16 @@ const MAX_GROUP_POSE_HISTORY = 64;
  * @returns {string} 位姿指纹
  */
 function computeGroupPoseFingerprint(objects) {
+  const norm = (value, fallback) => {
+    const n = Number.isFinite(value) ? value : fallback;
+    return Math.abs(n) < 1e-9 ? 0 : n;
+  };
   return objects
     .map((obj) => {
-      const px = Number.isFinite(obj?.position?.x) ? obj.position.x.toFixed(4) : "0";
-      const py = Number.isFinite(obj?.position?.y) ? obj.position.y.toFixed(4) : "0";
+      const px = norm(obj?.position?.x, 0).toFixed(4);
+      const py = norm(obj?.position?.y, 0).toFixed(4);
       const m = normalizeMatrix(obj?.transform);
-      return `${px},${py},${m.a.toFixed(5)},${m.b.toFixed(5)},${m.c.toFixed(5)},${m.d.toFixed(5)}`;
+      return `${px},${py},${norm(m.a, 1).toFixed(5)},${norm(m.b, 0).toFixed(5)},${norm(m.c, 0).toFixed(5)},${norm(m.d, 1).toFixed(5)}`;
     })
     .join(";");
 }
@@ -240,6 +244,9 @@ class TransformGestureProcessor {
       this._sessionPivotWorld = null;
       this._lastPivotClick = null;
       this._groupPoseHistory.clear();
+      if (objects.length > 1) {
+        this._recordGroupPoseSnapshot(objects);
+      }
     }
   }
 
@@ -741,6 +748,9 @@ class TransformGestureProcessor {
       this._dragProcessor.complete(modifier, interaction);
     }
     this._activeGesture = null;
+    if (Array.isArray(interaction?.objects) && interaction.objects.length > 1) {
+      this._recordGroupPoseSnapshot(interaction.objects);
+    }
   }
 
   /**
@@ -814,6 +824,9 @@ class TransformGestureProcessor {
         x: this._sessionPivotWorld.x + interaction.displacement.x,
         y: this._sessionPivotWorld.y + interaction.displacement.y,
       };
+    }
+    if (Array.isArray(interaction?.objects) && interaction.objects.length > 1) {
+      this._recordGroupPoseSnapshot(interaction.objects);
     }
   }
 
@@ -934,6 +947,26 @@ class TransformGestureProcessor {
     }
 
     return entries;
+  }
+
+  /**
+   * 外部状态同步（如 undo/redo 或远端回放更新对象位姿后对齐组角度与旋转中心）
+   * @param {import("../object-modifier.js").ObjectModifierTool} modifier - 宿主工具
+   * @param {Array<Object>} objects - 已同步后的当前选中对象集
+   * @returns {void}
+   */
+  syncExternalState(modifier, objects) {
+    if (!Array.isArray(objects) || objects.length <= 1) return;
+    this._syncSelectionSession(modifier, objects);
+    const snapshot = this._groupPoseHistory.get(computeGroupPoseFingerprint(objects));
+    if (snapshot) {
+      this._sessionGroupAngle = snapshot.groupAngle;
+      this._sessionPivotWorld = snapshot.pivotWorld ? { ...snapshot.pivotWorld } : null;
+    } else {
+      this._sessionGroupAngle = 0;
+      this._sessionPivotWorld = null;
+      this._recordGroupPoseSnapshot(objects);
+    }
   }
 
   /**
