@@ -168,12 +168,12 @@ flowchart BT
 
 `hit` 是操作历史模块。OperationLog 保存权威记录，HitCommitter 统一提交，HistoryGraph 派生版本 DAG，HistoryCursor 与 FollowGroupRegistry 管理本地视图。
 
-- `operation.js`：对象分子、Undo/Redo、恢复版本与闭合超分子记录的载荷、校验和 id 构造
-- `operation-log.js`：append-only 操作日志（序号连续与时间单调把关、追加事件订阅、序列化往返）
-- `hit-committer.js`：commit 边界单管线（记录构造、时间标记、parentIds 与 sourceWatermark、指定式超分子与简并）
+- `operation.js`：对象分子、Undo/Redo、恢复版本、分支与合并记录的载荷、校验和 id 构造
+- `operation-log.js`：append-only 操作日志（序号连续与时间单调把关、分子批次索引、追加事件订阅、序列化往返）
+- `hit-committer.js`：commit 边界单管线（记录构造、时间标记、parentIds 与 sourceWatermark、分子批次 id 分配）
 - `operation-set.js` / `version-node.js`：不可变持久化操作集合与版本节点；`sourceWatermark` 仅用于日志同步，版本投影由操作集合决定。
 - `history-graph.js`：共享操作 DAG，普通版本继承父集合，合并版本求多父集合并集。
-- `operation-activation.js`：按目标事件流求值 Undo/Redo，聚合撤销直接展开 supraId 成员。
+- `operation-activation.js`：按目标事件流求值 Undo/Redo（显式 `targetOperationIds`）。
 - `join-cursor.js`：由真实 frontier 派生单逻辑游标，多父 Join 不占日志记录。
 - `follow-group-registry.js`：按 groupId 维护真实 head frontier、branch successor 与组游标。
 - `history-cursor.js` / `version-checkpoint-store.js`：本端 group/view/write cursor 与可淘汰的版本检查点。
@@ -192,7 +192,7 @@ flowchart BT
 
 ### `kernel/api/`
 
-- `board-api.js`：BoardApi 契约面（对象操作、AOM 控制、擦除、撤销/重做、远端应用入口、会话元数据；分子面 `beginMol` / `amendMol` / `endMol` / `abortMol` 与超分子面 `beginSupra` / `endSupra` / `abortSupra`；digest 面 `queryOpenMols` / `queryMolAmendSince` / `queryLogHash` / `queryStateHash` / `queryDerivedStateHash` / `queryLayerHash` / `queryDerivedLayerHash` / `repairStateFromLog`）
+- `board-api.js`：BoardApi 契约面（对象操作、AOM 控制、擦除、撤销/重做、远端应用入口、会话元数据；分子面 `beginMol` / `amendMol` / `endMol` / `abortMol` / `allocateMolId`；默认撤销查询 `queryLatestUndoableOperation`；digest 面 `queryOpenMols` / `queryMolAmendSince` / `queryLogHash` / `queryStateHash` / `queryDerivedStateHash` / `queryLayerHash` / `queryDerivedLayerHash` / `repairStateFromLog`）
 - `board-api-routes.js`：RPC 路由表（方法名到契约面方法的分发与 flush 策略）
 
 ### `kernel/store/`

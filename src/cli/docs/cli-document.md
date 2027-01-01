@@ -132,7 +132,7 @@ hwb <命令> [--daemon <名> | --path <板目录>] [--标志 值]
 | `choose <对象id...> --choice <名>`                                                                    | 把对象选入命名 choice（AOM 命名选择注册表权威；同一对象同时只属一个 choice；写命令）                                                                                     |
 | `choices`                                                                                             | 列出全部 choice 及成员状态（驻留标 active；未恢复种子标 active:false）                                                                                                   |
 | `unchoose <名> (--apply\|--discard)`                                                                  | 结束一个 choice：--apply 提交修改 / --discard 放弃修改（写命令）                                                                                                         |
-| `modify <对象id> <修改标志>`                                                                          | 修改单对象；未选中时自动 choose→modify→commit 超分子会话，闭合折叠为一个聚合节点（写命令）                                                                               |
+| `modify <对象id> <修改标志>`                                                                          | 修改单对象；未选中时自动以同一 `molId` 原子执行 choose→modify→commit（写命令）                                                                               |
 | `modify --choice <名> <修改标志>`                                                                     | 修改 choice 成员；增量逐对象换算，全量仅单成员 choice 允许（写命令）                                                                                                     |
 | `completion <bash\|zsh\|fish>`                                                                        | 输出 shell 补全脚本                                                                                                                                                       |
 | `help [<主题>]`                                                                                       | 打印总览或指定主题的详细帮助（用法、参数、标志、环境变量、退出状态与相关命令）                                                                                            |
@@ -334,8 +334,8 @@ choose/unchoose 的日志记录均携带 choice 名，活动事件仅 choose 携
 
 modify 的两条路径（写命令均经 daemon，语义统一为驻留）：
 
-- **choice 路径**：增量标志逐成员换算（读各自当前值计算新值），修改驻留 AOM 活动对象（GUI 可实时看到选中与变化），`unchoose --apply` 一次性提交（修改与取消选择分子同属一个超分子，闭合折叠为一个聚合节点）。
-- **单对象路径**：对象未选中时自动执行 choose→modify→commit 超分子会话（成员记录即时物化挂 supraId，endSupra 折叠为一个聚合节点）；对象已属某 choice 时按该 choice 语义修改（成员归属先查注册表，未驻留回退文件种子）。
+- **choice 路径**：增量标志逐成员换算（读各自当前值计算新值），修改驻留 AOM 活动对象（GUI 可实时看到选中与变化），`unchoose --apply` 一次性提交（修改与取消选择分子共享同一 `molId`）。
+- **单对象路径**：对象未选中时自动分配 `molId` 执行 choose→modify→commit 原子批次；对象已属某 choice 时按该 choice 语义修改（成员归属先查注册表，未驻留回退文件种子）。
 
 choice 全量修改（--position/--transform/--property/--data）仅单成员 choice 允许；多成员 choice 请用增量标志。
 

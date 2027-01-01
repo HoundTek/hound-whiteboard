@@ -82,9 +82,9 @@ Worker 侧分发由路由表 [board-api-routes.js](../../../kernel/api/board-api
 | 方法                                | 说明                                                                                                                  |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `createObject(type, props)`         | 创建对象实例并加入 AOM 动态图。`props` 需含 `id` / `position`。不触发区块加载                                         |
-| `commitObjects(objectIds, options)` | 将 AOM 中的对象按动态层关系写入区块静态图。走 `ActiveObjectManager.apply` 路径；`options.supraKey` 可指定进入的超分子 |
-| `deleteObjects(objectIds, options)` | 删除对象并移入 trash（可撤销恢复）                                                                                    |
-| `eraseData(payload, options)`       | 数据擦除（轨迹段 + 半径）；`options.supraKey` 可指定会话 key 使一次擦除手势凝聚为一个节点                             |
+| `commitObjects(objectIds, options)` | 将 AOM 中的对象按动态层关系写入区块静态图。走 `ActiveObjectManager.apply` 路径；`options.molId` 可指定归属批次 |
+| `deleteObjects(objectIds, options)` | 删除对象并移入 trash（可撤销恢复）；`options.molId` 可指定归属批次 |
+| `eraseData(payload, options)`       | 数据擦除（轨迹段 + 半径）；`options.molId` 可指定归属批次 |
 
 ### 对象修改（高频写入）
 
@@ -109,8 +109,8 @@ Worker 侧分发由路由表 [board-api-routes.js](../../../kernel/api/board-api
 
 | 方法                                        | 说明                                                                                      |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `addActiveObjects(objectIds, options?)`     | 将对象从静态图检出到 AOM 动态图；`options.supraKey` 指定超分子、`options.choice` 命名选择 |
-| `discardActiveObjects(objectIds, options?)` | 将对象从 AOM 丢弃，不修改静态图；`options.supraKey` 指定超分子                            |
+| `addActiveObjects(objectIds, options?)`     | 将对象从静态图检出到 AOM 动态图；`options.molId` 指定归属批次、`options.choice` 命名选择 |
+| `discardActiveObjects(objectIds, options?)` | 将对象从 AOM 丢弃，不修改静态图；`options.molId` 指定归属批次 |
 
 ### 查询
 
@@ -156,8 +156,9 @@ Worker 侧分发由路由表 [board-api-routes.js](../../../kernel/api/board-api
 
 | 方法                   | 说明                                                       |
 | ---------------------- | ---------------------------------------------------------- |
-| `undo(targetNodeId?)` | 撤销本端最近活动操作，或显式指定的活动操作；supraId 聚合撤销 |
-| `redo()`              | 重做本端最近一条生效且未被新工作洗刷的 Undo                |
+| `undo(target?)` | 撤销本端最近实质活动操作（跳过纯选区边界），或显式撤销指定的 `targetNodeId` / `{ targetOperationIds, targetMolIds }` |
+| `queryLatestUndoableOperation()` | 查询本端当前默认可撤销的实质操作摘要（供前端 `LocalUndoGroupManager` 判断分组命中） |
+| `redo()` | 重做本端最近一条生效且未被新工作洗刷的 Undo |
 
 ### 增量式分子
 
@@ -169,13 +170,11 @@ Worker 侧分发由路由表 [board-api-routes.js](../../../kernel/api/board-api
 | `abortMol(molId)`                  | 中止分子（丢弃 amend 流，实例还原到手势起点）                                |
 | `queryOpenMols()`                  | 查询本端未闭合分子清单（断线重连对账用）                                     |
 
-### 超分子会话
+### 分子批次 id
 
-| 方法              | 说明                                                                                            |
-| ----------------- | ----------------------------------------------------------------------------------------------- |
-| `beginSupra(key)` | 按 key 开启超分子：成员记录即时物化上链（携带 supraId），不缓冲草稿                             |
-| `endSupra(key)`   | 先强制闭合在途分子，再追加 close-supra 记录；聚合撤销按 supraId 展开全部成员 |
-| `abortSupra(key)` | 丢弃未闭合分子，并逐个撤销已物化成员                                                            |
+| 方法              | 说明 |
+| ----------------- | ---- |
+| `allocateMolId()` | 分配一个单次原子批次使用的分子 id（`molId`） |
 
 ### 会话元数据
 

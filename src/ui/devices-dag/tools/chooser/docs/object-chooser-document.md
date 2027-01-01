@@ -115,9 +115,9 @@ getSelectionRegion(context)
    `replaceSelection` 返回 Promise，结果未知按全量接受）
 6. 写入 `_selectedObjects` 并同步发布 objects 投影（`setContextObjects`）
 
-discard / add 调用均携带 handoff 注入槽位上下文的 `supraKey`
-（`context.services.supraKey`），挂入会话超分子；`discardAction` / `umount`
-中的 discard 同理。
+若处于 `HandoffWrapperTool` 本地撤销分组会话中（`context.services.undoGroupKey` 与
+`undoGroupManager`），`addActiveObjects` 会预分配 `molId` 并登记进当前分组；
+`discardAction` / `umount` 中的 discard 不登记进会话分组。
 
 ## 选择生命周期
 

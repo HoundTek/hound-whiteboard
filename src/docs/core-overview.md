@@ -104,7 +104,7 @@ web 模式以 `yarn relay`（启动 WebSocket 中继）+ `yarn demo:web`（静�
 
 ### 渲染
 
-1. tool 通过 `BoardApiRpc` 调用 RPC（手势高频写主路径为 `beginMol` / `amendMol` / `endMol`，`beginSupra` / `endSupra` 负责会话归组）
+1. tool 通过 `BoardApiRpc` 调用 RPC（手势高频写主路径为 `beginMol` / `amendMol` / `endMol`，前端 `LocalUndoGroupManager` 在本地维护选区会话撤销分组）
 2. Worker 侧 `BoardCore` / `ActiveObjectManager` 按操作类型选择性地触发 render hooks：
    - `createObject` / `modifyObject` 不涉及静态图变化，只触发 `requestActiveRender`
    - `commitObjects`（apply 到静态图）才同时触发 `requestStaticRenderForObjects` + `requestActiveRender`
@@ -184,7 +184,7 @@ sequenceDiagram
 - **LightweightObjectEntry**：UI 工具链里传递的轻量对象协议，定义于 `kernel/types/types.js`
 - **render hook**：AOM / BoardCore 通知视口重绘的注入式桥
 - **choice（命名选择）**：活动对象的命名分组，跨端以 `"{source}/{choice}"` 区分同名 choice
-- **分子 / 超分子**：手势高频写的记录单位（`beginMol` / `amendMol` / `endMol` / `abortMol`）与会话归组单位（`supraId`，`close-supra` 折叠）
+- **分子（mol）**：手势高频写与单次原子批的记录单位（`beginMol` / `amendMol` / `endMol` / `abortMol` / `allocateMolId`）；长会话撤销分组在前端 `LocalUndoGroupManager` 维护
 - **层位边**：对象操作记录与 trash 条目携带的 `below` / `above` 前驱后继，回图与回放的层位依据
 - **digest / 自愈**：协作对账摘要 `{logSize, logHash, historyHash, objects, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols, groupId, viewOperationSetRoot}`；历史分歧从权威日志重建真实 DAG，只有同组同视图根才经 `repairStateFromLog` 局部自愈
 

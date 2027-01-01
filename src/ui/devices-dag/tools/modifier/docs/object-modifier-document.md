@@ -31,7 +31,7 @@ modifier 接收 summary-like 纯数据条目（通常来自 chooser / creator ha
 
 手势写入统一走增量式分子：
 
-- 首个 position/displacement 帧 `beginMol(objectIds, { supraKey })` 开启分子（`#ensureMol`）
+- 首个 position/displacement 帧 `beginMol(objectIds, { molId? })` 开启分子（`#ensureMol`）
 - 逐帧 `amendMol(molId, { [objectId]: patch })` 施加增量修正
 - 松手 `endMol(molId)` 把 amend 流折叠物化为分子记录上链
 - 取消 `abortMol(molId)` 丢弃 amend 流，内核实例还原到手势 before
@@ -51,19 +51,16 @@ Worker 模式下 `beginMol` 经 RPC 往返异步确认 molId（`_molPending` 挂
 ### 提交
 
 ```js
-boardApi.commitObjects(objectIds, { supraKey: context?.services?.supraKey });
+boardApi.commitObjects(objectIds, preallocatedMolId ? { molId: preallocatedMolId } : undefined);
 ```
 
 ### 撤销当前活动对象
 
 ```js
-boardApi.discardActiveObjects(objectIds, {
-  supraKey: context?.services?.supraKey,
-});
+boardApi.discardActiveObjects(objectIds);
 ```
 
-两个调用都携带 handoff 注入槽位上下文的 `supraKey`，把本次动作挂入会话超分子
-（`performAction` / `discardAction` / `umount` 一致携带）。
+`commitObjects` / `beginMol` / `deleteObjects` 在处于 handoff 本地撤销分组会话时会将 `molId` 登记进 `LocalUndoGroupManager`；`discardActiveObjects` 不登记进会话分组，以便 Esc 放弃后可通过撤销找回修改。
 
 success 路径先 `endMol` 物化在途分子再 `commitObjects`：
 已物化对象由内核水位机制跳过重复 modify，`commitObjects` 只产取消选择分子。
@@ -119,7 +116,7 @@ modifier 同时接受：
 
 1. `hit:changed` 失效清理（`#pruneStaleObjects`，见下文「hit 变更失效清理」）
 2. `delete`：手势在途时先 `abortMol` 丢弃 amend 流并复位手势状态，再
-   `deleteObjects(objectIds, { supraKey })` 永久删除持有对象，随后 `completeAction`
+   `deleteObjects(objectIds, options?)` 永久删除持有对象（会话中登记 `molId`），随后 `completeAction`
    清空 `_overlayModifiedObjects` 并经 `afterAction` 发出 `action:complete`
    复位 wrapper 相位
 3. `cancel`：分子在途（手势进行中取消）走 `abortMol`——内核全量还原到手势
@@ -260,7 +257,7 @@ modifier 在 handoff 中通常作为 second 阶段：
 `success` 信号经 `applyModifiedObjects(context, objects)` 进入 `GestureTool` 生命周期：
 
 1. `beforeAction()`：`resolveActionObjects()` 取提交集合（内部回退到 `resolveActiveModifiedObjects()`）→ `beforeApplyModifiedObjects()` 可否决 → 取 `services.boardApi`
-2. `performAction()`：`boardApi.commitObjects(objectIds, { supraKey: context?.services?.supraKey })`，随后清空 `_overlayModifiedObjects` 与 node state 投影，按 `autoUmountOnApply` 决定是否 `unmount`；提交失败经 `console.error` 上报，不形成未处理拒绝
+2. `performAction()`：`boardApi.commitObjects(objectIds, options?)`（会话中预分配 `molId` 并登记进本地撤销分组），随后清空 `_overlayModifiedObjects` 与 node state 投影，按 `autoUmountOnApply` 决定是否 `unmount`；提交失败经 `console.error` 上报，不形成未处理拒绝
 3. `afterAction()`：`afterApplyModifiedObjects(context, objects, result)`
 
 ## 相关文档

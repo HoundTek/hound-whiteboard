@@ -92,10 +92,9 @@ DAG 内经 `services.sharedState` 注入，图外代码持 `Board` 引用直接�
 - `discardActiveObjects(objectIds, options?)`
 - `eraseData(payload, options?)`
 
-### 分子与超分子（手势高频写主路径）
+### 分子（手势高频写主路径与原子批次）
 
-- `beginMol(objectIds, options?)` / `amendMol(molId, patchesByObject)` / `endMol(molId)` / `abortMol(molId)`
-- `beginSupra(key)` / `endSupra(key)` / `abortSupra(key)`
+- `beginMol(objectIds, options?)` / `amendMol(molId, patchesByObject)` / `endMol(molId)` / `abortMol(molId)` / `allocateMolId()`
 
 ### 查询
 

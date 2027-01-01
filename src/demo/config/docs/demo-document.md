@@ -159,7 +159,7 @@ Tauri 桌面端默认板目录为 `~/hound-whiteboard/demo-board`（首次运行
 
 ## 删除选中对象
 
-「操作」区的「删除」按钮（`#delete-btn`）由 `attachDeleteAdapter` 绑定：向 tool-switcher workflow 发送框架级 `delete` 信号，信号经 switcher 路由到当前激活工具——仅当切到「选择+修改」handoff 且 modifier 持有对象时生效。键盘 `Delete` / `Backspace` 则经 `secondary-handoff.js` 的边级 prefix（trigger → delete）发给右键 handoff workflow。两侧最终都由对象修改工具（`GestureBasedObjectModifierTool`）消费：经 `boardApi.deleteObjects` 删除持有对象（删除记录进入 handoff 会话 supra，可整体撤销），随后完成动作让 wrapper 复位相位。
+「操作」区的「删除」按钮（`#delete-btn`）由 `attachDeleteAdapter` 绑定：向 tool-switcher workflow 发送框架级 `delete` 信号，信号经 switcher 路由到当前激活工具——仅当切到「选择+修改」handoff 且 modifier 持有对象时生效。键盘 `Delete` / `Backspace` 则经 `secondary-handoff.js` 的边级 prefix（trigger → delete）发给右键 handoff workflow。两侧最终都由对象修改工具（`GestureBasedObjectModifierTool`）消费：经 `boardApi.deleteObjects` 删除持有对象（若处于 handoff 本地撤销分组中则登记该批次 `molId`），随后完成动作让 wrapper 复位相位。
 
 ## Worker 模式面板
 

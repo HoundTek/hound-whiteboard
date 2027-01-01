@@ -34,7 +34,7 @@ OperationLog
 - `HashTrie.clone()` 使用写入时复制，后续修改只复制对应八层路径。
 - `DerivedLayerProjection` 以 `SnapshotSpatialIndex` 查询几何候选，层序依赖沿实际邻接闭包扩展。
 
-普通多父写入通过真实 parentIds 汇合，Join Cursor 不生成虚拟 merge id，也不产生自动 merge-version。Undo/Redo 的迟到目标通过目标 id 和 supraId 的反向等待索引唤醒，只重算关联对象与区块。
+普通多父写入通过真实 parentIds 汇合，Join Cursor 不生成虚拟 merge id，也不产生自动 merge-version。Undo/Redo 的迟到目标通过目标 id 的反向等待索引唤醒，只重算关联对象与区块。
 
 ## 版本投影与增量合并
 

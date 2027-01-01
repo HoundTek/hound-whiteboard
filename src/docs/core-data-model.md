@@ -197,11 +197,9 @@ AOM 内部关键结构包括：
 
 命名选择（choice）跨端以 `"{source}/{choice}"` 形式的引用区分同名 choice（不同来源可同时选择同一对象），choice 名因此禁止含 `/`。
 
-## 分子与超分子
+## 分子批次
 
-分子（mol）是手势高频写的记录单位：一次交互经 `beginMol(objectIds)` 开口，中间帧经 `amendMol(molId, patchesByObject)` 累积增量，`endMol(molId)` 闭合落效果记录，`abortMol(molId)` 丢弃。每个 mol 在 begin 时冻结 `groupId + baseParentIds`，供 volatile 预览和 INIT 对账使用。操作记录还包括 `close-supra`、显式 `merge-version`、`restore-version` 与 `branch-group`（见 [operation-document.md](../kernel/hit/docs/operation-document.md)）。
-
-超分子（supra）以 `supraId` 把同会话的分子记录即时归组：`beginSupra(key)` / `endSupra(key)` 对应工具层一次完整工作流，`endSupra` 在成员不少于 2 条时追加 `close-supra` 记录，Undo 按 supraId 展开逻辑成员，不要求成员连续。`discard` 型 unchoose 用 `restore` 快照表达放弃修改。
+分子（mol）是手势高频写与单次原子批的统一记录单位：增量式交互经 `beginMol(objectIds)` 开口，中间帧经 `amendMol(molId, patchesByObject)` 累积增量，`endMol(molId)` 闭合落效果记录，`abortMol(molId)` 丢弃；单次复合命令通过 `allocateMolId()` 共享同一个 `molId` 归组。每个 mol 在 begin 时冻结 `groupId + baseParentIds`，供 volatile 预览和 INIT 对账使用。历史控制记录包括 `undo`（显式 `targetOperationIds`）、`redo`、显式 `merge-version`、`restore-version` 与 `branch-group`（见 [operation-document.md](../kernel/hit/docs/operation-document.md)）。长交互会话的撤销分组边界由前端 `LocalUndoGroupManager` 维护，不进入共享日志。`discard` 型 unchoose 用 `restore` 快照表达放弃修改。
 
 对象操作记录携带提交/提取时刻的层位边效果（`below` / `above`），回放与远端直接应用记录边而不做几何重算；`delete-object` 记录的 `chunks` 层位边使跨会话撤销删除能按原层位关系回图。
 
@@ -310,8 +308,7 @@ flowchart LR
 - **动态图 / AOM**：交互态对象与动态层关系
 - **ObjectSummary**：跨线程查询返回的对象摘要
 - **render hook**：BoardCore / AOM 到 ViewportCore 渲染失效的桥接协议
-- **分子（mol）**：手势高频写的记录单位，`beginMol` / `amendMol` / `endMol` / `abortMol` 驱动
-- **超分子（supra）**：以 `supraId` 归组同会话分子记录，`close-supra` 标记会话闭合，聚合撤销直接展开成员
+- **分子（mol）**：手势高频写与单次原子批的记录单位，`beginMol` / `amendMol` / `endMol` / `abortMol` 与 `allocateMolId` 驱动
 - **层位边**：对象操作记录与 trash 条目携带的 `below` / `above` 前驱后继，回图与回放的层位依据
 - **choice（命名选择）**：活动对象的命名分组，跨端以 `"{source}/{choice}"` 区分同名 choice
 - **digest**：协作对账摘要 `{logSize, logHash, historyHash, objects, stateHash, derivedStateHash, layerHash, derivedLayerHash, fullResidency, openMols, groupId, viewOperationSetRoot}`，历史分歧从权威日志重建真实 DAG，只有同组同视图根才经 `repairStateFromLog` 局部自愈

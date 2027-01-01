@@ -34,7 +34,7 @@ shell 节点的 `dag` 为 `null`，因此 dispatch 上下文的 state 读写降�
 
 ### 上下文传递
 
-- **services 透传与会话级派生**：父上下文的 `services` 原样传入槽位 dispatch，并缓存为最近一次 services 供完成回调使用。子类需要向槽位附带会话级只读服务（如 `HandoffWrapperTool` 的 `supraKey`）时，覆写 `_getSlotExtraServices(scopeId, parentContext)` 或向 `_dispatchToSlot` / `_buildSlotContext` 传入第四参数 `extraServices`；基座将其与父 `services` 合并为冻结快照下传，不污染父上下文
+- **services 透传与会话级派生**：父上下文的 `services` 原样传入槽位 dispatch，并缓存为最近一次 services 供完成回调使用。子类需要向槽位附带会话级只读服务（如 `HandoffWrapperTool` 的 `undoGroupKey` / `undoGroupManager`）时，覆写 `_getSlotExtraServices(scopeId, parentContext)` 或向 `_dispatchToSlot` / `_buildSlotContext` 传入第四参数 `extraServices`；基座将其与父 `services` 合并为冻结快照下传，不污染父上下文
 - **执行选项继承**：`strict` / `maxDepth` / `trace` 从父上下文透传，槽位 dispatch 的 `depth` 递增一级；生命周期直调上下文保持 `depth: 0`
 - **`_buildSlotContext(scopeId, parentContext, extraServices?)`**：复用共享 context 工厂构造槽位调用上下文（state 读写落 shell 节点），用于在信号分发之外直接调用子工具的生命周期方法（如 `discardAction`）
 
@@ -75,17 +75,15 @@ scope.mountWorkflow("secondary-chooser", handoff);
 
 相位镜像键：`phase` / `activeChild`。
 
-### 会话超分子
+### 本地撤销分组会话
 
-一次「选择 → 修改 → 提交」会话共用一个 supraId（`#sessionKey`）：
+一次「选择 → 修改 → 提交」会话的撤销分组边界在前端 `LocalUndoGroupManager` 维护（`#sessionKey`），不进入共享操作日志：
 
-- first 相位信号到达即经 `services.boardApi.beginSupra`（可选方法，宿主未提供时静默跳过）开启会话超分子；
+- first 相位收到非控制/广播信号时经 `undoGroupManager.beginGroup` 开启分组；
   key 取模块级单调序号（`handoff/{seq}`），跨 wrapper 实例唯一
-- second 完成、second 相位 cancel（Esc = discard 型 unchoose 闭合）、
-  `endAction` / `cancelAction` / `umount` 均 `endSupra` 闭合：
-  会话期间成员即时物化上链，闭合时追加 close-supra 把 ≥2 成员的 supraId 组
-  折叠为聚合节点（成员不足两条时纯清理句柄）
-- 会话期间通过覆写 `_getSlotExtraServices()` 将 `supraKey` 自动注入槽位上下文的 `services`，子工具的 commit / discard 随之挂入同一超分子
+- second 正常完成、`endAction` / `umount` 时调用 `endGroup` 闭合分组（成员非空时可由 `board.undo()` 合并为单条显式 `targetOperationIds` 一把撤回）
+- second 相位 `cancel`（Esc）与 `cancelAction` 时**先调用 `abortGroup` 再执行 `discardAction`**，使后续 `discard` 型 unchoose 分子独立于会话分组之外，便于撤销找回刚放弃的修改
+- 会话期间通过覆写 `_getSlotExtraServices()` 将 `undoGroupKey` 与 `undoGroupManager` 注入槽位上下文的 `services`
 
 ### 构造期语义适配
 
@@ -173,4 +171,4 @@ wrapper 只信信号载荷，不从 store 读路由。`activeTool` 由 button-gr
 - [对象修改工具](../../modifier/docs/object-modifier-document.md)
 - [修饰节点](../../../prefixes/docs/prefix-document.md)
 - [shared-state-store](../../../../../kernel/utils/docs/shared-state-store-document.md)
-- [操作文档 · 增量式分子与超分子生命周期](../../../../../kernel/hit/docs/operation-document.md#增量式分子与超分子生命周期)
+- [操作文档 · 增量式分子生命周期](../../../../../kernel/hit/docs/operation-document.md#增量式分子生命周期)

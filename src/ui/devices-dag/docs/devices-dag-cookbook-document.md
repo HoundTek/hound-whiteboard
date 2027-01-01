@@ -51,7 +51,7 @@ class SessionWrapper extends WrapperTool {
   #sessionKey = null;
 
   _getSlotExtraServices() {
-    return this.#sessionKey ? { supraKey: this.#sessionKey } : null;
+    return this.#sessionKey ? { undoGroupKey: this.#sessionKey } : null;
   }
 
   process(packet, ctx) {

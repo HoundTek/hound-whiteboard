@@ -104,7 +104,7 @@ Join Cursor 不是 OperationRecord，不占操作序号，也不作为真实 par
 - 对象操作默认参与投影，Undo 将目标置为 inactive。
 - 重复 Undo 被吸收。
 - Redo 只恢复生效、未重做且未被同源新工作洗刷的 Undo；其他 source 的新工作不洗刷。
-- 聚合撤销直接展开 supraId 成员，不要求全局序号连续。
+- 批量撤销一律在 Undo 记录中显式列出 `targetOperationIds`，不依赖全局序号连续。
 
 Redo 在 active 表中表示是否实际生效，对象操作的 active 表示是否仍参与投影。冲突排序使用 `(time,source,seq)`，与到达顺序无关。
 

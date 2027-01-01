@@ -24,7 +24,7 @@
 
 ## 本地写入 → 远端
 
-- **微任务合批**：连续产生的记录合为一批发送；同批成员保持完整，接收端按 supraId 分组应用。
+- **微任务合批**：连续产生的记录合为一批发送，接收端按因果与依赖顺序接入。
 - **活动事件**：choose/commit 事件即时广播，提供实时互斥与可见性；choose 记录同时进入可靠日志。
 - **光标**：发送时由 Worker 附加当前 `groupId`，只在同组显示；缺失 `groupId` 的旧消息按 `main` 兼容，`null` 或非字符串按非法输入丢弃。异组光标不转发到 UI overlay，历史视图切换时清理旧在场状态。
 - **amend**：begin 即时发送，中间帧按 33ms 合批，position/transform/data 为绝对值，append items 按序累积，seq 取批内最大；end 先冲出残余缓冲，abort 丢弃对应缓冲。均走 volatile 通道，不进日志。
@@ -41,7 +41,7 @@ Worker 在转发给 UI overlay 之前按同一条规则过滤 begin/amend，mol-
 
 - 按 source 的连续序号和各通道共享的权威日志水位接入，不持有可能过期的私有水位。
 - 依赖包括 parentIds、Undo/Redo 目标和 restore/branch 的 targetVersionId。
-- 暂缺依赖继续等待；目标已被拒绝时级联拒绝（覆盖 parentIds、同源前序序号、UNDO/REDO 目标、RESTORE_VERSION/BRANCH_GROUP 目标及被拒绝 close-supra 对应的 targetSupraId），不写日志，不永久 pending。
+- 暂缺依赖继续等待；目标已被拒绝时级联拒绝（覆盖 parentIds、同源前序序号、UNDO/REDO 目标及 RESTORE_VERSION/BRANCH_GROUP 目标），不写日志，不永久 pending。
 - 错误 operationSetRoot 在写日志前由暂存 HistoryGraph 预检，同批父版本可先验证再落地。
 - 非当前视图的记录（异组）只入共享日志、不物化：MODIFY 目标不要求已驻留，refollow/merge 后由投影从日志还原。同组 MODIFY 目标被 restore 基线或撤销合法遮盖而缺席时同样允许入日志，投影忽略该效果。
 - `onApplied` 只通知实际新写入日志的记录，成功与异常路径保持一致；`close()` 后不再进入后续分组或触发 `onApplied`/`onReject`，已在途的 `applyRemoteOperations` 写入不回滚。

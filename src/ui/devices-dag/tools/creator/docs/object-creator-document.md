@@ -136,7 +136,7 @@ boardApi.createObject(type, {
 ### 高频几何更新
 
 创建手势的内核写统一走 **create 型增量式分子**：`createObject` 发出后立即
-`beginMol([id], { create: true, supraKey })`，手势期间的逐帧更新流入 amend 流（不产生记录）：
+`beginMol([id], { create: true, molId? })`，手势期间的逐帧更新流入 amend 流（不产生记录）：
 
 - `StrokeCreatorTool` → `_appendCreatedObjectItems()` → `amendMol(molId, { [id]: { append: { key: "points", items } } })`
 - `CircleDataCreatorTool` → `applyGesturePatch()` → `amendMol(molId, { [id]: patch })`（patch 可含 `position` / `data` / `transform`）
