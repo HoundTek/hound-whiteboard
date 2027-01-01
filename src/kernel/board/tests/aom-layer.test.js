@@ -38,6 +38,36 @@ describe("aom-layer 纯几何与层成员计算", () => {
     expect(intersectsObjects(a, c)).toBe(false);
   });
 
+  test("intersectsObjects 计入粗笔画线宽留白，中心线不相交但着墨重叠时返回 true", () => {
+    const thickHorizontal = deserialize({
+      type: "StrokeObject",
+      id: "stroke/thick",
+      position: { x: 140, y: 368 },
+      transform: { a: 1, b: 0, c: 0, d: 1 },
+      property: { color: "#007aff", width: 14 },
+      data: { points: [{ x: 0, y: 0 }, { x: 20, y: 0 }] },
+    });
+    const thinTouching = deserialize({
+      type: "StrokeObject",
+      id: "stroke/thin-hit",
+      position: { x: 150, y: 372 },
+      transform: { a: 1, b: 0, c: 0, d: 1 },
+      property: { color: "#ff0000", width: 2 },
+      data: { points: [{ x: 0, y: 0 }, { x: 0, y: 20 }] },
+    });
+    const thinSeparate = deserialize({
+      type: "StrokeObject",
+      id: "stroke/thin-miss",
+      position: { x: 150, y: 383 },
+      transform: { a: 1, b: 0, c: 0, d: 1 },
+      property: { color: "#ff0000", width: 2 },
+      data: { points: [{ x: 0, y: 0 }, { x: 0, y: 20 }] },
+    });
+
+    expect(intersectsObjects(thickHorizontal, thinTouching)).toBe(true);
+    expect(intersectsObjects(thickHorizontal, thinSeparate)).toBe(false);
+  });
+
   test("calculateCoveredChunkIds 覆盖跨区块对象且非对象返回空集", () => {
     const spanning = makeCircle("obj/span", 1020, 100, 30);
     const chunks = calculateCoveredChunkIds(spanning, 1024, 1024);

@@ -11,7 +11,13 @@ import { DirectedGraph } from "../utils/directed-graph.js";
 import { Chunk } from "../chunk/chunk.js";
 import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { BasicObject } from "../objects/basic-obj.js";
-import { intersectsRanges } from "../range/index.js";
+import {
+  RANGE_EPSILON,
+  RectangleRange,
+  getRangeSegments,
+  intersectsRanges,
+  segmentSegmentDistance,
+} from "../range/index.js";
 
 /**
  * 层类
@@ -97,7 +103,32 @@ function getObjectWorldRange(obj) {
 }
 
 /**
- * 判断两个对象在世界坐标下是否相交
+ * 解析对象在世界空间下的描边渲染留白
+ * @param {BasicObject} obj - 对象实例
+ * @returns {number} 世界空间留白（无有效留白时返回 0）
+ */
+function resolveObjectWorldPadding(obj) {
+  const padding = obj?.getRenderPadding?.();
+  return Number.isFinite(padding) && padding > 0 ? padding : 0;
+}
+
+/**
+ * 收集范围边界线段，单点退化路径转为零长线段
+ * @param {import("../range/index.js").Range} range - 目标范围
+ * @returns {Array<[object, object]>} 线段列表
+ */
+function collectRangeSegments(range) {
+  const segments = getRangeSegments(range);
+  if (segments.length > 0) return segments;
+  const points = range.toPoints?.() ?? [];
+  if (points.length === 1) {
+    return [[points[0], points[0]]];
+  }
+  return [];
+}
+
+/**
+ * 判断两个对象在世界坐标下是否相交（计入对象描边留白）
  * @param {BasicObject} left - 左侧对象
  * @param {BasicObject} right - 右侧对象
  * @returns {boolean} 是否相交
@@ -106,7 +137,40 @@ function intersectsObjects(left, right) {
   const leftRange = getObjectWorldRange(left);
   const rightRange = getObjectWorldRange(right);
   if (!leftRange || !rightRange) return false;
-  return intersectsRanges(leftRange, rightRange);
+  if (intersectsRanges(leftRange, rightRange)) return true;
+
+  const leftPadding = resolveObjectWorldPadding(left);
+  const rightPadding = resolveObjectWorldPadding(right);
+  const threshold = leftPadding + rightPadding;
+  if (!(threshold > 0)) return false;
+
+  const leftBounds = RectangleRange.from(leftRange);
+  const rightBounds = RectangleRange.from(rightRange);
+  if (
+    !intersectsRanges(
+      leftBounds.inflate(leftPadding),
+      rightBounds.inflate(rightPadding),
+    )
+  ) {
+    return false;
+  }
+
+  const leftSegments = collectRangeSegments(leftRange);
+  const rightSegments = collectRangeSegments(rightRange);
+  if (leftSegments.length === 0 || rightSegments.length === 0) return false;
+
+  const maxDistance = threshold + RANGE_EPSILON;
+  for (const [leftStart, leftEnd] of leftSegments) {
+    for (const [rightStart, rightEnd] of rightSegments) {
+      if (
+        segmentSegmentDistance(leftStart, leftEnd, rightStart, rightEnd) <=
+        maxDistance
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**

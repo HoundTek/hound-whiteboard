@@ -901,5 +901,40 @@ describe("ActiveObjectManager/apply", () => {
       // 边在静态图中，不在 inactiveGraph（602 是 active 对象）
       expect(chunk.objectManager.staticGraph.hasEdge(602, 603)).toBe(true);
     });
+
+    test("细笔画压在粗水平笔画着墨边缘提交后应建立 thick -> thin 层位边", async () => {
+      const board = createBlankBoard();
+
+      const thick = new StrokeObject("thick/90", new Vector(10, 50), {
+        color: "#007aff",
+        width: 14,
+      });
+      thick.setData({
+        points: [
+          { x: 0, y: 0 },
+          { x: 20, y: 0 },
+        ],
+      });
+      board.activeObjectManager.add(new Set([thick]));
+      await board.activeObjectManager.apply(new Set([thick]));
+
+      const thin = new StrokeObject("thin/105", new Vector(20, 54), {
+        color: "#ff0000",
+        width: 2,
+      });
+      thin.setData({
+        points: [
+          { x: 0, y: 0 },
+          { x: 0, y: 20 },
+        ],
+      });
+      board.activeObjectManager.add(new Set([thin]));
+      await board.activeObjectManager.apply(new Set([thin]));
+
+      const chunkId = Chunk.worldToChunkId(new Vector(20, 50), 100, 100);
+      const chunk = board.getChunkById(chunkId);
+      expect(chunk.objectManager.staticGraph.hasEdge("thick/90", "thin/105")).toBe(true);
+      expect(chunk.objectManager.staticGraph.hasEdge("thin/105", "thick/90")).toBe(false);
+    });
   });
 });
