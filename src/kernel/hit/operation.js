@@ -1,6 +1,6 @@
 /**
  * @file 操作记录定义
- * @description 定义 hit 的操作记录模型：白板操作、Undo/Redo、闭合超分子、分支、合并与恢复版本记录，以及公共属性、校验与排序辅助。
+ * @description 定义 hit 的操作记录模型：白板操作、Undo/Redo、分支、合并与恢复版本记录，以及公共属性、校验与排序辅助。
  * @module kernel/hit/operation
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
@@ -14,7 +14,7 @@ import {
 
 /**
  * 分子操作类型
- * @typedef {"add-object" | "modify-object" | "delete-object" | "choose-object" | "unchoose-object" | "undo" | "redo" | "close-supra" | "branch-group" | "merge-version" | "restore-version"} OperationType
+ * @typedef {"add-object" | "modify-object" | "delete-object" | "choose-object" | "unchoose-object" | "undo" | "redo" | "branch-group" | "merge-version" | "restore-version"} OperationType
  */
 
 /**
@@ -30,7 +30,6 @@ const OPERATION_TYPES = Object.freeze({
   UNCHOOSE_OBJECT: "unchoose-object",
   UNDO: "undo",
   REDO: "redo",
-  CLOSE_SUPRA: "close-supra",
   BRANCH_GROUP: "branch-group",
   MERGE_VERSION: "merge-version",
   RESTORE_VERSION: "restore-version",
@@ -78,9 +77,7 @@ const WHITEBOARD_OPERATION_TYPES = Object.freeze([
  * @property {?string} operationSetRoot - 父操作集加当前记录后的持久化集合根哈希
  * @property {Object<string, number>} sourceWatermark - 各 source 的日志序号水位（仅用于同步）
  * @property {string} [groupId="main"] - 所属 follow group id；缺省为 main
- * @property {?string} supraOpId - 旧日志形态（草稿凝聚）的超分子关联；三级容器模型新记录不写，恒为 null
- * @property {?string} molId - 增量式分子标识，形如 `"{source}/mol-{n}"`；即时分子与 choose/unchoose 为 null
- * @property {?string} supraId - 归属超分子 id，形如 `"{source}/supra-{n}"`；独立分子为 null
+ * @property {?string} molId - 分子批次标识，形如 `"{source}/mol-{n}"`；未指定时为 null
  * @property {boolean} discard - 放弃型闭合标志（仅 unchoose-object 有意义：true 表示放弃修改回选择前快照）
  * @property {string[]} properties - 涉及属性的集合（如 `position`、`property`、`data.points`），冲突合并的判定粒度
  * @property {Object} payload - 类型载荷，结构由 type 决定
@@ -139,32 +136,6 @@ function parseMoleculeId(id) {
 }
 
 /**
- * 构造超分子 id
- * @param {string} source - 发起者标识
- * @param {number} n - 该发起者的超分子序号
- * @returns {string} 超分子 id，形如 `"{source}/supra-{n}"`
- */
-function makeSupraId(source, n) {
-  return `${source}/supra-${n}`;
-}
-
-/**
- * 解析超分子 id
- * @param {string} id - 超分子 id
- * @returns {?{ source: string, n: number }} 解析结果；id 形如 `"{source}/supra-{n}"` 以外时返回 null
- */
-function parseSupraId(id) {
-  if (typeof id !== "string") {
-    return null;
-  }
-  const match = /^(.+)\/supra-(\d+)$/.exec(id);
-  if (match === null) {
-    return null;
-  }
-  return { source: match[1], n: Number(match[2]) };
-}
-
-/**
  * 比较两条记录的时间标记（时钟环：毫秒数，相同毫秒按 author 字典序）
  * @param {OperationRecord} a - 记录 a
  * @param {OperationRecord} b - 记录 b
@@ -206,9 +177,7 @@ function compareRecords(a, b) {
  * @param {?string} [fields.operationSetRoot] - 操作集合根哈希
  * @param {Object<string, number>} [fields.sourceWatermark] - 各 source 的日志序号水位
  * @param {string} [fields.groupId="main"] - 所属 follow group id；缺省为 main
- * @param {?string} [fields.supraOpId] - 旧日志形态的超分子关联（新记录不传）
- * @param {?string} [fields.molId] - 增量式分子标识（仅增量式分子记录携带）
- * @param {?string} [fields.supraId] - 归属超分子 id（挂入超分子时携带）
+ * @param {?string} [fields.molId] - 分子批次标识（白板操作可携带）
  * @param {boolean} [fields.discard] - 放弃型闭合标志（仅 unchoose-object）
  * @param {string[]} [fields.properties] - 涉及属性的集合
  * @param {Object} payload - 类型载荷
@@ -226,9 +195,7 @@ function _buildRecord(fields, payload) {
     operationSetRoot: fields.operationSetRoot ?? null,
     sourceWatermark: fields.sourceWatermark ?? {},
     groupId: fields.groupId === undefined ? "main" : fields.groupId,
-    supraOpId: fields.supraOpId ?? null,
     molId: fields.molId ?? null,
-    supraId: fields.supraId ?? null,
     discard: fields.discard ?? false,
     properties: fields.properties ?? [],
     payload,
@@ -463,7 +430,6 @@ function createUnchooseObjectOperation(fields) {
  * @param {Object} fields - 公共属性，同 _buildRecord 的 fields
  * @param {string} [fields.targetNodeId] - 旧日志形态的撤销目标操作 id
  * @param {string[]} [fields.targetOperationIds] - 撤销目标操作 id 列表
- * @param {string} [fields.targetSupraId] - 撤销目标超分子 id
  * @param {string} [fields.previousHeadId] - 旧日志的共享 HEAD 字段，仅作只读兼容保留
  * @returns {OperationRecord} 撤销操作记录
  */
@@ -473,7 +439,6 @@ function createUndoOperation(fields) {
     ...(fields.targetOperationIds !== undefined
       ? { targetOperationIds: [...fields.targetOperationIds] }
       : {}),
-    ...(fields.targetSupraId !== undefined ? { targetSupraId: fields.targetSupraId } : {}),
     ...(fields.previousHeadId !== undefined ? { previousHeadId: fields.previousHeadId } : {}),
   });
 }
@@ -489,21 +454,6 @@ function createUndoOperation(fields) {
 function createRedoOperation(fields) {
   return _buildRecord({ ...fields, type: OPERATION_TYPES.REDO }, {
     targetUndoId: fields.targetUndoId,
-  });
-}
-
-/**
- * 构造闭合超分子操作记录
- * @description 超分子闭合信号：Undo 凭它确定目标 supraId 的完整成员集合。
- * 无白板效果，自身不作为超分子成员。
- * @param {Object} fields - 公共属性，同 _buildRecord 的 fields
- * @param {string} fields.supraId - 待闭合的超分子 id
- * @returns {OperationRecord} 闭合超分子操作记录
- */
-function createCloseSupraOperation(fields) {
-  // 顶层 supraId 固定为 null（本记录不是超分子成员），待闭合的超分子 id 只在载荷中
-  return _buildRecord({ ...fields, supraId: null, type: OPERATION_TYPES.CLOSE_SUPRA }, {
-    supraId: fields.supraId,
   });
 }
 
@@ -602,16 +552,6 @@ function validateOperation(record) {
   if (typeof record.groupId !== "string" || record.groupId.length === 0) {
     errors.push("groupId 必须是非空字符串");
   }
-  if (record.supraOpId !== null && parseOperationId(record.supraOpId) === null) {
-    errors.push(`supraOpId 非法：${String(record.supraOpId)}`);
-  }
-  if (
-    record.supraOpId !== null &&
-    !WHITEBOARD_OPERATION_TYPES.includes(record.type)
-  ) {
-    errors.push("仅增加节点类操作可属于超分子操作");
-  }
-  // molId/supraId/discard 为三级容器模型新增字段：旧记录无此字段（undefined），读入侧归一为 null/false
   if (record.molId !== null && record.molId !== undefined) {
     const molParts = parseMoleculeId(record.molId);
     if (molParts === null) {
@@ -619,22 +559,8 @@ function validateOperation(record) {
     } else if (molParts.source !== record.source) {
       errors.push(`molId 的 source 段（${molParts.source}）与 source（${record.source}）不一致`);
     }
-    if (
-      record.type !== OPERATION_TYPES.ADD_OBJECT &&
-      record.type !== OPERATION_TYPES.MODIFY_OBJECT
-    ) {
-      errors.push("仅增加/修改对象操作可携带 molId");
-    }
-  }
-  if (record.supraId !== null && record.supraId !== undefined) {
-    const supraParts = parseSupraId(record.supraId);
-    if (supraParts === null) {
-      errors.push(`supraId 非法：${String(record.supraId)}`);
-    } else if (supraParts.source !== record.source) {
-      errors.push(`supraId 的 source 段（${supraParts.source}）与 source（${record.source}）不一致`);
-    }
     if (!WHITEBOARD_OPERATION_TYPES.includes(record.type)) {
-      errors.push("仅白板操作可携带 supraId");
+      errors.push("仅白板操作可携带 molId");
     }
   }
   if (record.discard !== undefined && typeof record.discard !== "boolean") {
@@ -772,10 +698,6 @@ function _validatePayload(record, errors) {
         }
       } else if (payload.targetNodeId !== undefined) {
         requireNodeId("targetNodeId");
-      } else if (payload.targetSupraId !== undefined) {
-        if (parseSupraId(payload.targetSupraId) === null) {
-          errors.push(`undo 载荷的 targetSupraId 非法：${String(payload.targetSupraId)}`);
-        }
       } else {
         errors.push("undo 载荷缺少撤销目标");
       }
@@ -816,11 +738,6 @@ function _validatePayload(record, errors) {
         if (!Array.isArray(payload.snapshot.chunkMetadataList)) {
           errors.push("restore-version 快照缺 chunkMetadataList 数组");
         }
-      }
-      break;
-    case OPERATION_TYPES.CLOSE_SUPRA:
-      if (parseSupraId(payload.supraId) === null) {
-        errors.push(`close-supra 载荷的 supraId 非法：${String(payload.supraId)}`);
       }
       break;
     default:
@@ -889,7 +806,6 @@ function normalizeOperationRecord(record) {
     sourceWatermark: record.sourceWatermark ?? {},
     groupId: record.groupId === undefined ? "main" : record.groupId,
     molId: record.molId ?? null,
-    supraId: record.supraId ?? null,
     discard: record.discard ?? false,
   };
 }
@@ -937,8 +853,6 @@ export {
   parseOperationId,
   makeMoleculeId,
   parseMoleculeId,
-  makeSupraId,
-  parseSupraId,
   compareTimeMarks,
   compareRecords,
   createAddObjectOperation,
@@ -948,7 +862,6 @@ export {
   createUnchooseObjectOperation,
   createUndoOperation,
   createRedoOperation,
-  createCloseSupraOperation,
   createBranchGroupOperation,
   createMergeVersionOperation,
   createRestoreVersionOperation,

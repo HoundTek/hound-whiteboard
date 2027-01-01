@@ -12,7 +12,6 @@ import {
   compareTimeMarks,
   validateOperation,
   normalizeOperationRecord,
-  OPERATION_TYPES,
 } from "./operation.js";
 import { canonicalJson } from "../utils/canonical-json.js";
 import { HashTrie } from "../utils/hash-trie.js";
@@ -40,25 +39,7 @@ class OperationLog {
   #byId = new Map();
 
   /**
-   * 超分子索引（supraOpId -> 成员记录，按追加序；旧日志形态）
-   * @type {Map<string, import("./operation.js").OperationRecord[]>}
-   */
-  #bySupra = new Map();
-
-  /**
-   * 超分子 id 索引（supraId -> 成员记录，按追加序；三级容器模型形态）
-   * @type {Map<string, import("./operation.js").OperationRecord[]>}
-   */
-  #bySupraId = new Map();
-
-  /**
-   * 超分子 id 到闭合记录的索引
-   * @type {Map<string, import("./operation.js").OperationRecord>}
-   */
-  #closeBySupraId = new Map();
-
-  /**
-   * 分子 id 索引（molId -> 成员记录，按追加序；多对象手势的分子含多条记录）
+   * 分子 id 索引（molId -> 成员记录，按追加序；同批操作共享同一 molId）
    * @type {Map<string, import("./operation.js").OperationRecord[]>}
    */
   #byMol = new Map();
@@ -163,29 +144,14 @@ class OperationLog {
     if (lastTime !== undefined && record.time < lastTime) {
       return [`时间标记回拨：${record.source} 的已追加记录最晚为 ${lastTime}，实际 ${record.time}`];
     }
-    // 三级容器模型字段归一：旧记录（无 molId/supraId/discard 字段）读入后等价于即时分子、独立成录、非放弃型
     record.molId ??= null;
-    record.supraId ??= null;
     record.discard ??= false;
     this.#records.push(record);
     this.#byId.set(record.id, record);
-    if (record.supraOpId !== null) {
-      const members = this.#bySupra.get(record.supraOpId) ?? [];
-      members.push(record);
-      this.#bySupra.set(record.supraOpId, members);
-    }
-    if (record.supraId !== null) {
-      const members = this.#bySupraId.get(record.supraId) ?? [];
-      members.push(record);
-      this.#bySupraId.set(record.supraId, members);
-    }
     if (record.molId !== null) {
       const members = this.#byMol.get(record.molId) ?? [];
       members.push(record);
       this.#byMol.set(record.molId, members);
-    }
-    if (record.type === OPERATION_TYPES.CLOSE_SUPRA) {
-      this.#closeBySupraId.set(record.payload.supraId, record);
     }
     this.#nextSeq.set(record.source, expected + 1);
     this.#lastTime.set(record.source, record.time);
@@ -220,49 +186,7 @@ class OperationLog {
   }
 
   /**
-   * 取节点的代表记录（时间标记的来源）
-   * @description 独立分子为其自身；超分子节点为其末分子（完成时刻）。
-   * @param {string} id - 操作 id 或超分子 id
-   * @returns {?import("./operation.js").OperationRecord} 代表记录；不存在时为 null
-   */
-  getLastMember(id) {
-    const record = this.get(id);
-    if (record === null || record.supraOpId === null) {
-      return record;
-    }
-    const members = this.#bySupra.get(record.supraOpId);
-    return members?.[members.length - 1] ?? record;
-  }
-
-  /**
-   * 取超分子的成员记录组
-   * @param {string} supraOpId - 超分子 id（首分子 id）
-   * @returns {import("./operation.js").OperationRecord[]} 成员记录数组的副本
-   */
-  getSupraMembers(supraOpId) {
-    return [...(this.#bySupra.get(supraOpId) ?? [])];
-  }
-
-  /**
-   * 取三级容器超分子的成员记录组（按 supraId）
-   * @param {string} supraId - 超分子 id，形如 `"{source}/supra-{n}"`
-   * @returns {import("./operation.js").OperationRecord[]} 成员记录数组的副本
-   */
-  getSupraIdMembers(supraId) {
-    return [...(this.#bySupraId.get(supraId) ?? [])];
-  }
-
-  /**
-   * 取三级容器超分子的闭合记录
-   * @param {string} supraId - 超分子 id
-   * @returns {?import("./operation.js").OperationRecord} 闭合记录；尚未闭合时为 null
-   */
-  getSupraClose(supraId) {
-    return this.#closeBySupraId.get(supraId) ?? null;
-  }
-
-  /**
-   * 取增量式分子的成员记录组（按 molId；多对象手势的分子含多条记录）
+   * 取分子的成员记录组（按 molId；同批多记录共享同一 molId）
    * @param {string} molId - 分子 id，形如 `"{source}/mol-{n}"`
    * @returns {import("./operation.js").OperationRecord[]} 成员记录数组的副本
    */

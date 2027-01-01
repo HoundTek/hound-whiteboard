@@ -282,9 +282,10 @@ describe("日志记录携带 choice", () => {
 
     await api.addActiveObjects(["a/1"], { choice: "hold" });
     expect(api.queryChoices()).toHaveLength(1);
+    const chooseRecord = recordsOf(boardCore).find((r) => r.type === "choose-object");
 
-    // 撤销 choose：对象退出活动集，命名选择解除
-    api.undo();
+    // 显式撤销 choose：对象退出活动集，命名选择解除
+    api.undo(chooseRecord.id);
     expect(boardCore.activeObjectManager.isActive("a/1")).toBe(false);
     expect(api.queryChoices()).toEqual([]);
 

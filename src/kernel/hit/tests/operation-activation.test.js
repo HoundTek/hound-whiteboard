@@ -16,15 +16,15 @@ import {
  * @param {string} source - 来源
  * @param {number} n - 序号
  * @param {number} time - 时间
- * @param {?string} [supraId] - 超分子 id
+ * @param {?string} [molId] - 分子 id
  * @returns {Object} 操作记录
  */
-function add(source, n, time, supraId = null) {
+function add(source, n, time, molId = null) {
   return createAddObjectOperation({
     id: `${source}/op-${n}`,
     source,
     time,
-    supraId,
+    molId,
     chunkId: "1",
     objectId: `${source}/${n}`,
     data: {},
@@ -122,18 +122,18 @@ describe("目标操作的 active 判定", () => {
     expect(active.get("a/op-1")).toBe(true);
   });
 
-  test("supra 分组不依赖连续位置，整组 Undo/Redo", () => {
+  test("显式多目标 Undo 不依赖连续位置，整组 Undo/Redo", () => {
     const log = new OperationLog();
     let set = new PersistentOperationSet();
     set = applyAll(log, set, [
-      add("a", 1, 100, "a/supra-1"),
+      add("a", 1, 100, "a/mol-1"),
       add("b", 1, 150),
-      add("a", 2, 200, "a/supra-1"),
+      add("a", 2, 200, "a/mol-1"),
       createUndoOperation({
         id: "a/op-3",
         source: "a",
         time: 300,
-        targetSupraId: "a/supra-1",
+        targetOperationIds: ["a/op-1", "a/op-2"],
       }),
       redo("a", 4, 400, "a/op-3"),
     ]);

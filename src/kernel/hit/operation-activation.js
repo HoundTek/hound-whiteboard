@@ -19,14 +19,9 @@ import {
  * @param {import("./operation-log.js").OperationLog} log - 操作日志
  * @returns {string[]} 目标操作 id
  */
-function getUndoTargetOperationIds(record, log) {
+function getUndoTargetOperationIds(record) {
   const ids = new Set(record.payload?.targetOperationIds ?? []);
   if (record.payload?.targetNodeId) ids.add(record.payload.targetNodeId);
-  if (record.payload?.targetSupraId) {
-    for (const member of log.getSupraIdMembers(record.payload.targetSupraId)) {
-      ids.add(member.id);
-    }
-  }
   return [...ids];
 }
 

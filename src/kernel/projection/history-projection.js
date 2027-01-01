@@ -78,13 +78,6 @@ class HistoryProjection {
   #waitingForOperation = new Map();
 
   /**
-   * 未闭合目标超分子 id 到等待重索引记录的映射
-   * @type {Map<string, Set<string>>}
-   * @private
-   */
-  #waitingForSupra = new Map();
-
-  /**
    * 新目标到达后等待局部重算的语义记录
    * @type {Set<string>}
    * @private
@@ -629,17 +622,6 @@ class HistoryProjection {
       }
     }
     this.#reindexWaiting(this.#waitingForOperation, record.id, reindexedIds, true);
-    const supraId = record.type === OPERATION_TYPES.CLOSE_SUPRA
-      ? record.payload.supraId
-      : record.supraId;
-    if (typeof supraId === "string") {
-      this.#reindexWaiting(
-        this.#waitingForSupra,
-        supraId,
-        reindexedIds,
-        record.type === OPERATION_TYPES.CLOSE_SUPRA,
-      );
-    }
     if (record.type !== OPERATION_TYPES.UNDO && record.type !== OPERATION_TYPES.REDO) return;
     const undo = record.type === OPERATION_TYPES.UNDO
       ? record
@@ -651,11 +633,6 @@ class HistoryProjection {
     for (const targetId of getUndoTargetOperationIds(undo, this.#log)) {
       if (!this.#log.has(targetId)) {
         this.#addWaitingRecord(this.#waitingForOperation, targetId, record.id);
-      }
-    }
-    if (typeof undo.payload?.targetSupraId === "string") {
-      if (this.#log.getSupraClose(undo.payload.targetSupraId) === null) {
-        this.#addWaitingRecord(this.#waitingForSupra, undo.payload.targetSupraId, record.id);
       }
     }
   }

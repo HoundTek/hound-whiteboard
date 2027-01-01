@@ -64,7 +64,7 @@ describe("时间标记比较（时钟环）", () => {
 describe("操作类型分类", () => {
   test("白板操作与历史控制操作使用统一记录模型", () => {
     expect(WHITEBOARD_OPERATION_TYPES).toHaveLength(6);
-    expect(Object.values(OPERATION_TYPES)).toHaveLength(11);
+    expect(Object.values(OPERATION_TYPES)).toHaveLength(10);
     expect(WHITEBOARD_OPERATION_TYPES).not.toContain(OPERATION_TYPES.UNDO);
     expect(WHITEBOARD_OPERATION_TYPES).not.toContain(OPERATION_TYPES.REDO);
     expect(WHITEBOARD_OPERATION_TYPES).not.toContain(OPERATION_TYPES.BRANCH_GROUP);
@@ -134,7 +134,8 @@ describe("分子操作记录构造", () => {
   test("公共属性落位与默认值", () => {
     const record = createRedoOperation({ id: "alice/op-3", source: "alice", time: 1, targetUndoId: "alice/op-2" });
     expect(record.parentId).toBeNull();
-    expect(record.supraOpId).toBeNull();
+    expect(record.molId).toBeNull();
+    expect(record.discard).toBe(false);
     expect(record.properties).toEqual([]);
     expect(record.payload).toEqual({ targetUndoId: "alice/op-2" });
     expect(record.type).toBe(OPERATION_TYPES.REDO);
@@ -213,16 +214,16 @@ describe("分子操作记录构造", () => {
     expect(record.payload.previousHeadId).toBe("alice/op-2");
   });
 
-  test("超分子关联：supraOpId 落位", () => {
+  test("分子批次关联：molId 落位", () => {
     const record = createDeleteObjectOperation({
       ...BASE_FIELDS,
-      supraOpId: "alice/op-9",
+      molId: "alice/mol-9",
       chunkId: "chunk-1",
       objectId: "obj-1",
       data: { id: "obj-1" },
       chunks: [],
     });
-    expect(record.supraOpId).toBe("alice/op-9");
+    expect(record.molId).toBe("alice/mol-9");
   });
 
   test("记录可 JSON 序列化往返", () => {
@@ -315,30 +316,28 @@ describe("validateOperation", () => {
   });
 });
 
-describe("超分子结构校验", () => {
-  test("增加节点类可携带 supraOpId", () => {
-    const record = createAddObjectOperation({
-      id: "alice/op-1",
-      source: "alice",
-      time: 1,
-      supraOpId: "alice/op-1",
-      chunkId: "c",
-      objectId: "o",
-      data: {},
-      layerStackSnapshot: [],
-    });
-    expect(validateOperation(record)).toEqual([]);
+describe("分子批次结构校验", () => {
+  test("全部白板操作均可携带 molId", () => {
+    const samples = [
+      createAddObjectOperation({ ...BASE_FIELDS, molId: "alice/mol-1", chunkId: "c", objectId: "o", data: {} }),
+      createModifyObjectOperation({ ...BASE_FIELDS, molId: "alice/mol-1", chunkId: "c", objectId: "o", before: {}, after: {} }),
+      createDeleteObjectOperation({ ...BASE_FIELDS, molId: "alice/mol-1", chunkId: "c", objectId: "o", data: { id: "o" }, chunks: [] }),
+      createChooseObjectOperation({ ...BASE_FIELDS, molId: "alice/mol-1", chunkId: "c", objectId: "o" }),
+      createUnchooseObjectOperation({ ...BASE_FIELDS, molId: "alice/mol-1", chunkId: "c", objectId: "o" }),
+    ];
+    for (const record of samples) {
+      expect(validateOperation(record)).toEqual([]);
+    }
   });
 
-  test("Undo 不可属于超分子", () => {
+  test("Undo 不可携带 molId", () => {
     const record = createUndoOperation({
       id: "alice/op-1",
       source: "alice",
       time: 1,
-      supraOpId: "alice/op-1",
-      targetNodeId: "alice/op-0",
-      previousHeadId: "alice/op-0",
+      molId: "alice/mol-1",
+      targetOperationIds: ["alice/op-1"],
     });
-    expect(validateOperation(record)).toContain("仅增加节点类操作可属于超分子操作");
+    expect(validateOperation(record)).toContain("仅白板操作可携带 molId");
   });
 });

@@ -351,10 +351,9 @@ describe("重做与并发新增的投递交错（回归）", () => {
 
 describe("远端会话全序列应用（实时双端驱动）", () => {
   // 与上述手工记录情景不同，此处由 A 端真实会话驱动物化记录，按到达批泵给 B 端
-  test("close-supra 折叠对远端为零过渡：位置定格不回弹、远程选择消退", async () => {
+  test("显式多目标 undo 对远端同步回退选择前且提交过程零回弹", async () => {
     const A = createEnd("a");
     const B = createEnd("b");
-    // 增量泵：把 from 端新记录以线上 JSON 形态投递给 to 端
     const pump = async (from, to) => {
       const seen = new Set(to.boardCore.operationLog.toJSON().map((r) => r.id));
       const fresh = from.boardCore.operationLog
@@ -362,8 +361,8 @@ describe("远端会话全序列应用（实时双端驱动）", () => {
         .filter((r) => !seen.has(r.id));
       if (fresh.length > 0) {
         await to.api.applyRemoteOperations(JSON.parse(JSON.stringify(fresh)), {
-        blobs: from.boardCore.blobStore.entries(),
-      });
+          blobs: from.boardCore.blobStore.entries(),
+        });
       }
     };
 
@@ -376,36 +375,32 @@ describe("远端会话全序列应用（实时双端驱动）", () => {
     await A.api.commitObjects(["a/1"]);
     await pump(A, B);
 
-    // remote-activity 通知计数：装饰层凭它重拉对象摘要（选中框归位的触发缝）
     const notices = [];
     B.boardCore.activityEventBus.on("remote-activity", (e) => notices.push(e));
 
-    A.api.beginSupra("S");
-    await A.api.addActiveObjects(["a/1"], { supraKey: "S" });
+    const mChoose = A.api.allocateMolId();
+    await A.api.addActiveObjects(["a/1"], { molId: mChoose });
     await pump(A, B);
     expect(B.api.queryRemoteChoices()).toEqual([{ source: "a", ids: ["a/1"] }]);
     expect(notices).toHaveLength(1);
 
-    const molId = A.api.beginMol(["a/1"], { supraKey: "S" });
+    const molId = A.api.beginMol(["a/1"]);
     A.api.amendMol(molId, { "a/1": { position: { x: 200, y: 200 } } });
     A.api.endMol(molId);
     await pump(A, B);
     expect(B.api.queryObject("a/1").position).toEqual({ x: 200, y: 200 });
-    // 远程活动对象的修改效果同样触发装饰刷新通知（否则选中框停留在选择前缓存）
     expect(notices).toHaveLength(2);
     expect(notices[1].ids).toContain("a/1");
 
-    // Enter：提交与闭合同批到达；折叠是纯树操作，远端效果零回滚
-    await A.api.commitObjects(["a/1"], { supraKey: "S" });
-    A.api.endSupra("S");
+    const mCommit = A.api.allocateMolId();
+    await A.api.commitObjects(["a/1"], { molId: mCommit });
     await pump(A, B);
     expect(B.api.queryObject("a/1").position).toEqual({ x: 200, y: 200 });
     expect(B.api.queryRemoteChoices()).toEqual([]);
     expect(B.boardCore.activeObjectManager.has("a/1")).toBe(false);
     expect(notices).toHaveLength(3);
 
-    // 远端撤销聚合：对端同步回选择前
-    A.api.undo();
+    A.api.undo({ targetMolIds: [mChoose, molId, mCommit] });
     await pump(A, B);
     expect(B.api.queryObject("a/1").position).toEqual({ x: 100, y: 100 });
   });
@@ -420,8 +415,8 @@ describe("远端会话全序列应用（实时双端驱动）", () => {
         .filter((r) => !seen.has(r.id));
       if (fresh.length > 0) {
         await to.api.applyRemoteOperations(JSON.parse(JSON.stringify(fresh)), {
-        blobs: from.boardCore.blobStore.entries(),
-      });
+          blobs: from.boardCore.blobStore.entries(),
+        });
       }
     };
 
@@ -439,31 +434,29 @@ describe("远端会话全序列应用（实时双端驱动）", () => {
     const notices = [];
     B.boardCore.activityEventBus.on("remote-activity", (e) => notices.push(e));
 
-    A.api.beginSupra("S");
-    await A.api.addActiveObjects(["a/1", "a/2"], { supraKey: "S" });
+    const mChoose = A.api.allocateMolId();
+    await A.api.addActiveObjects(["a/1", "a/2"], { molId: mChoose });
     await pump(A, B);
 
-    // 一次手势覆盖两个对象：同 molId 的两条 modify 同批到达，第二条增量归并进分子节点
-    const molId = A.api.beginMol(["a/1", "a/2"], { supraKey: "S" });
+    const molId = A.api.beginMol(["a/1", "a/2"]);
     A.api.amendMol(molId, {
       "a/1": { position: { x: 200, y: 100 } },
       "a/2": { position: { x: 200, y: 300 } },
     });
     A.api.endMol(molId);
     await pump(A, B);
-    // 归并就地改节点：过渡序列若取在树变更后，第二条成员的效果会被判为零过渡丢掉
     expect(B.api.queryObject("a/1").position).toEqual({ x: 200, y: 100 });
     expect(B.api.queryObject("a/2").position).toEqual({ x: 200, y: 300 });
     expect(notices.at(-1).ids).toEqual(expect.arrayContaining(["a/1", "a/2"]));
 
-    await A.api.commitObjects(["a/1", "a/2"], { supraKey: "S" });
-    A.api.endSupra("S");
+    const mCommit = A.api.allocateMolId();
+    await A.api.commitObjects(["a/1", "a/2"], { molId: mCommit });
     await pump(A, B);
     expect(B.api.queryObject("a/1").position).toEqual({ x: 200, y: 100 });
     expect(B.api.queryObject("a/2").position).toEqual({ x: 200, y: 300 });
     expect(B.api.queryRemoteChoices()).toEqual([]);
 
-    A.api.undo();
+    A.api.undo({ targetMolIds: [mChoose, molId, mCommit] });
     await pump(A, B);
     expect(B.api.queryObject("a/1").position).toEqual({ x: 100, y: 100 });
     expect(B.api.queryObject("a/2").position).toEqual({ x: 100, y: 300 });
@@ -596,12 +589,12 @@ describe("远端记录写入边界", () => {
     expect(A.boardCore.getObjectById("a1")).toBeDefined();
   });
 
-  test("超分子迟到成员并入历史并补齐对象效果", async () => {
+  test("同批次成员依次迟到并入历史并补齐对象效果", async () => {
     const A = createEnd("a");
     const first = add("a", 1, 100);
     const second = add("a", 2, 200, "a/op-1");
-    first.supraOpId = "a/op-1";
-    second.supraOpId = "a/op-1";
+    first.molId = "a/mol-1";
+    second.molId = "a/mol-1";
 
     await A.api.applyRemoteOperations([first], { blobs: testBlobs });
     await A.api.applyRemoteOperations([second], { blobs: testBlobs });

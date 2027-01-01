@@ -36,14 +36,10 @@ function createFakeCore() {
     },
     operationLog: {
       get: (id) => (id === record.id ? record : null),
-      getSupraIdMembers: (supraId) =>
-        supraId === "a/supra-1" ? [record] : [],
-      getSupraClose: () => null,
       getMoleculeMembers: () => [],
     },
     hitCommitter: {
       source: "a",
-      getSupraId: (key) => (key === "gesture" ? "a/supra-1" : null),
     },
     getObjectCoverChunks: () => new Set([1]),
     ensureObjectTypeIndex: jest.fn(async () => {}),
@@ -104,22 +100,18 @@ describe("prepareRouteResidency", () => {
     expect(release).toBe("release-chunks");
   });
 
-  test("abortSupra 按超分子成员记录准备区块驻留", async () => {
+  test("undo 传 targetMolIds 时按指定分子成员准备区块驻留", async () => {
     const core = createFakeCore();
-    const release = await prepareRouteResidency(core, "abortSupra", {
-      key: "gesture",
+    core.operationLog.getMoleculeMembers = (molId) =>
+      molId === "a/mol-1" ? [core.operationLog.get("a/op-1")] : [];
+    const release = await prepareRouteResidency(core, "undo", {
+      target: { targetMolIds: ["a/mol-1"] },
     });
     expect(core.ensureChunksResident).toHaveBeenCalledWith(
       [1],
       "route-transition",
     );
     expect(release).toBe("release-chunks");
-
-    core.ensureChunksResident.mockClear();
-    expect(
-      await prepareRouteResidency(core, "abortSupra", { key: "missing" }),
-    ).toBeNull();
-    expect(core.ensureChunksResident).not.toHaveBeenCalled();
   });
 
   test("内存模式仅对历史过渡 route 补齐快照而不加载区块", async () => {

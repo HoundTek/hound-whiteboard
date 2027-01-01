@@ -46,7 +46,10 @@ const BOARD_API_ROUTES = {
    * 创建并提交一个对象（持板侧原子完成 id 分配）
    */
   addObject: {
-    invoke: (api, p) => api.addObject(p.type, p.props),
+    invoke: (api, p) =>
+      p.options !== undefined
+        ? api.addObject(p.type, p.props, p.options)
+        : api.addObject(p.type, p.props),
     flush: "sync",
   },
 
@@ -371,10 +374,18 @@ const BOARD_API_ROUTES = {
   },
 
   /**
+   * 查询本端当前默认可撤销的实质操作摘要
+   */
+  queryLatestUndoableOperation: {
+    invoke: (api) => api.queryLatestUndoableOperation(),
+    flush: "none",
+  },
+
+  /**
    * 执行撤销
    */
   undo: {
-    invoke: (api, p) => api.undo(p?.targetNodeId ?? undefined),
+    invoke: (api, p) => api.undo(p?.target ?? p?.targetNodeId ?? undefined),
     flush: "sync",
   },
 
@@ -395,26 +406,10 @@ const BOARD_API_ROUTES = {
   },
 
   /**
-   * 开启一个超分子
+   * 分配一个分子批次 id
    */
-  beginSupra: {
-    invoke: (api, p) => api.beginSupra(p.key),
-    flush: "none",
-  },
-
-  /**
-   * 闭合一个超分子
-   */
-  endSupra: {
-    invoke: (api, p) => api.endSupra(p.key),
-    flush: "none",
-  },
-
-  /**
-   * 中止一个超分子（丢弃未闭合分子并逐个撤销已物化成员）
-   */
-  abortSupra: {
-    invoke: (api, p) => api.abortSupra(p.key),
+  allocateMolId: {
+    invoke: (api) => api.allocateMolId(),
     flush: "none",
   },
 

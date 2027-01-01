@@ -202,7 +202,7 @@ describe("hit commit 边界", () => {
     expect(api.queryHistory().writeParentIds).toEqual([add.id]);
   });
 
-  test("选择 → 修改 → 提交物化为选择、修改、取消选择分子与闭合记录", async () => {
+  test("选择 → 修改 → 提交物化为选择、修改、取消选择分子", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
@@ -216,15 +216,15 @@ describe("hit commit 边界", () => {
       "choose-object",
       "modify-object",
       "unchoose-object",
-      "close-supra",
     ]);
-    const [, , modify] = boardCore.operationLog.toArray();
+    const [, , modify, unchoose] = boardCore.operationLog.toArray();
     expect(boardCore.blobStore.get(modify.payload.beforeRef.hash).position).toEqual({ x: 0, y: 0 });
     expect(boardCore.blobStore.get(modify.payload.afterRef.hash).position).toEqual({ x: 50, y: 50 });
     expect(modify.properties).toContain("position");
-    // modify+unchoose 同属内部匿名超分子
-    expect(modify.supraId).toMatch(/^core\/supra-\d+$/);
-    expect(boardCore.operationLog.getSupraIdMembers(modify.supraId)).toHaveLength(2);
+    // modify+unchoose 同属同一分子批次
+    expect(modify.molId).toMatch(/^core\/mol-\d+$/);
+    expect(unchoose.molId).toBe(modify.molId);
+    expect(boardCore.operationLog.getMoleculeMembers(modify.molId)).toHaveLength(2);
   });
 
   test("放弃更改只产生选择与取消选择，不产生修改", async () => {
@@ -253,7 +253,6 @@ describe("hit commit 边界", () => {
       "choose-object",
       "modify-object",
       "unchoose-object",
-      "close-supra",
     ]);
     const [, , modify] = boardCore.operationLog.toArray();
     expect(boardCore.blobStore.get(modify.payload.beforeRef.hash).position).toEqual({ x: 0, y: 0 });
@@ -308,7 +307,6 @@ describe("hit commit 边界", () => {
       "choose-object",
       "modify-object",
       "unchoose-object",
-      "close-supra",
     ]);
   });
 
@@ -337,7 +335,7 @@ describe("hit commit 边界", () => {
     expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
   });
 
-  test("一笔擦短：修改分子携切割前后快照，且携带内部超分子 supraId", async () => {
+  test("一笔擦短：修改分子携切割前后快照与分子批次 molId", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
@@ -353,11 +351,10 @@ describe("hit commit 边界", () => {
     const [, modify] = records;
     expect(boardCore.blobStore.get(modify.payload.beforeRef.hash).data.points).toHaveLength(5);
     expect(boardCore.blobStore.get(modify.payload.afterRef.hash).data.points).toHaveLength(4);
-    expect(modify.supraOpId).toBeNull();
-    expect(modify.supraId).toMatch(/^core\/supra-\d+$/);
+    expect(modify.molId).toMatch(/^core\/mol-\d+$/);
   });
 
-  test("一笔擦成两笔：修改与增加分子同属一个超分子", async () => {
+  test("一笔擦成两笔：修改与增加分子共享同一 molId", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
@@ -370,17 +367,15 @@ describe("hit commit 边界", () => {
 
     const types = recordTypes(boardCore);
     expect(types[0]).toBe("add-object");
-    expect(types.slice(1).sort()).toEqual(["add-object", "close-supra", "modify-object"]);
+    expect(types.slice(1).sort()).toEqual(["add-object", "modify-object"]);
     const records = boardCore.operationLog.toArray();
-    const supraIds = new Set(records.slice(1, 3).map((r) => r.supraId));
-    expect(supraIds.size).toBe(1);
-    // 擦除成员可通过 supraId 整组撤销
-    const [supraId] = supraIds;
-    expect(boardCore.operationLog.getSupraIdMembers(supraId)).toHaveLength(2);
-    expect(boardCore.operationLog.getSupraClose(supraId)).not.toBeNull();
+    const molIds = new Set(records.slice(1, 3).map((r) => r.molId));
+    expect(molIds.size).toBe(1);
+    const [molId] = molIds;
+    expect(boardCore.operationLog.getMoleculeMembers(molId)).toHaveLength(2);
   });
 
-  test("整笔擦没：删除分子记录携带内部超分子 supraId", async () => {
+  test("整笔擦没：删除分子记录携带分子批次 molId", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
@@ -395,8 +390,7 @@ describe("hit commit 边界", () => {
     expect(types[0]).toBe("add-object");
     expect(types.slice(1)).toEqual(["delete-object"]);
     const [, del] = boardCore.operationLog.toArray();
-    expect(del.supraOpId).toBeNull();
-    expect(del.supraId).toMatch(/^core\/supra-\d+$/);
+    expect(del.molId).toMatch(/^core\/mol-\d+$/);
   });
 
   test("历史版本覆盖全部日志，写入 cursor 指向最新版本", async () => {
@@ -424,7 +418,12 @@ describe("撤销", () => {
 
   test("无可撤销时返回 undone false", () => {
     const api = new BoardApi(createBoardCore());
-    expect(api.undo()).toEqual({ undone: false, targetNodeId: null, forcedEndMolIds: [] });
+    expect(api.undo()).toEqual({
+      undone: false,
+      targetNodeId: null,
+      targetOperationIds: [],
+      forcedEndMolIds: [],
+    });
   });
 
   test("撤销增加对象：对象从白板移除且不再参与投影", async () => {
@@ -432,7 +431,12 @@ describe("撤销", () => {
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
 
-    expect(api.undo()).toEqual({ undone: true, targetNodeId: "core/op-1", forcedEndMolIds: [] });
+    expect(api.undo()).toEqual({
+      undone: true,
+      targetNodeId: "core/op-1",
+      targetOperationIds: ["core/op-1"],
+      forcedEndMolIds: [],
+    });
     expect(boardCore.getObjectById("s1")).toBeUndefined();
     expect(api.queryHistory().activeOperationIds).toEqual([]);
     expect(boardCore.operationLog.toArray().at(-1).type).toBe("undo");
@@ -460,7 +464,7 @@ describe("撤销", () => {
     expect(requestedChunks.length).toBeGreaterThan(0);
   });
 
-  test("拖拽的完整撤销序列：修改与取消选择同属一个超分子节点", async () => {
+  test("拖拽的完整撤销序列：默认跳过纯 choose，直接撤回 add", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
@@ -469,47 +473,42 @@ describe("撤销", () => {
     await api.commitObjects(["s1"]);
     const aom = boardCore.activeObjectManager;
 
-    // 链：add、choose、（modify+unchoose）超分子节点
+    // 撤销 commit（modify+unchoose 同一 molId）：对象回到活动态与原位置
     api.undo();
     expect(aom.isActive("s1")).toBe(true);
     expect(boardCore.getObjectById("s1").position.x).toBe(0);
-    api.undo();
-    expect(aom.has("s1")).toBe(false);
+    // 默认跳过纯 choose 记录，直接撤掉 add-object
     api.undo();
     expect(boardCore.getObjectById("s1")).toBeUndefined();
     expect(api.undo().undone).toBe(false);
   });
 
-  test("指定同一会话 key：成员即时物化并组成逻辑撤销单元", async () => {
+  test("指定同一 molId：choose+modify+unchoose 组成单一分子批次", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
 
-    api.beginSupra("session/1");
-    await api.addActiveObjects(["s1"], { supraKey: "session/1" });
-    // 成员即时物化：创建与 choose 均已写入日志
+    const molId = api.allocateMolId();
+    await api.addActiveObjects(["s1"], { molId });
     expect(boardCore.operationLog.size).toBe(2);
     api.modifyObject("s1", { position: { x: 50, y: 50 } });
-    await api.commitObjects(["s1"], { supraKey: "session/1" });
-    // modify 与 unchoose 各自独立成录
+    await api.commitObjects(["s1"], { molId });
     expect(boardCore.operationLog.size).toBe(4);
-    api.endSupra("session/1");
 
-    // choose+modify+unchoose 按 supraId 组成一个逻辑撤销单元
-    const members = boardCore.operationLog.getSupraIdMembers("core/supra-2");
+    const members = boardCore.operationLog.getMoleculeMembers(molId);
     expect(members).toHaveLength(3);
     expect(members.map((r) => r.type)).toEqual([
       "choose-object",
       "modify-object",
       "unchoose-object",
     ]);
-    expect(members.every((r) => r.supraId === "core/supra-2")).toBe(true);
+    expect(members.every((r) => r.molId === molId)).toBe(true);
     api.undo();
     expect(boardCore.getObjectById("s1").position.x).toBe(0);
     expect(boardCore.activeObjectManager.has("s1")).toBe(false);
   });
 
-  test("一次撤销回退整次擦除（超分子节点）", async () => {
+  test("一次撤销回退整次擦除（molId 批次）", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
@@ -522,7 +521,7 @@ describe("撤销", () => {
       radius: 1,
       source: "test",
     });
-    expect(boardCore.operationLog.size).toBe(4);
+    expect(boardCore.operationLog.size).toBe(3);
     expect(api.queryHistory().activeOperationIds).toHaveLength(3);
     const splitId = "test/core/1";
     expect(boardCore.getObjectById(splitId)).toBeDefined();
@@ -533,48 +532,44 @@ describe("撤销", () => {
     expect(api.queryHistory().activeOperationIds).toEqual(["core/op-1"]);
   });
 
-  test("一次拖拽折叠为一个节点：会话内逐帧修改各自物化，一次撤销回退整次拖拽", async () => {
+  test("多帧操作共享同一 molId 时一次撤销整批回退", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
 
-    api.beginSupra("drag/1");
-    // 三帧拖拽：每帧 选择 → 修改 → 提交
+    const molId = api.allocateMolId();
     for (let i = 1; i <= 3; i++) {
-      await api.addActiveObjects(["s1"], { supraKey: "drag/1" });
+      await api.addActiveObjects(["s1"], { molId });
       api.modifyObject("s1", { position: { x: i * 10, y: 100 } });
-      await api.commitObjects(["s1"], { supraKey: "drag/1" });
+      await api.commitObjects(["s1"], { molId });
     }
-    api.endSupra("drag/1");
 
-    // 三级容器模型不再简并：三帧各自物化为 choose+modify+unchoose，闭合时整体折叠为一个聚合节点
     expect(recordTypes(boardCore)).toEqual([
       "add-object",
       "choose-object", "modify-object", "unchoose-object",
       "choose-object", "modify-object", "unchoose-object",
       "choose-object", "modify-object", "unchoose-object",
-      "close-supra",
     ]);
-    expect(boardCore.operationLog.getSupraIdMembers("core/supra-2")).toHaveLength(9);
+    expect(boardCore.operationLog.getMoleculeMembers(molId)).toHaveLength(9);
 
-    // 一次撤销回退整次拖拽
     expect(api.undo().undone).toBe(true);
     expect(boardCore.getObjectById("s1").position.x).toBe(0);
     expect(api.redo().redone).toBe(true);
     expect(boardCore.getObjectById("s1").position.x).toBe(30);
   });
 
-  test("同一次选择的多个对象聚合为一个节点", async () => {
+  test("同一次选择的多个对象共享同一 molId", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     await createStaticStroke(api, "s1");
     await createStaticStroke(api, "s2", [{ x: 300, y: 300 }, { x: 320, y: 300 }]);
 
     await api.addActiveObjects(["s1", "s2"]);
-    expect(boardCore.operationLog.size).toBe(5);
+    expect(boardCore.operationLog.size).toBe(4);
     const chooses = boardCore.operationLog.toArray()
       .filter((record) => record.type === "choose-object");
     expect(chooses.map((record) => record.payload.objectId)).toEqual(["s1", "s2"]);
+    expect(chooses[0].molId).toBe(chooses[1].molId);
   });
 
   test("撤销删除对象：对象与层位边从回收站恢复", async () => {

@@ -239,7 +239,7 @@ describe("部分驻留与懒加载", () => {
     expect(second.getObjectType(id)).toBe("StrokeObject");
   });
 
-  test("abortSupra 在成员区块被卸载后先恢复驻留再逆放", async () => {
+  test("undo 在目标分子成员区块被卸载后先恢复驻留再逆放", async () => {
     const board = createBoard();
     await board.store.create();
     const { boardCore, api } = board;
@@ -247,9 +247,6 @@ describe("部分驻留与懒加载", () => {
       position: { x: 10, y: 10 },
       data: strokeData(),
     });
-
-    api.beginSupra("gesture");
-    await api.addActiveObjects([id], { supraKey: "gesture" });
     await board.journaler.flush();
 
     const chunkId = [...boardCore.getObjectCoverChunks(id)][0];
@@ -260,16 +257,14 @@ describe("部分驻留与懒加载", () => {
     chunk.unload();
     expect(chunk.isLoad).toBe(false);
 
-    const release = await prepareRouteResidency(boardCore, "abortSupra", {
-      key: "gesture",
-    });
+    const release = await prepareRouteResidency(boardCore, "undo");
     expect(chunk.isLoad).toBe(true);
     expect(chunk.isTempLoad).toBe(false);
     release?.();
 
-    api.abortSupra("gesture");
-    expect(boardCore.activeObjectManager.isActive(id)).toBe(false);
-    expect(boardCore.getObjectById(id)).toBeDefined();
+    const result = api.undo();
+    expect(result.undone).toBe(true);
+    expect(boardCore.getObjectById(id)).toBeUndefined();
   });
 
   test("AOM 成员所在区块不被驱逐，pin 覆盖其覆盖区块", async () => {

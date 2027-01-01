@@ -82,7 +82,7 @@ class BoardApiQueryService {
    * @param {string} [options.source] - 按记录来源过滤
    * @param {string} [options.type] - 按分子操作类型过滤
    * @param {number} [options.limit] - 仅保留末尾 N 条
-   * @returns {Array<Object>} 操作记录数组（含 id、type、source、time、parentId、supraOpId、molId、supraId、discard、properties、payload）
+   * @returns {Array<Object>} 操作记录数组（含 id、type、source、time、parentId、molId、discard、properties、payload）
    */
   queryOperations(options = {}) {
     let records = this.#host.boardCore.operationLog.toJSON();

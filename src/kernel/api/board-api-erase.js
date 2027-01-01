@@ -53,7 +53,7 @@ class BoardApiEraseService {
 
   /**
    * 活跃橡皮会话表（sessionId → 会话草稿）
-   * @type {Map<string, { sessionId: string, supraKey: ?string, drafts: Map<string, { originalObj: Object, surviving: Object[] }> }>}
+   * @type {Map<string, { sessionId: string, drafts: Map<string, { originalObj: Object, surviving: Object[] }> }>}
    * @private
    */
   #eraseSessions = new Map();
@@ -298,7 +298,7 @@ class BoardApiEraseService {
       affectedIds,
       "route:commitEraseSession",
     );
-    const internalKey = this.#host.beginInternalSupra();
+    const molId = this.#host.resolveBatchMolId(payload?.molId);
     let committed = false;
     try {
       const modifiedStaticObjects = [];
@@ -408,7 +408,7 @@ class BoardApiEraseService {
 
         this.#host.runBatchedCommit(() => {
           if (result.deleted.length > 0) {
-            this.#host.deleteObjects(result.deleted, { supraKey: internalKey });
+            this.#host.deleteObjects(result.deleted, { molId });
           }
 
           const splitLayerEdges = new Map(
@@ -436,7 +436,7 @@ class BoardApiEraseService {
                 })),
                 after: this.#host.captureLayerEdges(objectId),
               },
-              supraKey: internalKey,
+              molId,
             });
             modifyRecordByOrigin.set(objectId, modifyRecord);
           }
@@ -453,7 +453,7 @@ class BoardApiEraseService {
               ...(originId && originRecord
                 ? { splitFrom: { objectId: originId, recordId: originRecord.id } }
                 : {}),
-              supraKey: internalKey,
+              molId,
             });
             this.#host.pendingObjectCreations.delete(splitId);
           }
@@ -501,7 +501,6 @@ class BoardApiEraseService {
         throw error;
       }
     } finally {
-      boardCore.hitCommitter.endSupra(internalKey);
       release?.();
       this.#eraseSessions.delete(session.sessionId);
       if (committed) {
@@ -543,11 +542,11 @@ class BoardApiEraseService {
    * 在本次调用（含队列等待）完成后兑现。
    * @param {{ points: Array<{x: number, y: number}>, radius: number, source?: string }} payload - 轨迹段（世界坐标）、橡皮半径与来源标识
    * @param {Object} [options] - 擦除选项
-   * @param {string} [options.supraKey] - 指定进入的超分子 key（缺省本次调用自成一个超分子）
+   * @param {string} [options.molId] - 指定归属的分子批次 id（缺省本次调用自成一个分子）
    * @returns {Promise<{ modified: string[], created: string[], deleted: string[] }>} 受影响对象 id 三组
    */
   eraseData(payload, options = {}) {
-    const run = this.#eraseDataQueue.then(() => this.#performEraseData(payload, options.supraKey));
+    const run = this.#eraseDataQueue.then(() => this.#performEraseData(payload, options.molId));
     this.#eraseDataQueue = run.catch(() => { });
     return run;
   }
@@ -566,26 +565,20 @@ class BoardApiEraseService {
    * @returns {Promise<{ modified: string[], created: string[], deleted: string[] }>} 受影响对象 id 三组
    * @private
    */
-  async #performEraseData(payload, supraKey) {
+  async #performEraseData(payload, explicitMolId) {
     // 一次 FD 擦除 = 修改对象（回写首段）+ 增加对象（分裂段）+ 删除对象（整笔擦没）的有序组合
-    const internalKey = supraKey === undefined ? this.#host.beginInternalSupra() : null;
-    try {
-      return await this.#performEraseDataInner(payload, supraKey ?? internalKey);
-    } finally {
-      if (internalKey !== null) {
-        this.#host.boardCore.hitCommitter.endSupra(internalKey);
-      }
-    }
+    const molId = this.#host.resolveBatchMolId(explicitMolId);
+    return this.#performEraseDataInner(payload, molId);
   }
 
   /**
    * 单次数据擦除的内部实现
    * @param {{ points: Array<{x: number, y: number}>, radius: number, source?: string }} payload - 轨迹段（世界坐标）、橡皮半径与来源标识
-   * @param {string} supraKey - 内部超分子 key
+   * @param {string} molId - 批次分子 id
    * @returns {Promise<{ modified: string[], created: string[], deleted: string[] }>} 受影响对象 id 三组
    * @private
    */
-  async #performEraseDataInner(payload, supraKey) {
+  async #performEraseDataInner(payload, molId) {
     const boardCore = this.#host.boardCore;
     const points = Array.isArray(payload?.points) ? payload.points : [];
     const radius = Number.isFinite(payload?.radius) ? payload.radius : 0;
@@ -749,7 +742,7 @@ class BoardApiEraseService {
 
         this.#host.runBatchedCommit(() => {
           if (result.deleted.length > 0) {
-            this.#host.deleteObjects(result.deleted, { supraKey });
+            this.#host.deleteObjects(result.deleted, { molId });
           }
 
           // 层位边重建完毕，先锁定分裂段层位边再物化记录：
@@ -776,7 +769,7 @@ class BoardApiEraseService {
                 })),
                 after: this.#host.captureLayerEdges(objectId),
               },
-              supraKey,
+              molId,
             });
             modifyRecordByOrigin.set(objectId, modifyRecord);
           }
@@ -793,7 +786,7 @@ class BoardApiEraseService {
               ...(originId && originRecord
                 ? { splitFrom: { objectId: originId, recordId: originRecord.id } }
                 : {}),
-              supraKey,
+              molId,
             });
             this.#host.pendingObjectCreations.delete(splitId);
           }

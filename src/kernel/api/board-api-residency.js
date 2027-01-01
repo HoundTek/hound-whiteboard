@@ -84,7 +84,11 @@ async function prepareRouteResidency(boardCore, route, params = {}, operationSet
   if (route === "undo") {
     return ensureTransitionResident(
       boardCore,
-      collectUndoTransitionRecords(boardCore, params.targetNodeId, operationSet),
+      collectUndoTransitionRecords(
+        boardCore,
+        params.target ?? params.targetNodeId,
+        operationSet,
+      ),
       { loadChunks },
     );
   }
@@ -92,16 +96,6 @@ async function prepareRouteResidency(boardCore, route, params = {}, operationSet
     return ensureTransitionResident(
       boardCore,
       collectRedoTransitionRecords(boardCore, operationSet),
-      { loadChunks },
-    );
-  }
-  if (route === "abortSupra") {
-    // 超分子成员可能已随视口卸载离开内存；中止会逐个逆放成员记录，先按记录点名区块准备驻留
-    const supraId = boardCore.hitCommitter?.getSupraId?.(params.key);
-    if (!supraId) return null;
-    return ensureTransitionResident(
-      boardCore,
-      boardCore.operationLog?.getSupraIdMembers?.(supraId) ?? [],
       { loadChunks },
     );
   }

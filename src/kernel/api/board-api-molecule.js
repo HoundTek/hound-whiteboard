@@ -1,19 +1,14 @@
 /**
- * @file Board API 增量式分子与超分子会话服务
+ * @file Board API 增量式分子服务
  * @description
  * 封装 BoardApi 的增量式分子（beginMol / amendMol / endMol / abortMol / queryOpenMols / queryMolAmendSince）
- * 与超分子会话（beginSupra / endSupra / abortSupra）生命周期，维护进行中分子表与 amend 事件流。
+ * 与分子批次 id（allocateMolId / resolveBatchMolId）生命周期，维护进行中分子表与 amend 事件流。
  * @module kernel/api/board-api-molecule
  * @author Zhou Chenyu
  * SPDX-License-Identifier: MIT
  */
 
-import {
-  OPERATION_TYPES,
-  compareRecords,
-  parseMoleculeId,
-} from "../hit/operation.js";
-import { resolveOperationActivation } from "../hit/operation-activation.js";
+import { parseMoleculeId } from "../hit/operation.js";
 
 /**
  * 深拷贝可 JSON 序列化的快照
@@ -25,9 +20,9 @@ function cloneSnapshot(value) {
 }
 
 /**
- * BoardApi 增量式分子与超分子会话服务
+ * BoardApi 增量式分子服务
  * @class
- * @description 由 BoardApi 持有并委托执行分子与超分子会话管理。
+ * @description 由 BoardApi 持有并委托执行增量式分子与批次 id 管理。
  * @author Zhou Chenyu
  */
 class BoardApiMoleculeService {
@@ -39,15 +34,8 @@ class BoardApiMoleculeService {
   #host;
 
   /**
-   * 内部超分子自增序号
-   * @type {number}
-   * @private
-   */
-  #internalSupraSeq = 0;
-
-  /**
    * 进行中的增量式分子表（molId → 分子状态）
-   * @type {Map<string, { supraKey: ?string, create: boolean, objects: Map<string, { before: ?Object, create: ?Object }>, seq: number, history: Array<{ seq: number, entries: Object[] }>, groupId: string, baseParentIds: string[] }>}
+   * @type {Map<string, { create: boolean, objects: Map<string, { before: ?Object, create: ?Object }>, seq: number, history: Array<{ seq: number, entries: Object[] }>, groupId: string, baseParentIds: string[] }>}
    * @private
    */
   #mols = new Map();
@@ -91,11 +79,10 @@ class BoardApiMoleculeService {
    * endMol 时折叠物化为分子记录。对象须在活动层（准入不变式）。
    * @param {string[]} objectIds - 分子覆盖的对象 id 列表
    * @param {Object} [options] - 选项
-   * @param {string} [options.supraKey] - 归属的超分子 key（须已开启）
    * @param {boolean} [options.create] - 创建型分子（before 为 null，endMol 物化为 add-object 记录）
    * @param {string} [options.molId] - 调用方预分配的分子 id（须归属本端 source 且未重复占用）
    * @returns {string} 分子 id
-   * @throws {Error} 对象不是活动对象、对象列表为空、分子 id 非法或重复、或指定的超分子未开启时抛出
+   * @throws {Error} 对象不是活动对象、对象列表为空、分子 id 非法或重复时抛出
    */
   beginMol(objectIds, options = {}) {
     const ids = Array.isArray(objectIds) ? objectIds : [];
@@ -103,12 +90,6 @@ class BoardApiMoleculeService {
       throw new Error("beginMol 需要至少一个对象");
     }
     const boardCore = this.#host.boardCore;
-    if (
-      options.supraKey !== undefined &&
-      !boardCore.hitCommitter.hasSupra(options.supraKey)
-    ) {
-      throw new Error(`超分子 ${options.supraKey} 未开启（分子无法指定进入）`);
-    }
     let preallocatedMolId = null;
     if (options.molId !== undefined) {
       const parts = parseMoleculeId(options.molId);
@@ -144,7 +125,6 @@ class BoardApiMoleculeService {
     }
     const baseParentIds = this.#host.historyCursor.getWriteParentIds();
     this.#mols.set(molId, {
-      supraKey: options.supraKey ?? null,
       create: options.create === true,
       objects,
       seq: 0,
@@ -199,7 +179,7 @@ class BoardApiMoleculeService {
   /**
    * 定稿一个增量式分子（end-amend）：折叠为分子记录，即时物化上链
    * @description 逐对象取当前实例快照为 after，生成 modify-object（创建型为 add-object）记录：
-   * 每对象一条、同 molId、带 supraId；多对象手势在树上归并为一个分子节点。
+   * 每对象一条、同 molId；多对象手势在树上归并为一个分子节点。
    * 无实际差异的对象不产生记录。对已关闭的分子幂等空操作。
    * @param {string} molId - 分子 id
    * @returns {boolean} 分子是否仍在进行中（false 表示本就未开启或已关闭）
@@ -224,7 +204,6 @@ class BoardApiMoleculeService {
           chunkId,
           objectId,
           data: after,
-          supraKey: mol.supraKey ?? undefined,
           molId,
         });
         this.#host.pendingObjectCreations.delete(objectId);
@@ -241,7 +220,6 @@ class BoardApiMoleculeService {
         properties,
         before: state.before,
         after,
-        supraKey: mol.supraKey ?? undefined,
         molId,
       });
       this.#host.materializedMarks.add(objectId);
@@ -334,14 +312,13 @@ class BoardApiMoleculeService {
 
   /**
    * 查询本端未闭合的增量式分子清单（断线重连对账用）
-   * @returns {Array<{ molId: string, source: string, groupId: string, baseParentIds: string[], supraKey: ?string, create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }> }>} 未闭合分子清单
+   * @returns {Array<{ molId: string, source: string, groupId: string, baseParentIds: string[], create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }> }>} 未闭合分子清单
    */
   queryOpenMols() {
     const list = [];
     for (const [molId, mol] of this.#mols) {
       list.push({
         molId,
-        supraKey: mol.supraKey,
         create: mol.create,
         seq: mol.seq,
         source: this.#host.boardCore.hitCommitter.source,
@@ -360,7 +337,7 @@ class BoardApiMoleculeService {
    * 取指定分子在给定 seq 水位之后的 amend 段（断线重连对账重发用）
    * @param {string} molId - 分子 id
    * @param {number} [sinceSeq=0] - 对端已持有的 seq 水位
-   * @returns {?{ molId: string, source: string, groupId: string, baseParentIds: string[], supraKey: ?string, create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }>, amends: Array<{ seq: number, entries: Array<{ objectId: string, patch: Object }> }> }} 重发载荷；分子不存在时为 null
+   * @returns {?{ molId: string, source: string, groupId: string, baseParentIds: string[], create: boolean, seq: number, entries: Array<{ objectId: string, before: ?Object }>, amends: Array<{ seq: number, entries: Array<{ objectId: string, patch: Object }> }> }} 重发载荷；分子不存在时为 null
    */
   queryMolAmendSince(molId, sinceSeq = 0) {
     const mol = this.#mols.get(molId);
@@ -369,7 +346,6 @@ class BoardApiMoleculeService {
     }
     return {
       molId,
-      supraKey: mol.supraKey,
       create: mol.create,
       seq: mol.seq,
       source: this.#host.boardCore.hitCommitter.source,
@@ -404,75 +380,32 @@ class BoardApiMoleculeService {
     });
   }
 
-
   /**
-   * 开启一个超分子
-   * @description 开启期间指定该 key 的增加节点类提交即时物化上链（记录携带 supraId）；
-   * endSupra(key) 追加 close-supra 记录，聚合撤销按 supraId 展开全部成员。
-   * 未指定 key 的提交永远独立成录。谁开启谁关闭。
-   * @param {string} key - 超分子 key（调用方提供的会话标识，可跨通道序列化）
-   * @returns {void}
+   * 分配一个分子批次 id
+   * @returns {string} 分子 id
    */
-  beginSupra(key) {
+  allocateMolId() {
     this.#host.assertWriteAllowed();
-    this.#host.boardCore.hitCommitter.beginSupra(key);
+    return this.#host.boardCore.hitCommitter.allocateMolId();
   }
 
   /**
-   * 闭合一个超分子：先闭合其下未闭合的分子（endMol 物化），再追加 close-supra 记录
-   * @param {string} key - 超分子 key
-   * @returns {void}
+   * 解析单次原子批使用的分子 id（显式传入时校验归属并推进序号）
+   * @param {string} [explicitMolId] - 可选外部传入分子 id
+   * @returns {string} 分子 id
+   * @throws {Error} 显式传入的 molId 非法或不属于本端 source 时抛出
    */
-  endSupra(key) {
-    this.#host.assertWriteAllowed();
-    // 防御 RPC 乱序：amend 流先于闭合记录定稿
-    for (const [molId, mol] of [...this.#mols]) {
-      if (mol.supraKey === key) {
-        this.endMol(molId);
-      }
+  resolveBatchMolId(explicitMolId) {
+    const committer = this.#host.boardCore.hitCommitter;
+    if (explicitMolId === undefined || explicitMolId === null) {
+      return committer.allocateMolId();
     }
-    this.#host.boardCore.hitCommitter.endSupra(key);
-  }
-
-  /**
-   * 中止一个超分子：丢弃其下未闭合分子（还原实例），并逐个撤销仍参与投影的已物化成员
-   * @description 异常路径语义（组件卸载等）：产生撤销动作；没有活动成员可撤销时
-   * 退化为纯句柄清理，不产生任何记录。
-   * @param {string} key - 超分子 key
-   * @returns {void}
-   */
-  abortSupra(key) {
-    this.#host.assertWriteAllowed();
-    for (const [molId, mol] of [...this.#mols]) {
-      if (mol.supraKey === key) {
-        this.abortMol(molId);
-      }
+    const parts = parseMoleculeId(explicitMolId);
+    if (parts === null || parts.n <= 0 || parts.source !== committer.source) {
+      throw new Error(`非法分子 id：${String(explicitMolId)}`);
     }
-    const supraId = this.#host.boardCore.hitCommitter.abortSupra(key);
-    const operationSet = this.#host.currentHistoryOperationSet();
-    const active = resolveOperationActivation(operationSet, this.#host.boardCore.operationLog);
-    const records = operationSet.ids()
-      .map((id) => this.#host.boardCore.operationLog.get(id))
-      .filter(Boolean)
-      .sort(compareRecords);
-    for (const record of records.reverse()) {
-      if (record.supraId === supraId && active.get(record.id) === true) {
-        this.#host.undoCore(record.id);
-      }
-    }
-  }
-
-  /**
-   * 开启一个内部匿名超分子并返回其 key
-   * @description 单次复合调用（提交/删除/擦除等）的内部成组用，调用方在 finally 中闭合。
-   * @returns {string} 内部超分子 key
-   * @private
-   */
-  beginInternalSupra() {
-    this.#internalSupraSeq += 1;
-    const key = `__board/${this.#internalSupraSeq}`;
-    this.#host.boardCore.hitCommitter.beginSupra(key);
-    return key;
+    committer.observeMolId(explicitMolId);
+    return explicitMolId;
   }
 
 }

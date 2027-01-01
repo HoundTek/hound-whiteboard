@@ -768,6 +768,16 @@ class BoardApiEffectsService {
             : OPERATION_TYPES.CHOOSE_OBJECT
           : target.type;
         apply(type, target.payload.objectId, target.source, target.payload.choice);
+        // 撤销 discard 型 unchoose 时，实例将由投影调和恢复为修改后状态，
+        // 标记已物化水位以保留选择前快照 P0，并避免后续直接 commitObjects 重复产 modify
+        if (
+          record.type === OPERATION_TYPES.UNDO &&
+          target.type === OPERATION_TYPES.UNCHOOSE_OBJECT &&
+          target.discard === true &&
+          target.source === boardCore.hitCommitter.source
+        ) {
+          this.#host.materializedMarks?.add(target.payload.objectId);
+        }
       }
     }
     if (affectedChunks.size > 0) {

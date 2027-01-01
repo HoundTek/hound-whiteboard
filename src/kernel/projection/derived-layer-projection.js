@@ -210,9 +210,7 @@ class DerivedLayerProjection {
         return;
       case OPERATION_TYPES.UNCHOOSE_OBJECT:
         if (previousLocation === "objects") {
-          if (record.discard === true) {
-            this.#syncMembership(payload.objectId);
-          }
+          this.#syncMembership(payload.objectId);
           if (payload.chunks !== undefined) {
             this.#applyRecordedEdges(payload.objectId, payload.chunks);
             this.#stitch(payload.objectId, payload.chunks, "above");

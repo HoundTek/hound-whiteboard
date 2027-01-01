@@ -17,36 +17,110 @@ import {
 } from "../hit/operation-activation.js";
 
 /**
+ * 判断记录是否为纯选区边界操作（非 discard 的 choose/unchoose）
+ * @param {import("../hit/operation.js").OperationRecord} record - 操作记录
+ * @returns {boolean} 是否为纯选区记录
+ */
+function isPureSelectionRecord(record) {
+  return (
+    record?.type === OPERATION_TYPES.CHOOSE_OBJECT ||
+    (record?.type === OPERATION_TYPES.UNCHOOSE_OBJECT && record.discard !== true)
+  );
+}
+
+/**
+ * 解析缺省撤销的目标代表记录（跳过仅含纯选区边界的分子）
+ * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
+ * @param {import("../hit/operation-set.js").PersistentOperationSet} operationSet - 当前操作集
+ * @param {Map<string, boolean>} active - 激活判定表
+ * @returns {?import("../hit/operation.js").OperationRecord} 目标记录；无可用目标时为 null
+ */
+function resolveDefaultUndoTargetRecord(boardCore, operationSet, active) {
+  const log = boardCore.operationLog;
+  const source = boardCore.hitCommitter.source;
+  const records = operationSet.ids().map((id) => log.get(id)).filter(Boolean).sort(compareRecords);
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const record = records[i];
+    if (
+      record.source !== source ||
+      !WHITEBOARD_OPERATION_TYPES.includes(record.type) ||
+      active.get(record.id) !== true
+    ) {
+      continue;
+    }
+    if (isPureSelectionRecord(record)) {
+      if (!record.molId) continue;
+      const activeMembers = log
+        .getMoleculeMembers(record.molId)
+        .filter((member) => operationSet.has(member.id) && active.get(member.id) === true);
+      if (activeMembers.every(isPureSelectionRecord)) continue;
+    }
+    return record;
+  }
+  return null;
+}
+
+/**
+ * 解析一次撤销调用命中的全部活动记录
+ * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
+ * @param {string|{targetOperationIds?: string[], targetMolIds?: string[]}|null|undefined} target - 撤销目标
+ * @param {import("../hit/operation-set.js").PersistentOperationSet} operationSet - 当前操作集
+ * @param {Map<string, boolean>} active - 激活判定表
+ * @returns {import("../hit/operation.js").OperationRecord[]} 按全序排列的目标记录
+ */
+function resolveUndoTargetRecords(boardCore, target, operationSet, active) {
+  const log = boardCore.operationLog;
+  if (target !== null && typeof target === "object") {
+    const byId = new Map();
+    const addIfActive = (record) => {
+      if (record && operationSet.has(record.id) && active.get(record.id) === true) {
+        byId.set(record.id, record);
+      }
+    };
+    if (Array.isArray(target.targetOperationIds)) {
+      for (const id of target.targetOperationIds) addIfActive(log.get(id));
+    }
+    if (Array.isArray(target.targetMolIds)) {
+      for (const molId of target.targetMolIds) {
+        if (typeof molId !== "string" || molId === "") continue;
+        for (const member of log.getMoleculeMembers(molId)) addIfActive(member);
+      }
+    }
+    return [...byId.values()].sort(compareRecords);
+  }
+  let record = null;
+  if (typeof target === "string") {
+    if (operationSet.has(target) && active.get(target) === true) {
+      record = log.get(target);
+    }
+  } else {
+    record = resolveDefaultUndoTargetRecord(boardCore, operationSet, active);
+  }
+  if (!record) return [];
+  if (record.molId) {
+    return log
+      .getMoleculeMembers(record.molId)
+      .filter((member) => operationSet.has(member.id) && active.get(member.id) === true)
+      .sort(compareRecords);
+  }
+  return [record];
+}
+
+/**
  * 收集撤销会回退的记录
  * @param {import("../board/board-core.js").BoardCore} boardCore - 板核心
- * @param {string} [targetNodeId] - 显式目标操作 id
+ * @param {string|{targetOperationIds?: string[], targetMolIds?: string[]}} [target] - 显式目标操作 id 或目标集
  * @param {import("../hit/operation-set.js").PersistentOperationSet} [operationSet] - 当前游标操作集，缺省兼容全局合并集
  * @returns {Object[]} 将被回退的记录
  */
 function collectUndoTransitionRecords(
   boardCore,
-  targetNodeId,
+  target,
   operationSet = boardCore.historyGraph.getMergedOperationSet(),
 ) {
   const log = boardCore.operationLog;
   const active = resolveOperationActivation(operationSet, log);
-  let targetId = targetNodeId ?? null;
-  if (targetId === null) {
-    const source = boardCore.hitCommitter.source;
-    const records = operationSet.ids().map((id) => log.get(id)).filter(Boolean).sort(compareRecords);
-    targetId = records.reverse().find((record) =>
-      record.source === source &&
-      WHITEBOARD_OPERATION_TYPES.includes(record.type) &&
-      active.get(record.id) === true,
-    )?.id ?? null;
-  }
-  if (targetId === null || active.get(targetId) !== true) return [];
-  const target = log.get(targetId);
-  if (!target) return [];
-  const close = target.supraId ? log.getSupraClose(target.supraId) : null;
-  if (close && operationSet.has(close.id)) return log.getSupraIdMembers(target.supraId);
-  if (target.molId) return log.getMoleculeMembers(target.molId);
-  return [target];
+  return resolveUndoTargetRecords(boardCore, target, operationSet, active);
 }
 
 /**
@@ -192,6 +266,9 @@ function collectRecordChunkIds(boardCore, records) {
 }
 
 export {
+  isPureSelectionRecord,
+  resolveDefaultUndoTargetRecord,
+  resolveUndoTargetRecords,
   collectUndoTransitionRecords,
   collectRedoTransitionRecords,
   collectRecordChunkIds,

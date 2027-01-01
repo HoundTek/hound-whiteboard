@@ -195,6 +195,7 @@ class BoardApi {
     this.#effectsService = new BoardApiEffectsService({
       boardCore,
       chooseSnapshots: this.#chooseSnapshots,
+      materializedMarks: this.#materializedMarks,
       pendingObjectCreations: this.#pendingObjectCreations,
       resolveBlob,
       currentHistoryOperationSet: () =>
@@ -226,7 +227,7 @@ class BoardApi {
         boardCore,
         pendingObjectCreations: this.#pendingObjectCreations,
         assertWriteAllowed,
-        beginInternalSupra: () => this.#moleculeService.beginInternalSupra(),
+        resolveBatchMolId: (molId) => this.#moleculeService.resolveBatchMolId(molId),
         runBatchedCommit: (fn) => this.#historyService.runBatchedCommit(fn),
         collectHitObjects: (...args) =>
           this.#queryService.collectHitObjects(...args),
@@ -438,10 +439,11 @@ class BoardApi {
    * 创建并提交一个对象
    * @param {string} type - 对象类型名
    * @param {Object} [props={}] - 创建属性
+   * @param {Object} [options={}] - 提交选项（如 molId）
    * @returns {Promise<string>} 新对象的 objectId
    */
-  async addObject(type, props = {}) {
-    return this.#mutationService.addObject(type, props);
+  async addObject(type, props = {}, options = {}) {
+    return this.#mutationService.addObject(type, props, options);
   }
 
   /**
@@ -633,37 +635,18 @@ class BoardApi {
   }
 
   /**
-   * 开启超分子会话
-   * @param {string} key - 超分子 key
-   * @returns {string} 超分子 id
+   * 分配一个分子批次 id
+   * @returns {string} 分子 id
    */
-  beginSupra(key) {
-    return this.#moleculeService.beginSupra(key);
-  }
-
-  /**
-   * 闭合超分子会话
-   * @param {string} key - 超分子 key
-   * @returns {boolean}
-   */
-  endSupra(key) {
-    return this.#moleculeService.endSupra(key);
-  }
-
-  /**
-   * 中止超分子会话并撤销已入链成员
-   * @param {string} key - 超分子 key
-   * @returns {boolean}
-   */
-  abortSupra(key) {
-    return this.#moleculeService.abortSupra(key);
+  allocateMolId() {
+    return this.#moleculeService.allocateMolId();
   }
 
   // ==================== 橡皮擦除与数据切割 ====================
 
   /**
    * 开启一次原子化橡皮会话
-   * @param {{ supraKey?: string }} [payload={}] - 会话参数
+   * @param {Object} [payload={}] - 会话参数
    * @returns {{ sessionId: string }}
    */
   beginEraseSession(payload = {}) {
@@ -832,12 +815,20 @@ class BoardApi {
   }
 
   /**
-   * 撤销最近一次或指定目标操作
-   * @param {string} [targetNodeId] - 显式撤销目标操作 id
-   * @returns {{ undone: boolean, targetNodeId: ?string, forcedEndMolIds: string[] }}
+   * 查询本端当前默认可撤销的实质操作摘要
+   * @returns {?{ id: string, molId: ?string, type: string }} 最新可撤销记录摘要；无目标时为 null
    */
-  undo(targetNodeId) {
-    return this.#historyService.undo(targetNodeId);
+  queryLatestUndoableOperation() {
+    return this.#historyService.queryLatestUndoableOperation();
+  }
+
+  /**
+   * 撤销最近一次或指定目标操作
+   * @param {string|{targetOperationIds?: string[], targetMolIds?: string[]}} [target] - 显式撤销目标
+   * @returns {{ undone: boolean, targetNodeId: ?string, targetOperationIds: string[], forcedEndMolIds: string[] }}
+   */
+  undo(target) {
+    return this.#historyService.undo(target);
   }
 
   /**

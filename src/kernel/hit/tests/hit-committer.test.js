@@ -76,7 +76,6 @@ describe("发射管线", () => {
     const first = committer.commitAdd(addEffect("obj-1"));
     expect(first).toMatchObject({ id: "alice/op-1", source: "alice", time: 100, parentId: null });
     expect(first.molId).toBeNull();
-    expect(first.supraId).toBeNull();
     expect(first.discard).toBe(false);
     const second = committer.commitAdd(addEffect("obj-2"));
     expect(second.id).toBe("alice/op-2");
@@ -224,163 +223,70 @@ describe("版本提交协议", () => {
   });
 });
 
-describe("超分子（三级容器：成员即时物化）", () => {
-  test("指定 key 的成员即时物化并携带 supraId", () => {
+describe("分子批次（molId）", () => {
+  test("指定 molId 的成员即时物化并可通过索引读取", () => {
     const { log, committer } = setup([100, 200]);
-    committer.beginSupra("s");
-    const modify = committer.commitModify({ ...modifyEffect("obj-1", {}, {}, ["data"]), supraKey: "s" });
-    expect(modify).toMatchObject({ id: "alice/op-1", supraId: "alice/supra-1", supraOpId: null, time: 100 });
-    committer.commitAdd({ ...addEffect("obj-2"), supraKey: "s" });
-    expect(log.getSupraIdMembers("alice/supra-1").map((record) => record.id)).toEqual([
-      "alice/op-1",
-      "alice/op-2",
-    ]);
-  });
-
-  test("未指定 key 的提交独立成录，不受开启中的超分子影响", () => {
-    const { log, committer } = setup();
-    committer.beginSupra("s");
-    const independent = committer.commitAdd(addEffect("obj-1"));
-    expect(independent.supraId).toBeNull();
-    expect(independent.supraOpId).toBeNull();
-    committer.commitAdd({ ...addEffect("obj-2"), supraKey: "s" });
-    expect(log.getSupraIdMembers("alice/supra-1").map((record) => record.id)).toEqual(["alice/op-2"]);
-    committer.endSupra("s");
-    expect(log.size).toBe(2);
-  });
-
-  test("重复开启、闭合未开启、指定未开启的 key 均抛错", () => {
-    const { committer } = setup();
-    committer.beginSupra("s");
-    expect(() => committer.beginSupra("s")).toThrow("已开启");
-    expect(() => committer.endSupra("x")).toThrow("未开启");
-    expect(() => committer.abortSupra("x")).toThrow("未开启");
-    expect(() => committer.commitAdd({ ...addEffect("obj-1"), supraKey: "x" })).toThrow("未开启");
-    expect(committer.hasSupra("s")).toBe(true);
-    committer.endSupra("s");
-    expect(committer.hasSupra("s")).toBe(false);
-  });
-
-  test("abortSupra 销毁句柄并返回 supraId，成员撤销由 BoardApi 编排", () => {
-    const { log, committer } = setup();
-    committer.beginSupra("s");
-    committer.commitAdd({ ...addEffect("o1"), supraKey: "s" });
-    expect(committer.abortSupra("s")).toBe("alice/supra-1");
-    expect(committer.hasSupra("s")).toBe(false);
-    expect(log.getSupraIdMembers("alice/supra-1")).toHaveLength(1);
-  });
-
-  test("分子/超分子序号从日志重放扫描续号", () => {
-    const { log, committer } = setup();
-    committer.beginSupra("s");
-    committer.commitAdd({ ...addEffect("o1"), supraKey: "s" });
     const molId = committer.allocateMolId();
-    expect(molId).toBe("alice/mol-1");
-    committer.commitModify({ ...modifyEffect("o1", { x: 0 }, { x: 1 }, ["position"]), molId, supraKey: "s" });
-    committer.endSupra("s");
-    const restored = new HitCommitter({ source: "alice", log, now: () => 1000 });
-    expect(restored.allocateMolId()).toBe("alice/mol-2");
-    restored.beginSupra("s2");
-    expect(restored.getSupraId("s2")).toBe("alice/supra-2");
-    restored.endSupra("s2");
-  });
-});
-
-describe("超分子闭合", () => {
-  test("endSupra 追加 close-supra，成员与闭合记录可通过索引读取", () => {
-    const { log, committer } = setup([100, 200, 300]);
-    committer.beginSupra("s");
-    committer.commitAdd({ ...addEffect("obj-1"), supraKey: "s" });
-    committer.commitAdd({ ...addEffect("obj-2"), supraKey: "s" });
-    committer.endSupra("s");
-
-    expect(types(log)).toEqual(["add-object", "add-object", "close-supra"]);
-    const close = log.getSupraClose("alice/supra-1");
-    expect(close.id).toBe("alice/op-3");
-    expect(close.payload.supraId).toBe("alice/supra-1");
-    expect(close.supraId).toBeNull();
-    expect(log.getSupraIdMembers("alice/supra-1").map((record) => record.id)).toEqual([
+    const modify = committer.commitModify({ ...modifyEffect("obj-1", {}, {}, ["data"]), molId });
+    expect(modify).toMatchObject({ id: "alice/op-1", molId: "alice/mol-1", time: 100 });
+    committer.commitAdd({ ...addEffect("obj-2"), molId });
+    expect(log.getMoleculeMembers("alice/mol-1").map((record) => record.id)).toEqual([
       "alice/op-1",
       "alice/op-2",
     ]);
   });
 
-  test("单成员与空超分子不产生 close-supra", () => {
+  test("未指定 molId 的提交独立成录", () => {
     const { log, committer } = setup();
-    committer.beginSupra("s");
-    committer.commitAdd({ ...addEffect("obj-1"), supraKey: "s" });
-    committer.endSupra("s");
-    expect(types(log)).toEqual(["add-object"]);
-    committer.beginSupra("empty");
-    committer.endSupra("empty");
+    const independent = committer.commitAdd(addEffect("obj-1"));
+    expect(independent.molId).toBeNull();
     expect(log.size).toBe(1);
   });
 
-  test("成员即时物化时间单调：交错会话不回拨", () => {
-    const { log, committer } = setup([500, 100]);
-    committer.beginSupra("right");
-    committer.commitAdd({ ...addEffect("o1"), supraKey: "right" });
-    committer.beginSupra("left");
-    committer.commitAdd({ ...addEffect("o2"), supraKey: "left" });
-    committer.endSupra("right");
-    expect(() => committer.endSupra("left")).not.toThrow();
-    const times = log.toArray().map((record) => record.time);
-    expect([...times].sort((a, b) => a - b)).toEqual(times);
+  test("分子序号从日志重放扫描续号", () => {
+    const { log, committer } = setup();
+    const molId = committer.allocateMolId();
+    expect(molId).toBe("alice/mol-1");
+    committer.commitModify({ ...modifyEffect("o1", { x: 0 }, { x: 1 }, ["position"]), molId });
+    const restored = new HitCommitter({ source: "alice", log, now: () => 1000 });
+    expect(restored.allocateMolId()).toBe("alice/mol-2");
   });
 
-  test("撤销与重做永不进入超分子", () => {
+  test("撤销与重做不携带 molId", () => {
     const { log, committer } = setup();
     committer.commitAdd(addEffect("o1"));
-    committer.beginSupra("s");
-    committer.commitAdd({ ...addEffect("o2"), supraKey: "s" });
     committer.commitUndo({ targetOperationIds: ["alice/op-1"] });
-    committer.commitRedo({ targetUndoId: "alice/op-3" });
-    expect(types(log)).toEqual(["add-object", "add-object", "undo", "redo"]);
-    expect(log.get("alice/op-3").supraId).toBeNull();
-    expect(log.get("alice/op-4").supraId).toBeNull();
-    committer.endSupra("s");
-  });
-});
-
-describe("分子成员保持独立记录", () => {
-  test("同对象 modify 链各自成录并归属同一 supraId", () => {
-    const { log, committer } = setup();
-    committer.beginSupra("s");
-    committer.commitModify({ ...modifyEffect("o1", { v: 0 }, { v: 1 }, ["data"]), supraKey: "s" });
-    committer.commitModify({ ...modifyEffect("o1", { v: 1 }, { v: 2 }, ["position"]), supraKey: "s" });
-    committer.commitModify({ ...modifyEffect("o1", { v: 2 }, { v: 3 }, ["data"]), supraKey: "s" });
-    committer.endSupra("s");
-    expect(types(log)).toEqual(["modify-object", "modify-object", "modify-object", "close-supra"]);
-    expect(log.getSupraIdMembers("alice/supra-1")).toHaveLength(3);
+    committer.commitRedo({ targetUndoId: "alice/op-2" });
+    expect(types(log)).toEqual(["add-object", "undo", "redo"]);
+    expect(log.get("alice/op-2").molId).toBeNull();
+    expect(log.get("alice/op-3").molId).toBeNull();
   });
 
-  test("choose+unchoose 与 add+delete 均保留全部成员", () => {
+  test("同对象 modify 链与 choose/unchoose/add/delete 均支持共享 molId", () => {
     const { log, committer } = setup();
-    committer.beginSupra("choice");
-    committer.commitChoose({ ...chooseEffect("o1"), supraKey: "choice" });
-    committer.commitUnchoose({ ...chooseEffect("o1"), supraKey: "choice" });
-    committer.endSupra("choice");
-    expect(log.getSupraIdMembers("alice/supra-1").map((record) => record.type)).toEqual([
+    const molId = committer.allocateMolId();
+    committer.commitChoose({ ...chooseEffect("o1"), molId });
+    committer.commitModify({ ...modifyEffect("o1", { v: 0 }, { v: 1 }, ["data"]), molId });
+    committer.commitUnchoose({ ...chooseEffect("o1"), molId });
+    expect(log.getMoleculeMembers(molId).map((record) => record.type)).toEqual([
       "choose-object",
+      "modify-object",
       "unchoose-object",
     ]);
-    committer.beginSupra("edit");
-    committer.commitAdd({ ...addEffect("o1"), supraKey: "edit" });
-    committer.commitDelete({ chunkId: "1", objectId: "o1", data: { id: "o1" }, chunks: [], supraKey: "edit" });
-    committer.endSupra("edit");
-    expect(log.getSupraIdMembers("alice/supra-2").map((record) => record.type)).toEqual([
+
+    const editMol = committer.allocateMolId();
+    committer.commitAdd({ ...addEffect("o1"), molId: editMol });
+    committer.commitDelete({ chunkId: "1", objectId: "o1", data: { id: "o1" }, chunks: [], molId: editMol });
+    expect(log.getMoleculeMembers(editMol).map((record) => record.type)).toEqual([
       "add-object",
       "delete-object",
     ]);
   });
 
-  test("增量式分子记录携带 molId，多对象成员按 molId 查询", () => {
+  test("外部传入 molId 时单调推进本地序号", () => {
     const { log, committer } = setup();
-    const molId = committer.allocateMolId();
-    committer.commitModify({ ...modifyEffect("o1", { x: 0 }, { x: 1 }, ["position"]), molId });
-    committer.commitModify({ ...modifyEffect("o2", { x: 0 }, { x: 2 }, ["position"]), molId });
-    const members = log.getMoleculeMembers(molId);
-    expect(members).toHaveLength(2);
-    expect(members.every((record) => record.molId === "alice/mol-1")).toBe(true);
+    committer.commitModify({ ...modifyEffect("o1", { x: 0 }, { x: 1 }, ["position"]), molId: "alice/mol-7" });
+    expect(committer.allocateMolId()).toBe("alice/mol-8");
+    expect(log.getMoleculeMembers("alice/mol-7")).toHaveLength(1);
   });
 });

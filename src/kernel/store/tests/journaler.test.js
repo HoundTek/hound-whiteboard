@@ -175,7 +175,6 @@ describe("Journaler", () => {
       "choose-object",
       "modify-object",
       "unchoose-object",
-      "close-supra",
     ]);
   });
 
@@ -410,36 +409,33 @@ describe("Journaler", () => {
     expect(await store.readAllTrash()).toEqual([]);
   });
 
-  test("超分子成员即时物化逐条入段，闭合追加 close-supra 记录", async () => {
+  test("同批次 molId 成员即时物化逐条入段且可按 molId 归组", async () => {
     const { boardCore, api, store } = setup();
     await store.create();
     const journaler = createJournaler({ boardCore, store });
     journaler.attach();
 
-    api.beginSupra("s");
+    const molId = api.allocateMolId();
     api.createObject("StrokeObject", {
       id: "s1",
       position: { x: 0, y: 0 },
       property: { width: 2 },
       data: { points: [{ x: 0, y: 0 }] },
     });
-    await api.commitObjects(["s1"], { supraKey: "s" });
+    await api.commitObjects(["s1"], { molId });
     api.createObject("StrokeObject", {
       id: "s2",
       position: { x: 5, y: 5 },
       property: { width: 2 },
       data: { points: [{ x: 1, y: 1 }] },
     });
-    await api.commitObjects(["s2"], { supraKey: "s" });
-    api.endSupra("s");
+    await api.commitObjects(["s2"], { molId });
     await journaler.flush();
 
     const records = await readRecords(store);
-    expect(records).toHaveLength(3);
-    expect(records[0].supraId).toMatch(/^core\/supra-\d+$/);
-    expect(records[1].supraId).toBe(records[0].supraId);
-    expect(records[2].type).toBe("close-supra");
-    expect(records[2].payload.supraId).toBe(records[0].supraId);
+    expect(records).toHaveLength(2);
+    expect(records[0].molId).toBe(molId);
+    expect(records[1].molId).toBe(molId);
     expect((await readHydratedObjects(store)).map((o) => o.id).sort()).toEqual([
       "s1",
       "s2",

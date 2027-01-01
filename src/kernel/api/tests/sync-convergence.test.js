@@ -213,18 +213,8 @@ describe("同步收敛性质", () => {
         );
         const cursor = cursors.get(receiver).get(source);
         const stream = streams.get(source);
-        // 批次：独立记录单条；超分子连同其全部连续成员
+        // 批次：按单条投递（共享 molId 的记录无需绑批即可因果收敛）
         const batch = [stream[cursor]];
-        if (stream[cursor].supraOpId !== null) {
-          let i = cursor + 1;
-          while (
-            i < stream.length &&
-            stream[i].supraOpId === stream[cursor].supraOpId
-          ) {
-            batch.push(stream[i]);
-            i++;
-          }
-        }
         const sender = ends.find(
           (e) => e.boardCore.hitCommitter.source === source,
         );

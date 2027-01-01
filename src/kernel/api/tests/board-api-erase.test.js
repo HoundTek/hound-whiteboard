@@ -82,7 +82,7 @@ describe("BoardApi.eraseData", () => {
     ]);
   });
 
-  test("指定会话 key：同一擦除手势的多次擦除即时物化并整组撤销", async () => {
+  test("指定同一 molId：同一擦除批次的多次擦除共享 molId 并可整批撤销", async () => {
     const boardCore = createBoardCore();
     const api = new BoardApi(boardCore);
     const densePoints = [];
@@ -91,27 +91,26 @@ describe("BoardApi.eraseData", () => {
     }
     await createStaticStroke(api, "s1", densePoints);
 
-    api.beginSupra("eraser/1");
+    const molId = api.allocateMolId();
     await api.eraseData({
       points: [new Vector(25, 95), new Vector(25, 105)],
       radius: 1,
       source: "test",
-    }, { supraKey: "eraser/1" });
+    }, { molId });
     // modify + add 两个成员即时物化，不再缓冲
     expect(boardCore.operationLog.size).toBe(3);
     await api.eraseData({
       points: [new Vector(65, 95), new Vector(65, 105)],
       radius: 1,
       source: "test",
-    }, { supraKey: "eraser/1" });
-    api.endSupra("eraser/1");
+    }, { molId });
 
     // modify(原笔回写首段) + add(中段分裂) + modify(中段二刀回写) + add(末段分裂)
-    const members = boardCore.operationLog.getSupraIdMembers("core/supra-2");
+    const members = boardCore.operationLog.getMoleculeMembers(molId);
     expect(members).toHaveLength(4);
-    expect(new Set(members.map((r) => r.supraId)).size).toBe(1);
+    expect(new Set(members.map((r) => r.molId)).size).toBe(1);
 
-    // 一次撤销回退整个擦除手势：原笔恢复
+    // 一次撤销回退整个擦除批次：原笔恢复
     api.undo();
     expect(boardCore.getObjectById("s1").data.points).toHaveLength(9);
   });

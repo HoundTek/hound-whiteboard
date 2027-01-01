@@ -47,16 +47,14 @@ describe("日志重放自愈（效果层分歧修复）", () => {
     const B = createEnd("b");
     await createStaticStroke(A.api, "a/1", 100);
     await createStaticStroke(A.api, "a/2", 300);
-    A.api.beginSupra("S");
-    await A.api.addActiveObjects(["a/1", "a/2"], { supraKey: "S" });
-    const molId = A.api.beginMol(["a/1", "a/2"], { supraKey: "S" });
+    await A.api.addActiveObjects(["a/1", "a/2"]);
+    const molId = A.api.beginMol(["a/1", "a/2"]);
     A.api.amendMol(molId, {
       "a/1": { position: { x: 200, y: 100 } },
       "a/2": { position: { x: 200, y: 300 } },
     });
     A.api.endMol(molId);
-    await A.api.commitObjects(["a/1", "a/2"], { supraKey: "S" });
-    A.api.endSupra("S");
+    await A.api.commitObjects(["a/1", "a/2"]);
 
     // B 全量应用 = f(日志) 参照；无分歧时两端校验和相等
     await B.api.applyRemoteOperations(A.boardCore.operationLog.toJSON(), {

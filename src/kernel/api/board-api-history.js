@@ -28,6 +28,10 @@ import { ChunkObjectManager } from "../chunk/chunk-object-manager.js";
 import { DirectedGraph } from "../utils/directed-graph.js";
 import { canonicalJson } from "../utils/canonical-json.js";
 import { computeVersionDepths } from "./version-depth.js";
+import {
+  resolveDefaultUndoTargetRecord,
+  resolveUndoTargetRecords,
+} from "./undo-transition.js";
 
 /**
  * BoardApi 历史导航与撤销重做服务
@@ -437,7 +441,6 @@ class BoardApiHistoryService {
         depth: depthById.get(version.id) ?? 1,
         type: isInitial ? "init" : record?.discard === true ? `${record.type}(discard)` : record?.type ?? null,
         molId: record?.molId ?? null,
-        supraId: record?.supraId ?? null,
         source: record?.source ?? null,
         groupId: record?.groupId ?? "main",
         inView,
@@ -574,80 +577,60 @@ class BoardApiHistoryService {
 
 
   /**
+   * 查询本端当前默认可撤销的实质操作摘要
+   * @returns {?{ id: string, molId: ?string, type: string }} 最新可撤销记录摘要；无目标时为 null
+   */
+  queryLatestUndoableOperation() {
+    const boardCore = this.#host.boardCore;
+    const operationSet = this.currentHistoryOperationSet();
+    const active = resolveUndoableActivation(operationSet, boardCore.operationLog);
+    const target = resolveDefaultUndoTargetRecord(boardCore, operationSet, active);
+    if (!target) return null;
+    return {
+      id: target.id,
+      molId: target.molId ?? null,
+      type: target.type,
+    };
+  }
+
+  /**
    * 执行撤销
    * @description 拖动中撤销先闭合本端全部未闭合分子（endMol 物化后再撤，所有操作都有记录）；
-   * Undo 指向目标操作或 supraId，激活效果由目标事件流决定并增量反映到白板。
-   * @param {string} [targetNodeId] - 显式撤销目标操作 id；缺省时取本端来源最近的活动操作（各撤各的）
-   * @returns {{ undone: boolean, targetNodeId: ?string, forcedEndMolIds: string[] }} 撤销结果（含被强制闭合的分子 id 列表）
+   * Undo 一律记录显式 targetOperationIds，激活效果由目标事件流决定并增量反映到白板。
+   * @param {string|{targetOperationIds?: string[], targetMolIds?: string[]}} [target] - 显式撤销目标；缺省时取本端来源最近的实质活动操作
+   * @returns {{ undone: boolean, targetNodeId: ?string, targetOperationIds: string[], forcedEndMolIds: string[] }} 撤销结果（含被强制闭合的分子 id 列表）
    */
-  undo(targetNodeId) {
+  undo(target) {
     this.#host.assertWriteAllowed();
     const forcedEndMolIds = this.#host.moleculeService.closeOpenMols();
-    return { ...this.undoCore(targetNodeId), forcedEndMolIds };
+    return { ...this.undoCore(target), forcedEndMolIds };
   }
 
   /**
    * 撤销核心：按目标事件流记录撤销并更新白板效果
-   * @description 缺省各撤各的：目标为本端来源最近的活动操作，与全局记录排序末端无关。
-   * 显式传 targetNodeId 可撤任意仍参与投影的操作。
-   * @param {string} [targetNodeId] - 显式撤销目标操作 id
-   * @returns {{ undone: boolean, targetNodeId: ?string }} 撤销结果
+   * @description 缺省各撤各的：目标为本端来源最近的实质活动操作（跳过纯选区边界）；
+   * 显式传 targetNodeId 或目标集合可撤任意仍参与投影的操作。
+   * @param {string|{targetOperationIds?: string[], targetMolIds?: string[]}} [target] - 显式撤销目标
+   * @returns {{ undone: boolean, targetNodeId: ?string, targetOperationIds: string[] }} 撤销结果
    * @private
    */
-  undoCore(targetNodeId) {
+  undoCore(target) {
     const boardCore = this.#host.boardCore;
     const operationSet = this.currentHistoryOperationSet();
     // 撤销目标按 Undo/Redo 基线判定，不跳过被并发擦除分裂抑制的记录，避免误撤更早操作
     const active = resolveUndoableActivation(operationSet, boardCore.operationLog);
-    const targetId = this.#resolveHistoryUndoTarget(targetNodeId, active);
-    if (targetId === null) {
-      return { undone: false, targetNodeId: null };
+    const records = resolveUndoTargetRecords(boardCore, target, operationSet, active);
+    if (records.length === 0) {
+      return { undone: false, targetNodeId: null, targetOperationIds: [] };
     }
-    const target = boardCore.operationLog.get(targetId);
-    const close = target?.supraId
-      ? boardCore.operationLog.getSupraClose(target.supraId)
-      : null;
-    const hasClosedSupra = close !== null && operationSet.has(close.id);
-    if (hasClosedSupra) {
-      boardCore.hitCommitter.commitUndo({ targetSupraId: target.supraId });
-    } else if (target?.molId) {
-      boardCore.hitCommitter.commitUndo({
-        targetOperationIds: boardCore.operationLog.getMoleculeMembers(target.molId).map((record) => record.id),
-      });
-    } else {
-      boardCore.hitCommitter.commitUndo({ targetOperationIds: [targetId] });
-    }
+    const targetOperationIds = records.map((record) => record.id);
+    boardCore.hitCommitter.commitUndo({ targetOperationIds });
     this.#host.flushRemoteChoicesNotification();
-    return { undone: true, targetNodeId: targetId };
-  }
-
-  /**
-   * 解析历史撤销目标
-   * @param {?string} targetNodeId - 显式目标操作 id
-   * @param {Map<string, boolean>} active - active 状态表
-   * @returns {?string} 目标操作 id
-   * @private
-   */
-  #resolveHistoryUndoTarget(targetNodeId, active) {
-    if (targetNodeId !== undefined && targetNodeId !== null) {
-      return active.get(targetNodeId) === true ? targetNodeId : null;
-    }
-    const source = this.#host.boardCore.hitCommitter.source;
-    const operationSet = this.currentHistoryOperationSet();
-    const records = operationSet.ids()
-      .map((id) => this.#host.boardCore.operationLog.get(id))
-      .filter(Boolean)
-      .sort(compareRecords);
-    for (const record of records.reverse()) {
-      if (
-        record.source === source &&
-        WHITEBOARD_OPERATION_TYPES.includes(record.type) &&
-        active.get(record.id) === true
-      ) {
-        return record.id;
-      }
-    }
-    return null;
+    return {
+      undone: true,
+      targetNodeId: targetOperationIds[targetOperationIds.length - 1],
+      targetOperationIds,
+    };
   }
 
   /**

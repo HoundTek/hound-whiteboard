@@ -210,20 +210,9 @@ class BoardApiRemoteService {
       has: (id) => incomingById.has(id) || log.has(id),
       toArray: () => [...log.toArray(), ...records],
       onAppend: () => () => {},
-      getSupraIdMembers: (supraId) => {
-        const base = log.getSupraIdMembers(supraId);
-        const extra = records.filter((record) => record.supraId === supraId);
-        return extra.length === 0 ? base : [...base, ...extra];
-      },
-      getSupraClose: (supraId) =>
-        records.find(
-          (record) =>
-            record.type === OPERATION_TYPES.CLOSE_SUPRA &&
-            record.payload?.supraId === supraId,
-        ) ?? log.getSupraClose(supraId),
-      getSupraMembers: (supraOpId) => {
-        const base = log.getSupraMembers(supraOpId);
-        const extra = records.filter((record) => record.supraOpId === supraOpId);
+      getMoleculeMembers: (molId) => {
+        const base = log.getMoleculeMembers(molId);
+        const extra = records.filter((record) => record.molId === molId);
         return extra.length === 0 ? base : [...base, ...extra];
       },
     };
@@ -362,39 +351,22 @@ class BoardApiRemoteService {
   #applyIncomingRecords(list) {
     const boardCore = this.#host.boardCore;
     const log = boardCore.operationLog;
-    const groups = [];
-    const bySupra = new Map();
     for (const record of list) {
-      if (record.supraOpId == null) {
-        groups.push([record]);
-      } else {
-        let group = bySupra.get(record.supraOpId);
-        if (group === undefined) {
-          group = [];
-          bySupra.set(record.supraOpId, group);
-          groups.push(group);
-        }
-        group.push(record);
+      const errors = log.append(record);
+      if (errors.length > 0) {
+        throw new Error(errors.join("；"));
       }
-    }
-    for (const group of groups) {
-      for (const record of group) {
-        const errors = log.append(record);
-        if (errors.length > 0) {
-          throw new Error(errors.join("；"));
-        }
-        boardCore.hitCommitter.observeRemoteTime(record);
-        // 远端 add-object 推进对象 id 计数（单调取大）：
-        // 同 source 双写端（GUI 直连 + daemon 托管的 CLI add）各自从计数续号，
-        // 不推进则 daemon 侧从 0 分配与 GUI 已创建对象撞号
-        if (record.type === "add-object") {
-          const objectId = record?.payload?.objectId;
-          if (typeof objectId === "string") {
-            const slash = objectId.lastIndexOf("/");
-            const seq = Number(objectId.slice(slash + 1));
-            if (slash > 0 && Number.isInteger(seq)) {
-              boardCore.reportObjectIdCounter(objectId.slice(0, slash), seq);
-            }
+      boardCore.hitCommitter.observeRemoteTime(record);
+      // 远端 add-object 推进对象 id 计数（单调取大）：
+      // 同 source 双写端（GUI 直连 + daemon 托管的 CLI add）各自从计数续号，
+      // 不推进则 daemon 侧从 0 分配与 GUI 已创建对象撞号
+      if (record.type === "add-object") {
+        const objectId = record?.payload?.objectId;
+        if (typeof objectId === "string") {
+          const slash = objectId.lastIndexOf("/");
+          const seq = Number(objectId.slice(slash + 1));
+          if (slash > 0 && Number.isInteger(seq)) {
+            boardCore.reportObjectIdCounter(objectId.slice(0, slash), seq);
           }
         }
       }

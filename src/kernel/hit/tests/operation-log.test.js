@@ -152,40 +152,37 @@ describe("序列化", () => {
   });
 });
 
-describe("超分子索引", () => {
+describe("分子批次索引", () => {
   /**
-   * 构造一条超分子成员记录（增加对象）
+   * 构造一条分子批次成员记录（增加对象）
    * @param {string} source - 发起者标识
    * @param {number} n - 操作序号
    * @param {number} time - 毫秒时间标记
-   * @param {string} supraOpId - 超分子 id
+   * @param {string} molId - 分子 id
    * @returns {import("../operation.js").OperationRecord} 分子操作记录
    */
-  const makeSupraMember = (source, n, time, supraOpId) =>
+  const makeMolMember = (source, n, time, molId) =>
     createAddObjectOperation({
       id: makeOperationId(source, n),
       source,
       time,
-      supraOpId,
+      molId,
       chunkId: "c",
       objectId: `obj-${n}`,
       data: {},
       layerStackSnapshot: [],
     });
 
-  test("成员分组与末分子解析", () => {
+  test("成员分组按追加序返回", () => {
     const log = new OperationLog();
-    log.append(makeSupraMember("alice", 1, 100, "alice/op-1"));
-    log.append(makeSupraMember("alice", 2, 200, "alice/op-1"));
-    expect(log.getSupraMembers("alice/op-1").map((r) => r.id)).toEqual(["alice/op-1", "alice/op-2"]);
-    expect(log.getLastMember("alice/op-1").id).toBe("alice/op-2");
+    log.append(makeMolMember("alice", 1, 100, "alice/mol-1"));
+    log.append(makeMolMember("alice", 2, 200, "alice/mol-1"));
+    expect(log.getMoleculeMembers("alice/mol-1").map((r) => r.id)).toEqual(["alice/op-1", "alice/op-2"]);
   });
 
-  test("独立分子的代表记录是其自身", () => {
+  test("无归属记录查询返回空数组", () => {
     const log = new OperationLog();
     log.append(makeRecord("alice", 1, 100));
-    expect(log.getLastMember("alice/op-1").id).toBe("alice/op-1");
-    expect(log.getSupraMembers("alice/op-1")).toEqual([]);
-    expect(log.getLastMember("alice/op-9")).toBeNull();
+    expect(log.getMoleculeMembers("alice/mol-1")).toEqual([]);
   });
 });

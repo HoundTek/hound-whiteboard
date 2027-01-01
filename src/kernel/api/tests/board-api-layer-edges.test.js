@@ -92,8 +92,8 @@ describe("层位边效果记录与重放", () => {
     expect(hasLayerEdge(boardCore, "x", "a")).toBe(true);
 
     // 选择压在 x 之上的 a：choose 记录应携带提取边（below=[x]）
-    api.beginSupra("S");
-    await api.addActiveObjects(["a"], { supraKey: "S" });
+    const molId = api.allocateMolId();
+    await api.addActiveObjects(["a"], { molId });
     const choose = boardCore.operationLog.toArray().at(-1);
     expect(choose.type).toBe("choose-object");
     expect(choose.payload.chunks).toBeDefined();
@@ -105,12 +105,11 @@ describe("层位边效果记录与重放", () => {
 
     // 移走（不再相交）并提交：a 的旧边被清掉
     api.modifyObject("a", { position: { x: 500, y: 500 } });
-    await api.commitObjects(["a"], { supraKey: "S" });
-    api.endSupra("S");
+    await api.commitObjects(["a"], { molId });
     expect(hasLayerEdge(boardCore, "x", "a")).toBe(false);
     expect(hasLayerEdge(boardCore, "a", "x")).toBe(false);
 
-    // 一次撤销回退整个会话：位置与层位都回选择前
+    // 一次撤销回退整个批次：位置与层位都回选择前
     const { undone } = api.undo();
     expect(undone).toBe(true);
     expect(api.queryObject("a").position).toEqual({ x: 0, y: 0 });
@@ -176,11 +175,9 @@ describe("层位边效果记录与重放", () => {
     expect(hasLayerEdge(A.boardCore, "x", "a")).toBe(true);
 
     // a 移走（不再相交）：提交后 a 的旧边被清
-    A.api.beginSupra("S");
-    await A.api.addActiveObjects(["a"], { supraKey: "S" });
+    await A.api.addActiveObjects(["a"]);
     A.api.modifyObject("a", { position: { x: 500, y: 500 } });
-    await A.api.commitObjects(["a"], { supraKey: "S" });
-    A.api.endSupra("S");
+    await A.api.commitObjects(["a"]);
     expect(hasLayerEdge(A.boardCore, "x", "a")).toBe(false);
 
     // 重放端从零应用全部记录：层位边集合与实况端逐边一致
@@ -204,11 +201,9 @@ describe("层位边效果记录与重放", () => {
     expect(hasLayerEdge(B.boardCore, "x", "y")).toBe(true);
 
     // A 把 y 移走并提交：实况端 y 的层位边被清
-    A.api.beginSupra("S");
-    await A.api.addActiveObjects(["y"], { supraKey: "S" });
+    await A.api.addActiveObjects(["y"]);
     A.api.modifyObject("y", { position: { x: 500, y: 500 } });
-    await A.api.commitObjects(["y"], { supraKey: "S" });
-    A.api.endSupra("S");
+    await A.api.commitObjects(["y"]);
 
     // 增量到达（不经全量重放）：B 的层位边与 A 收敛一致
     const delta = A.boardCore.operationLog.toJSON().slice(baseLength);
@@ -321,8 +316,7 @@ describe("层位边效果记录与重放", () => {
     });
 
     // A 选择 y 并移动（会话期间 B 并发创建 z，A 提交时不知道 z）
-    A.api.beginSupra("S");
-    await A.api.addActiveObjects(["y"], { supraKey: "S" });
+    await A.api.addActiveObjects(["y"]);
     A.api.modifyObject("y", { position: { x: 5, y: 0 } });
     // B 并发创建与 y 相交的 z：z 居上（边 y→z）
     await createStaticStroke(B.api, "z", [
@@ -331,8 +325,7 @@ describe("层位边效果记录与重放", () => {
     ]);
     expect(hasLayerEdge(B.boardCore, "y", "z")).toBe(true);
     // A 提交：提交边不含 z（A 尚未见到 z）
-    await A.api.commitObjects(["y"], { supraKey: "S" });
-    A.api.endSupra("S");
+    await A.api.commitObjects(["y"]);
     const unchoose = A.boardCore.operationLog
       .toArray()
       .find((record) => record.type === "unchoose-object");
@@ -375,24 +368,18 @@ describe("层位边效果记录与重放", () => {
     expect(hasLayerEdge(B.boardCore, "x", "y")).toBe(true);
 
     // A 先把 x 挪走（切断 x→y 的 pickup 关联），再挪回原地压上：x 居上（主张 y→x）
-    A.api.beginSupra("S1");
-    await A.api.addActiveObjects(["x"], { supraKey: "S1" });
+    await A.api.addActiveObjects(["x"]);
     A.api.modifyObject("x", { position: { x: 500, y: 500 } });
-    await A.api.commitObjects(["x"], { supraKey: "S1" });
-    A.api.endSupra("S1");
-    A.api.beginSupra("S2");
-    await A.api.addActiveObjects(["x"], { supraKey: "S2" });
+    await A.api.commitObjects(["x"]);
+    await A.api.addActiveObjects(["x"]);
     A.api.modifyObject("x", { position: { x: 1, y: 0 } });
-    await A.api.commitObjects(["x"], { supraKey: "S2" });
-    A.api.endSupra("S2");
+    await A.api.commitObjects(["x"]);
     expect(hasLayerEdge(A.boardCore, "y", "x")).toBe(true);
 
     // B 并发微调 y：x 不在 pickup 下游，原层位保留（主张 x→y），提交时刻更晚
-    B.api.beginSupra("T");
-    await B.api.addActiveObjects(["y"], { supraKey: "T" });
+    await B.api.addActiveObjects(["y"]);
     B.api.modifyObject("y", { position: { x: 2, y: 0 } });
-    await B.api.commitObjects(["y"], { supraKey: "T" });
-    B.api.endSupra("T");
+    await B.api.commitObjects(["y"]);
     expect(hasLayerEdge(B.boardCore, "x", "y")).toBe(true);
 
     // 交换日志：B 的 unchoose 日志序更晚，其主张（x→y）在两端胜出（各端只投递对方未见的记录）
@@ -487,5 +474,29 @@ describe("层位边效果记录与重放", () => {
       expect(hasLayerEdge(end.boardCore, "s1", "z")).toBe(false);
     }
     expect(collectLayerEdges(A.boardCore)).toEqual(collectLayerEdges(B.boardCore));
+  });
+
+  test("跨区块移动后仅撤销 modify 保留普通 unchoose 时，层序投影仍同步区块归属", async () => {
+    const { boardCore, api } = createEnd("a");
+    await createStaticStroke(api, "a", [
+      { x: 0, y: 100 },
+      { x: 40, y: 100 },
+    ]);
+    await api.addActiveObjects(["a"]);
+    const molId = api.beginMol(["a"]);
+    api.amendMol(molId, { a: { position: { x: 1000, y: 0 } } });
+    api.endMol(molId);
+    await api.commitObjects(["a"]);
+
+    const modifyRecord = boardCore.operationLog
+      .toArray()
+      .find((record) => record.type === "modify-object");
+    const { undone } = api.undo(modifyRecord.id);
+    expect(undone).toBe(true);
+    expect(api.queryObject("a").position).toEqual({ x: 0, y: 0 });
+    expect(api.queryLayerHash()).toBe(api.queryDerivedLayerHash());
+    expect(boardCore.getChunkById(1).objectManager.staticGraph.hasNode("a")).toBe(true);
+    const chunk2 = boardCore.getChunkById(2);
+    expect(chunk2?.objectManager?.staticGraph?.hasNode("a") ?? false).toBe(false);
   });
 });
