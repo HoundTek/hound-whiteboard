@@ -1148,5 +1148,54 @@ describe("StrokeCreatorTool", () => {
 
       tool.umount(deviceContext);
     });
+
+    test("笔画完成提交后再收到 success 信号不应重复提交或重显旧草稿 overlay", async () => {
+      const tool = new StrokeCreatorTool();
+      const { deviceContext } = createBoardDeviceContext("202");
+      const boardApi = deviceContext.services.boardApi;
+      boardApi.commitObjects.mockImplementation(async () => ["202"]);
+      let renderedCount = 0;
+      const viewport = {
+        zoom: 1,
+        renderedFrameCount: 1,
+        getRenderedStrokePointCount: () => renderedCount,
+        requestViewportUiRender: jest.fn(),
+      };
+      deviceContext.services.viewport = viewport;
+
+      tool.process(
+        {
+          signals: [{ type: "position", context: { value: new Vector(10, 20) } }],
+        },
+        deviceContext,
+      );
+      tool.process(
+        {
+          signals: [
+            { type: "position", context: { value: new Vector(20, 30) } },
+            { type: "end", context: {} },
+          ],
+        },
+        deviceContext,
+      );
+
+      expect(boardApi.commitObjects).toHaveBeenCalledTimes(1);
+      // 提交兑现并落下一帧，首次本地墨迹尾段交接完成
+      await flushMicrotasks();
+      viewport.renderedFrameCount = 2;
+      expect(tool.collectUiOverlayEntries({ viewport })).toEqual([]);
+
+      // 模拟提交后对象离开 AOM，activeStrokePointCounts 清零
+      renderedCount = 0;
+
+      // 再次收到 success（例如按键 Enter 转发或 keyup 重入）
+      tool.process({ signals: [{ type: "success", context: {} }] }, deviceContext);
+      tool.completeAction(deviceContext);
+
+      expect(boardApi.commitObjects).toHaveBeenCalledTimes(1);
+      expect(tool.collectUiOverlayEntries({ viewport })).toEqual([]);
+
+      tool.umount(deviceContext);
+    });
   });
 });

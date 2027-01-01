@@ -497,6 +497,14 @@ describe("GestureTool", () => {
     expect(tool.isGestureActive).toBe(false);
   });
 
+  test("空载状态收到 success 信号不应触发 completeAction", () => {
+    const tool = new TestGestureTool();
+    tool.process({ signals: [{ type: "success" }] }, createContext());
+
+    expect(tool.calls).toEqual([]);
+    expect(tool.actionCompleteListener).not.toHaveBeenCalled();
+  });
+
   test("object-end/object-cancel 在单手势模式下应分别等价于 end/cancel", () => {
     const endTool = new TestGestureTool();
     endTool.process(

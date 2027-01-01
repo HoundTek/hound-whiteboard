@@ -1036,7 +1036,7 @@ class ObjectCreatorTool extends GestureTool {
     this.clearOverlayState(context);
     this.isActionActive = false;
 
-    if (!this._entry) {
+    if (!this._entry || this.isObjectCreationCompleted) {
       return undefined;
     }
 

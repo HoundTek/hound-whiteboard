@@ -338,6 +338,10 @@ class GestureTool extends Tool {
    * @protected
    */
   _onSuccess(interaction) {
+    if (!this.isGestureActive && !this.isActionActive) {
+      return undefined;
+    }
+
     if (this.isGestureActive) {
       this.completeGesture(interaction);
       this.isGestureActive = false;
