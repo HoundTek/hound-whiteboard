@@ -498,7 +498,11 @@ class BoardApiRepairService {
         this.#host.applyObjectPatch(live, expectedData);
         this.#host.collectObjectChunks(live, affectedChunks);
         this.#host.syncObjectChunkMembership(live, affectedChunks, previousCoverChunks);
-        if (boardCore.activeObjectManager.isActive(id) && this.#host.chooseSnapshots.has(id)) {
+        if (
+          boardCore.activeObjectManager.isActive(id) &&
+          this.#host.chooseSnapshots.has(id) &&
+          !this.#host.materializedMarks.has(id)
+        ) {
           this.#host.chooseSnapshots.set(id, cloneSnapshot(expectedData));
         }
         this.#host.markRemoteChoicesDirtyIfRemoteActive(id);

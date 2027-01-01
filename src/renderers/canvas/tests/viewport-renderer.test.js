@@ -2103,5 +2103,33 @@ describe("ViewportRenderer", () => {
       const normalDrawnIds = renderCalls.map(([id]) => id);
       expect(normalDrawnIds).toContain(objects[0].id);
     });
+
+    test("mergeStaticGraphs 面对既有跨区块层序环时不丢弃任何对象", () => {
+      const renderCalls = [];
+      const a = new FakeRectObject("obj/a", new Vector(0, 0), renderCalls);
+      const b = new FakeRectObject("obj/b", new Vector(0, 0), renderCalls);
+      const { renderer } = createTileScenario([]);
+      renderer.resolveStaticObjectFromChunks = (id) =>
+        id === "obj/a" ? a : id === "obj/b" ? b : undefined;
+
+      const g1 = new DirectedGraph();
+      g1.addNode("obj/a");
+      g1.addNode("obj/b");
+      g1.addEdge("obj/a", "obj/b");
+
+      const g6 = new DirectedGraph();
+      g6.addNode("obj/a");
+      g6.addNode("obj/b");
+      g6.addEdge("obj/b", "obj/a");
+
+      const merged = renderer.mergeStaticGraphs([
+        { id: 1, objectManager: { staticGraph: g1 } },
+        { id: 6, objectManager: { staticGraph: g6 } },
+      ]);
+      const ids = merged.map((obj) => obj.id);
+      expect(ids).toContain("obj/a");
+      expect(ids).toContain("obj/b");
+      expect(ids).toHaveLength(2);
+    });
   });
 });

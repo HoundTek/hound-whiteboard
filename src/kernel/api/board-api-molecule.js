@@ -292,6 +292,30 @@ class BoardApiMoleculeService {
         boardCore.markObjectRemoved(objectId);
         continue;
       }
+      if (
+        state.before.property &&
+        typeof state.before.property === "object" &&
+        obj.property &&
+        typeof obj.property === "object"
+      ) {
+        for (const key of Object.keys(obj.property)) {
+          if (!(key in state.before.property)) {
+            delete obj.property[key];
+          }
+        }
+      }
+      if (
+        state.before.data &&
+        typeof state.before.data === "object" &&
+        obj.data &&
+        typeof obj.data === "object"
+      ) {
+        for (const key of Object.keys(obj.data)) {
+          if (!(key in state.before.data)) {
+            delete obj.data[key];
+          }
+        }
+      }
       this.#host.applyObjectPatch(obj, {
         position: state.before.position,
         transform: state.before.transform,

@@ -18,6 +18,7 @@ import { BasicObject } from "../../kernel/objects/basic-obj.js";
 import { RectangleRange } from "../../kernel/range/rectangle.js";
 import { intersectsRanges } from "../../kernel/range/index.js";
 import { DirectedGraph } from "../../kernel/utils/directed-graph.js";
+import { addLayerEdgeIfAcyclic } from "../../kernel/board/layer-edges.js";
 import { ActiveObjectManager } from "../../kernel/board/active-object-manager.js";
 import { collectActiveDrawables as _collectActiveDrawables } from "./aom-collect-utils.js";
 import { OBJECT_DRAW_STRATEGIES } from "./object-draw-strategies.js";
@@ -526,9 +527,7 @@ class ViewportRenderer extends Renderer {
           if (!mergedGraph.hasNode(neighbor)) {
             mergedGraph.addNodeUnsafe(neighbor);
           }
-          if (!mergedGraph.hasEdge(node, neighbor)) {
-            mergedGraph.addEdgeUnsafe(node, neighbor);
-          }
+          addLayerEdgeIfAcyclic(mergedGraph, node, neighbor);
         }
       }
     }

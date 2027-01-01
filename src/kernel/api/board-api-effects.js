@@ -311,7 +311,14 @@ class BoardApiEffectsService {
       boardCore.height,
     );
     if (next.size === 0) return;
-    const prev = previousCoverChunks ?? boardCore.getObjectCoverChunks(obj.id) ?? new Set();
+    const prev = new Set(
+      previousCoverChunks ?? boardCore.getObjectCoverChunks(obj.id) ?? [],
+    );
+    for (const [loadedChunkId, { chunk }] of boardCore.chunkLoaded.entries()) {
+      if (chunk?.objectManager?.staticGraph?.hasNode(obj.id)) {
+        prev.add(loadedChunkId);
+      }
+    }
     for (const chunkId of prev) {
       if (next.has(chunkId)) continue;
       const chunk = boardCore.getChunkById(chunkId);
@@ -320,18 +327,47 @@ class BoardApiEffectsService {
         affectedChunks.add(chunk);
       }
     }
+    const hasLoadedCrossChunkPath = (from, to) => {
+      if (from === to) return true;
+      const stack = [from];
+      const visited = new Set([from]);
+      while (stack.length > 0) {
+        const current = stack.pop();
+        for (const { chunk } of boardCore.chunkLoaded.values()) {
+          const g = chunk?.objectManager?.staticGraph;
+          if (!g?.hasNode(current)) continue;
+          for (const nb of g.neighborsUnsafe(current) ?? []) {
+            if (nb === to) return true;
+            if (!visited.has(nb)) {
+              visited.add(nb);
+              stack.push(nb);
+            }
+          }
+        }
+      }
+      return false;
+    };
     for (const chunkId of next) {
       const chunk = boardCore.getChunkById(chunkId);
       if (!chunk) continue;
       const graph = chunk.objectManager?.staticGraph;
       if (graph?.hasNode(obj.id)) continue;
-      const below = graph
+      const intersecting = graph
         ? graph.getNodes().filter((nodeId) => {
             const nodeRect = getObjectWorldRect(boardCore.getObjectById(nodeId));
             return nodeRect && intersectsRanges(rect, nodeRect);
           })
         : [];
-      chunk.addObject(obj, below, []);
+      const below = [];
+      const above = [];
+      for (const nodeId of intersecting) {
+        if (hasLoadedCrossChunkPath(obj.id, nodeId)) {
+          above.push(nodeId);
+        } else {
+          below.push(nodeId);
+        }
+      }
+      chunk.addObject(obj, below, above);
       boardCore.registerObjectInstance(obj);
       affectedChunks.add(chunk);
     }

@@ -133,6 +133,23 @@ describe("增量式分子生命周期", () => {
     expect(boardCore.activeObjectManager.isActive("s1")).toBe(true);
   });
 
+  test("abortMol：清除分子期间新增的 property.pivot 字段", async () => {
+    const { boardCore, api } = createEnd();
+    await createStaticStroke(api, "s1");
+    await api.addActiveObjects(["s1"]);
+    const obj = boardCore.getObjectById("s1");
+    expect("pivot" in obj.property).toBe(false);
+
+    const molId = api.beginMol(["s1"]);
+    api.amendMol(molId, { s1: { property: { pivot: { x: 12, y: 34 } } } });
+    expect(obj.property.pivot).toEqual({ x: 12, y: 34 });
+
+    expect(api.abortMol(molId)).toBe(true);
+    expect(obj.property.pivot).toBeUndefined();
+    expect("pivot" in obj.property).toBe(false);
+    expect(api.queryObjects(["s1"])[0].pivot).toBeNull();
+  });
+
   test("已关闭分子的 amend/end 幂等空操作（RPC 竞态防护）", async () => {
     const { api } = createEnd();
     await createStaticStroke(api, "s1");
@@ -292,6 +309,109 @@ describe("撤销语义三分（场景推演）", () => {
     expect(api.redo().redone).toBe(true);
     // redo 正放：choose → mov1 → mov2 → unchoose(discard) → 位置回选择前
     expect(api.queryObject("s1").position).toEqual({ x: 0, y: 0 });
+  });
+
+  test("会话内撤销单步修改后再 Esc（discard）：恢复到最初选择前快照并清除新增 property.pivot", async () => {
+    const { boardCore, api } = createEnd();
+    await createStaticStroke(api, "s1");
+    api.beginSupra("S");
+    await api.addActiveObjects(["s1"], { supraKey: "S" });
+
+    // 修改 #1：移动并设置自定义 pivot
+    const mol1 = api.beginMol(["s1"], { supraKey: "S" });
+    api.amendMol(mol1, {
+      s1: {
+        position: { x: 30, y: 0 },
+        property: { pivot: { x: 10, y: 10 } },
+      },
+    });
+    api.endMol(mol1);
+
+    // 修改 #2：继续移动
+    dragOnce(api, "s1", { x: 80, y: 0 }, "S");
+
+    // 会话内 Cmd+Z：撤修改 #2，停在修改 #1 处且仍保持选中
+    api.undo();
+    expect(api.queryObject("s1").position).toEqual({ x: 30, y: 0 });
+    expect(boardCore.activeObjectManager.isActive("s1")).toBe(true);
+
+    // Esc：放弃修改，必须回到最初选中前的 S0 并清除新增的 property.pivot
+    api.discardActiveObjects(["s1"], { supraKey: "S" });
+    api.endSupra("S");
+
+    expect(api.queryObject("s1").position).toEqual({ x: 0, y: 0 });
+    expect("pivot" in boardCore.getObjectById("s1").property).toBe(false);
+    expect(api.queryObjects(["s1"])[0].pivot).toBeNull();
+    expect(boardCore.activeObjectManager.has("s1")).toBe(false);
+  });
+
+  test("多选跨区块拖动后 undo 再 Esc（discard）：不产生跨区块层序环且拓扑序保留全部对象", async () => {
+    const { DirectedGraph } = await import("../../utils/directed-graph.js");
+    const { boardCore, api } = createEnd();
+    // obj1 跨区块 6(x<0) 与区块 1(x>=0)
+    await createStaticStroke(api, "obj1", [
+      { x: -100, y: 100 },
+      { x: 100, y: 100 },
+    ]);
+    // obj2 初始只在区块 6，且在区块 6 位于 obj1 之下
+    await createStaticStroke(api, "obj2", [
+      { x: -120, y: 100 },
+      { x: -20, y: 100 },
+    ]);
+    // 确保 obj2 -> obj1 顺序（后加者在上面，所以手动置顶 obj1 保证 obj2 在下）
+    const chunk6 = boardCore.getChunkById(6);
+    expect(chunk6).toBeDefined();
+    chunk6.objectManager.staticGraph.deleteEdge("obj1", "obj2");
+    if (!chunk6.objectManager.staticGraph.hasEdge("obj2", "obj1")) {
+      chunk6.objectManager.staticGraph.addEdge("obj2", "obj1");
+    }
+
+    api.beginSupra("S");
+    await api.addActiveObjects(["obj1", "obj2"], { supraKey: "S" });
+
+    // mol1：一起向右拖，使 obj2 跨入区块 1（x ∈ [-20, 80]）
+    const mol1 = api.beginMol(["obj1", "obj2"], { supraKey: "S" });
+    api.amendMol(mol1, {
+      obj1: { position: { x: 100, y: 0 } },
+      obj2: { position: { x: 100, y: 0 } },
+    });
+    api.endMol(mol1);
+
+    // mol2：继续向右拖
+    const mol2 = api.beginMol(["obj1", "obj2"], { supraKey: "S" });
+    api.amendMol(mol2, {
+      obj1: { position: { x: 140, y: 0 } },
+      obj2: { position: { x: 140, y: 0 } },
+    });
+    api.endMol(mol2);
+
+    // Cmd+Z 撤 mol2，再 Esc 放弃会话回到 S0
+    api.undo();
+    api.discardActiveObjects(["obj1", "obj2"], { supraKey: "S" });
+    api.endSupra("S");
+
+    const chunk1 = boardCore.getChunkById(1);
+    expect(chunk1.objectManager.staticGraph.hasNode("obj2")).toBe(false);
+
+    // 合并所有区块静态图检查无环且包含两个对象
+    const merged = new DirectedGraph();
+    for (const { chunk } of boardCore.chunkLoaded.values()) {
+      const g = chunk.objectManager.staticGraph;
+      for (const n of g.getNodes()) {
+        if (!merged.hasNode(n)) merged.addNode(n);
+      }
+    }
+    for (const { chunk } of boardCore.chunkLoaded.values()) {
+      const g = chunk.objectManager.staticGraph;
+      for (const n of g.getNodes()) {
+        for (const nb of g.neighborsUnsafe(n) ?? []) {
+          if (!merged.hasEdge(n, nb)) merged.addEdge(n, nb);
+        }
+      }
+    }
+    const order = merged.getTopologicalOrder();
+    expect(order).toContain("obj1");
+    expect(order).toContain("obj2");
   });
 
   test("撤销 choose 后重新选择：残留快照不产 discard 泄漏，重新选择重新上链", async () => {

@@ -28,6 +28,7 @@ import {
   collectLayerRelationObjectIds as getLayerRelationIds,
 } from "./aom-layer.js";
 import { AomInvalidationTracker } from "./aom-invalidation.js";
+import { addLayerEdgeIfAcyclic } from "./layer-edges.js";
 
 /**
  * 全局活动对象管理器
@@ -739,7 +740,7 @@ class ActiveObjectManager {
           const targetQueue = chunk.isLoad ? loadedQueue : pendingQueue;
           targetQueue.push({ nodeId: next, chunk });
         }
-        graph.addEdgeUnsafe(nodeId, next);
+        addLayerEdgeIfAcyclic(graph, nodeId, next);
       }
     };
 

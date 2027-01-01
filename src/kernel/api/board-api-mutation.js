@@ -601,6 +601,7 @@ class BoardApiMutationService {
     );
     boardCore.activeObjectManager.discard(new Set(discardable));
 
+    const touchedChunks = new Set();
     const committer = boardCore.hitCommitter;
     const internalKey =
       options.supraKey === undefined
@@ -615,12 +616,46 @@ class BoardApiMutationService {
             // 用选择前快照还原实例（choose→modify→discard 链的整体回滚），
             // 否则实例已携带的修改会随失活回到静态层，污染静态图
             const snapshot = this.#host.chooseSnapshots.get(obj.id);
+            const previousCoverChunks = new Set(
+              boardCore.getObjectCoverChunks(obj.id) ?? [],
+            );
+            effectsService.collectObjectChunks(obj, touchedChunks);
+            if (
+              snapshot.property &&
+              typeof snapshot.property === "object" &&
+              obj.property &&
+              typeof obj.property === "object"
+            ) {
+              for (const key of Object.keys(obj.property)) {
+                if (!(key in snapshot.property)) {
+                  delete obj.property[key];
+                }
+              }
+            }
+            if (
+              snapshot.data &&
+              typeof snapshot.data === "object" &&
+              obj.data &&
+              typeof obj.data === "object"
+            ) {
+              for (const key of Object.keys(obj.data)) {
+                if (!(key in snapshot.data)) {
+                  delete obj.data[key];
+                }
+              }
+            }
             this.applyObjectPatch(obj, {
               position: snapshot.position,
               transform: snapshot.transform,
               property: snapshot.property,
               data: snapshot.data,
             });
+            effectsService.syncObjectChunkMembership(
+              obj,
+              touchedChunks,
+              previousCoverChunks,
+            );
+            effectsService.collectObjectChunks(obj, touchedChunks);
             committer.commitUnchoose({
               chunkId: effectsService.resolveObjectChunkId(obj.id),
               objectId: obj.id,
@@ -643,6 +678,9 @@ class BoardApiMutationService {
         }
       }
     });
+    if (touchedChunks.size > 0) {
+      boardCore.aomRenderHooks.requestStaticRender([...touchedChunks]);
+    }
 
     for (const objectId of transientObjectIds) {
       boardCore.objectLoaded.delete(objectId);

@@ -209,9 +209,14 @@ class DerivedLayerProjection {
         this.#remove(payload.objectId);
         return;
       case OPERATION_TYPES.UNCHOOSE_OBJECT:
-        if (previousLocation === "objects" && payload.chunks !== undefined) {
-          this.#applyRecordedEdges(payload.objectId, payload.chunks);
-          this.#stitch(payload.objectId, payload.chunks, "above");
+        if (previousLocation === "objects") {
+          if (record.discard === true) {
+            this.#syncMembership(payload.objectId);
+          }
+          if (payload.chunks !== undefined) {
+            this.#applyRecordedEdges(payload.objectId, payload.chunks);
+            this.#stitch(payload.objectId, payload.chunks, "above");
+          }
         }
         return;
       default:
@@ -265,7 +270,13 @@ class DerivedLayerProjection {
         ? this.#intersectingNodes(chunkId, payload.objectId, rect, graph)
         : [];
       if (!graph.hasNode(payload.objectId)) graph.addNodeUnsafe(payload.objectId);
-      for (const id of below) addLayerEdgeIfAcyclic(graph, id, payload.objectId);
+      for (const id of below) {
+        if (this.#hasCrossChunkPath(payload.objectId, id)) {
+          addLayerEdgeIfAcyclic(graph, payload.objectId, id);
+        } else {
+          addLayerEdgeIfAcyclic(graph, id, payload.objectId);
+        }
+      }
       this.#syncGraph(chunkId, new Set([payload.objectId, ...below]));
     }
     if (payload.chunks !== undefined) {
@@ -407,9 +418,43 @@ class DerivedLayerProjection {
       }
       const below = this.#intersectingNodes(chunkId, objectId, rect, graph);
       graph.addNodeUnsafe(objectId);
-      for (const id of below) addLayerEdgeIfAcyclic(graph, id, objectId);
+      for (const id of below) {
+        if (this.#hasCrossChunkPath(objectId, id)) {
+          addLayerEdgeIfAcyclic(graph, objectId, id);
+        } else {
+          addLayerEdgeIfAcyclic(graph, id, objectId);
+        }
+      }
       this.#syncGraph(chunkId, new Set([objectId, ...below]));
     }
+  }
+
+  /**
+   * 判断跨全部区块静态图是否存在 from ⇝ to 的有向路径
+   * @description 防止对象跨入新区块时写入与既有区块相反的层序边导致跨区块环。
+   * @param {string} from - 起点对象 id
+   * @param {string} to - 终点对象 id
+   * @returns {boolean} 是否存在路径
+   * @private
+   */
+  #hasCrossChunkPath(from, to) {
+    if (from === to) return true;
+    const stack = [from];
+    const visited = new Set([from]);
+    while (stack.length > 0) {
+      const current = stack.pop();
+      for (const graph of this.#graphs.values()) {
+        if (!graph.hasNode(current)) continue;
+        for (const next of graph.neighborsUnsafe(current) ?? []) {
+          if (next === to) return true;
+          if (!visited.has(next)) {
+            visited.add(next);
+            stack.push(next);
+          }
+        }
+      }
+    }
+    return false;
   }
 
   /**
