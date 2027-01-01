@@ -26,9 +26,13 @@ import {
   attachKeyboardAdapter,
   attachPointerAdapter,
   attachResizeAdapter,
+  attachSelectionPanelAdapter,
   attachToolbarAdapter,
   attachWheelAdapter,
 } from "./config/dom-adapters.js";
+import { BoardClipboard } from "./config/clipboard.js";
+import { attachBoardPanelAdapter } from "./config/board-panel.js";
+import { attachStylePanelAdapter } from "./config/style-panel.js";
 
 // Demo 独立入口，需要手动注册控制台输出器
 createConsolePrinter(logBus, { timestamps: true });
@@ -74,6 +78,7 @@ async function bootstrapWhiteboard() {
     throw new Error("whiteboard demo root elements not found.");
   }
 
+  let fallbackToMemory = false;
   const worker = await enableWorkerWithFallback(
     board,
     () =>
@@ -82,6 +87,7 @@ async function bootstrapWhiteboard() {
       }),
     {
       onFallback(error) {
+        fallbackToMemory = true;
         console.warn(
           `[whiteboard] 持久化开板失败，回退内存模式：${error?.message ?? error}`,
         );
@@ -148,16 +154,28 @@ async function bootstrapWhiteboard() {
   });
 
   const toolbar = attachToolbarAdapter(board, viewport);
+  let styleController = null;
   if (toolbar) {
-    mountToolSwitcher(viewport, {
+    styleController = mountToolSwitcher(viewport, {
       tools: toolbar.tools,
       defaultTool: toolbar.defaultTool,
       primaryStrokeTool: demoResults.primaryStrokeTool,
     });
   }
 
+  const clipboard = new BoardClipboard();
+  attachBoardPanelAdapter(board, viewport, {
+    tauriAvailable,
+    fallbackToMemory,
+  });
+  attachStylePanelAdapter(styleController);
+  const selectionPanel = attachSelectionPanelAdapter(board, viewport, clipboard);
+
   attachPointerAdapter(viewport, board, demoLog);
-  attachKeyboardAdapter(viewport, board, demoLog, toolbar?.tools);
+  attachKeyboardAdapter(viewport, board, demoLog, toolbar?.tools, {
+    clipboard,
+    onClipboardAction: () => selectionPanel.refresh(),
+  });
   attachHistoryAdapter(board, viewport);
   attachDeleteAdapter(board, viewport);
   attachResizeAdapter(viewport, appLeft);

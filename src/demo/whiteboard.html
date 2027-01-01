@@ -14,14 +14,28 @@
       <aside id="app-right">
         <div class="demo-panel">
           <h1>Demo UI</h1>
-          <p>这个面板仅用于演示，右侧宽度固定为 300px。</p>
-          <section>
-            <h2>说明</h2>
-            <ul>
-              <li>左侧 Viewport 区域宽度可变。</li>
-              <li>右侧 UI 区域宽度固定为 300px。</li>
-              <li>中间使用分割线区隔。</li>
-            </ul>
+          <section id="board-management-panel">
+            <h2>板与同步</h2>
+            <p class="status-badge" id="board-status-summary">加载中…</p>
+            <div class="panel-field">
+              <label for="board-path-input">板目录</label>
+              <input id="board-path-input" type="text" placeholder="~/hound-whiteboard/demo-board" />
+            </div>
+            <div class="panel-field">
+              <label for="board-source-input">本端身份 <span class="field-hint">同机多窗口须不同</span></label>
+              <input id="board-source-input" type="text" placeholder="留空使用设备默认身份" />
+            </div>
+            <div class="panel-field">
+              <label for="board-relay-input">中继地址</label>
+              <input id="board-relay-input" type="text" placeholder="ws://127.0.0.1:8377（留空离线）" />
+            </div>
+            <p class="panel-error" id="board-panel-error" hidden></p>
+            <div class="toolbar-btn-group">
+              <button class="toolbar-btn" id="board-apply-btn">应用并刷新</button>
+              <button class="toolbar-btn" id="board-reconnect-btn">重连</button>
+              <button class="toolbar-btn" id="board-off-btn">回离线</button>
+              <button class="toolbar-btn" id="board-export-png-btn">导出 PNG</button>
+            </div>
           </section>
           <section id="tool-switcher-toolbar">
             <h2>工具切换</h2>
@@ -35,8 +49,51 @@
               <button class="toolbar-btn" data-tool="eraser">橡皮</button>
             </div>
           </section>
+          <section id="tool-style-panel">
+            <h2>工具属性</h2>
+            <div class="style-row">
+              <span class="style-label">颜色</span>
+              <div class="style-swatch-group">
+                <button class="style-color-btn" data-color="#1f2937" style="background:#1f2937" title="黑"></button>
+                <button class="style-color-btn" data-color="#ef4444" style="background:#ef4444" title="红"></button>
+                <button class="style-color-btn" data-color="#007aff" style="background:#007aff" title="蓝"></button>
+                <button class="style-color-btn" data-color="#10b981" style="background:#10b981" title="绿"></button>
+                <button class="style-color-btn" data-color="#f59e0b" style="background:#f59e0b" title="橙"></button>
+                <button class="style-color-btn" data-color="#8b5cf6" style="background:#8b5cf6" title="紫"></button>
+                <input id="style-color-input" type="color" value="#ff0000" title="自定义颜色" />
+              </div>
+            </div>
+            <div class="style-row">
+              <span class="style-label">线宽 <strong id="style-width-value">2px</strong></span>
+              <div class="toolbar-btn-group">
+                <button class="toolbar-btn style-width-btn" data-width="2">细</button>
+                <button class="toolbar-btn style-width-btn" data-width="4">中</button>
+                <button class="toolbar-btn style-width-btn" data-width="8">粗</button>
+                <button class="toolbar-btn style-width-btn" data-width="14">特粗</button>
+              </div>
+            </div>
+            <div class="style-row">
+              <span class="style-label">橡皮 <strong id="style-eraser-value">32px</strong></span>
+              <div class="toolbar-btn-group">
+                <button class="toolbar-btn style-eraser-btn" data-eraser-size="16">小</button>
+                <button class="toolbar-btn style-eraser-btn" data-eraser-size="32">中</button>
+                <button class="toolbar-btn style-eraser-btn" data-eraser-size="64">大</button>
+              </div>
+            </div>
+          </section>
+          <section id="selection-panel">
+            <h2>选中对象</h2>
+            <p class="toolbar-hint" id="selection-count">未选中对象</p>
+            <div class="toolbar-btn-group">
+              <button class="toolbar-btn" id="selection-copy-btn" disabled>复制</button>
+              <button class="toolbar-btn" id="selection-paste-btn" disabled>粘贴</button>
+              <button class="toolbar-btn" id="selection-duplicate-btn" disabled>复制一份</button>
+              <button class="toolbar-btn" id="selection-delete-btn" disabled>删除</button>
+              <button class="toolbar-btn" id="selection-deselect-btn" disabled>取消选择</button>
+            </div>
+          </section>
           <section>
-            <h2>操作</h2>
+            <h2>历史</h2>
             <div class="toolbar-btn-group">
               <button class="toolbar-btn" id="undo-btn">撤销</button>
               <button class="toolbar-btn" id="redo-btn">重做</button>
@@ -106,6 +163,10 @@
                 <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Shift</kbd>+<kbd class="kbd">Z</kbd> / <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">Y</kbd>
               </span>
               <span class="desc">重做</span>
+              <span class="key">
+                <kbd class="kbd">Ctrl</kbd>+<kbd class="kbd">C</kbd> / <kbd class="kbd">V</kbd> / <kbd class="kbd">D</kbd>
+              </span>
+              <span class="desc">复制 / 粘贴 / 复制一份</span>
               <span class="key">触摸拖动</span>
               <span class="desc">多指同时创建笔画（每指独立，彩色）</span>
             </div>

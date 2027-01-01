@@ -19,6 +19,19 @@ import {
   TOOL_SWITCH_KEYS,
 } from "./constants.js";
 import { broadcastHitChanged } from "./hit-changed-broadcast.js";
+import { collectLocalSelectedIds } from "./clipboard.js";
+
+/**
+ * 判断键盘事件目标是否为可编辑表单控件
+ * @param {EventTarget|null} target - 事件目标
+ * @returns {boolean} 是否为输入控件
+ */
+function isEditableTarget(target) {
+  if (!target || typeof target !== "object") return false;
+  const tag = String(target.tagName ?? "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return target.isContentEditable === true;
+}
 
 /**
  * 绑定指针事件适配器
@@ -147,10 +160,13 @@ function logPointerDown(event, demoLog) {
  * @param {import("../../ui/components/orchestration/board.js").Board} board - 白板实例
  * @param {import("./log.js").DemoLog} demoLog - demo 日志器
  * @param {Array<{ name: string }>|null|undefined} [tools] - 工具列表（数字键映射依据；为空/null 时不映射）
+ * @param {Object} [options={}] - 可选扩展（clipboard、onClipboardAction）
  * @returns {() => void} 解绑函数
  */
-function attachKeyboardAdapter(viewport, board, demoLog, tools) {
+function attachKeyboardAdapter(viewport, board, demoLog, tools, options = {}) {
   const canvas = viewport.canvas;
+  const clipboard = options.clipboard ?? null;
+  const onClipboardAction = options.onClipboardAction ?? null;
   const keyboardInputCodes = new Set(DEMO_KEYBOARD_INPUT_CODES);
 
   // 数字键 → 工具名映射：Digit1 对应 tools[0]，最多 9 个，超出忽略
@@ -219,12 +235,77 @@ function attachKeyboardAdapter(viewport, board, demoLog, tools) {
   };
 
   /**
+   * 处理复制/粘贴/复制一份快捷键（Ctrl/Cmd + C / V / D）
+   * @param {KeyboardEvent} event - 键盘事件
+   * @returns {boolean} 是否已消费
+   */
+  const handleClipboardHotkey = (event) => {
+    if (!clipboard) return false;
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return false;
+    if (event.code !== "KeyC" && event.code !== "KeyV" && event.code !== "KeyD") return false;
+    if (event.type !== "keydown" || event.repeat) {
+      event.preventDefault();
+      return true;
+    }
+    event.preventDefault();
+    const api = board.getBoardApi();
+    if (!api) return true;
+    const allocateId =
+      typeof board.allocateObjectId === "function"
+        ? () => board.allocateObjectId()
+        : undefined;
+    if (event.code === "KeyC") {
+      demoLog.logKeyInput("复制");
+      void clipboard.copy(api).then(() => onClipboardAction?.()).catch((error) => {
+        console.error("[whiteboard] copy failed:", error);
+      });
+    } else if (event.code === "KeyV") {
+      demoLog.logKeyInput("粘贴");
+      void clipboard
+        .paste(api, { allocateId, commitExistingActive: true })
+        .then(() => {
+          notifyHitChanged();
+          onClipboardAction?.();
+        })
+        .catch((error) => {
+          console.error("[whiteboard] paste failed:", error);
+        });
+    } else if (event.code === "KeyD") {
+      demoLog.logKeyInput("复制一份");
+      void clipboard
+        .duplicate(api, { allocateId, commitExistingActive: true })
+        .then(() => {
+          notifyHitChanged();
+          onClipboardAction?.();
+        })
+        .catch((error) => {
+          console.error("[whiteboard] duplicate failed:", error);
+        });
+    }
+    return true;
+  };
+
+  /**
+   * 全局快捷键处理器（确保侧栏按钮点击后无需重新聚焦画布也能响应 Cmd/Ctrl+C/V/D/Z/Y）
+   * @param {KeyboardEvent} event - 键盘事件
+   * @returns {void}
+   */
+  const onWindowKey = (event) => {
+    if (event.target === canvas) return;
+    if (isEditableTarget(event.target)) return;
+    if (handleHistoryHotkey(event)) return;
+    handleClipboardHotkey(event);
+  };
+
+  /**
    * 键盘事件处理器
    * @param {KeyboardEvent} event
    * @returns {void}
    */
   const onKey = (event) => {
+    if (isEditableTarget(event.target)) return;
     if (handleHistoryHotkey(event)) return;
+    if (handleClipboardHotkey(event)) return;
     if (!shouldHandle(event)) return;
     event.preventDefault();
     if (event.type === "keydown") {
@@ -250,8 +331,12 @@ function attachKeyboardAdapter(viewport, board, demoLog, tools) {
       ],
     });
 
-    // Enter/Escape → 也发一份到 tool-switcher，让当前激活工具（如左键选择 handoff）响应
-    if (event.code === SUBMIT_KEY || event.code === CANCEL_KEY) {
+    // Enter/Escape → 仅在 keydown 且非连发时转发到 tool-switcher，避免 keyup 二次触发提交/取消
+    if (
+      event.type === "keydown" &&
+      !event.repeat &&
+      (event.code === SUBMIT_KEY || event.code === CANCEL_KEY)
+    ) {
       const signalType = event.code === SUBMIT_KEY ? "success" : "cancel";
       board.signalsEventBus.emit("input", {
         to: `/${viewport.viewportId}/workflows/${DEMO_WORKFLOW_NAMES.TOOL_SWITCHER}`,
@@ -294,11 +379,13 @@ function attachKeyboardAdapter(viewport, board, demoLog, tools) {
   canvas.addEventListener("keydown", onKey);
   canvas.addEventListener("keyup", onKey);
   canvas.addEventListener("blur", onBlur);
+  window.addEventListener("keydown", onWindowKey);
 
   return () => {
     canvas.removeEventListener("keydown", onKey);
     canvas.removeEventListener("keyup", onKey);
     canvas.removeEventListener("blur", onBlur);
+    window.removeEventListener("keydown", onWindowKey);
   };
 }
 
@@ -606,12 +693,159 @@ function attachResizeAdapter(viewport, appLeft) {
   return () => window.removeEventListener("resize", resize);
 }
 
+/**
+ * 绑定侧栏「选中对象」操作区适配器
+ * @description 实时展示当前选中数量，并提供复制、粘贴、复制一份、删除与取消选择按钮。
+ * @param {import("../../ui/components/orchestration/board.js").Board} board - 白板实例
+ * @param {import("../../ui/components/orchestration/viewport.js").Viewport} viewport - 视口实例
+ * @param {import("./clipboard.js").BoardClipboard} clipboard - 剪贴板实例
+ * @returns {{ refresh: () => Promise<void>, cleanup: () => void }} 控制句柄
+ */
+function attachSelectionPanelAdapter(board, viewport, clipboard) {
+  const countEl = document.getElementById("selection-count");
+  const copyBtn = document.getElementById("selection-copy-btn");
+  const pasteBtn = document.getElementById("selection-paste-btn");
+  const duplicateBtn = document.getElementById("selection-duplicate-btn");
+  const deselectBtn = document.getElementById("selection-deselect-btn");
+  const deleteBtn = document.getElementById("selection-delete-btn");
+
+  /** @type {Array<() => void>} */
+  const unbinds = [];
+  let selectedIds = [];
+
+  const updateUi = () => {
+    const count = selectedIds.length;
+    if (countEl) {
+      countEl.textContent = count > 0 ? `已选中 ${count} 个对象` : "未选中对象";
+    }
+    const hasSelection = count > 0;
+    if (copyBtn) copyBtn.disabled = !hasSelection;
+    if (duplicateBtn) duplicateBtn.disabled = !hasSelection;
+    if (deselectBtn) deselectBtn.disabled = !hasSelection;
+    if (deleteBtn) deleteBtn.disabled = !hasSelection;
+    if (pasteBtn) pasteBtn.disabled = !clipboard.hasItems();
+  };
+
+  const refresh = async () => {
+    const api = board.getBoardApi();
+    if (!api) return;
+    try {
+      selectedIds =
+        typeof api.queryActiveObjectIds === "function"
+          ? await Promise.resolve(api.queryActiveObjectIds())
+          : collectLocalSelectedIds(await Promise.resolve(api.queryChoices()));
+    } catch {
+      selectedIds = [];
+    }
+    updateUi();
+  };
+
+  const allocateId =
+    typeof board.allocateObjectId === "function"
+      ? () => board.allocateObjectId()
+      : undefined;
+
+  const bindClick = (el, handler) => {
+    if (!el) return;
+    const onClick = (event) => {
+      event.preventDefault();
+      void Promise.resolve(handler()).finally(() => refresh());
+    };
+    el.addEventListener("click", onClick);
+    unbinds.push(() => el.removeEventListener("click", onClick));
+  };
+
+  bindClick(copyBtn, async () => {
+    const api = board.getBoardApi();
+    if (api) await clipboard.copy(api);
+  });
+
+  bindClick(pasteBtn, async () => {
+    const api = board.getBoardApi();
+    if (!api) return;
+    await clipboard.paste(api, { allocateId, commitExistingActive: true });
+    broadcastHitChanged(board, viewport.viewportId);
+  });
+
+  bindClick(duplicateBtn, async () => {
+    const api = board.getBoardApi();
+    if (!api) return;
+    await clipboard.duplicate(api, { allocateId, commitExistingActive: true });
+    broadcastHitChanged(board, viewport.viewportId);
+  });
+
+  bindClick(deselectBtn, async () => {
+    const api = board.getBoardApi();
+    if (!api || selectedIds.length === 0) return;
+    await Promise.resolve(api.discardActiveObjects(selectedIds));
+    broadcastHitChanged(board, viewport.viewportId);
+  });
+
+  bindClick(deleteBtn, () => {
+    const vpId = viewport.viewportId;
+    const targets = [
+      `/${vpId}/workflows/${DEMO_WORKFLOW_NAMES.SECONDARY_CHOOSER}`,
+      `/${vpId}/workflows/${DEMO_WORKFLOW_NAMES.TOOL_SWITCHER}`,
+    ];
+    for (const to of targets) {
+      board.signalsEventBus.emit("input", {
+        to,
+        signals: [{ type: SIGNAL_TYPES.DELETE, context: {} }],
+      });
+    }
+  });
+
+  let keyRefreshTimer = null;
+  const onPointerUp = () => {
+    setTimeout(() => void refresh(), 30);
+  };
+  const onActionKeyDown = (event) => {
+    if (event.repeat || isEditableTarget(event.target)) return;
+    if (
+      event.code !== SUBMIT_KEY &&
+      event.code !== CANCEL_KEY &&
+      event.code !== "Delete" &&
+      event.code !== "Backspace"
+    ) {
+      return;
+    }
+    if (keyRefreshTimer !== null) {
+      clearTimeout(keyRefreshTimer);
+    }
+    keyRefreshTimer = setTimeout(() => {
+      keyRefreshTimer = null;
+      void refresh();
+    }, 50);
+  };
+  viewport.canvas?.addEventListener("pointerup", onPointerUp);
+  unbinds.push(() => viewport.canvas?.removeEventListener("pointerup", onPointerUp));
+  window.addEventListener("keydown", onActionKeyDown);
+  unbinds.push(() => {
+    window.removeEventListener("keydown", onActionKeyDown);
+    if (keyRefreshTimer !== null) {
+      clearTimeout(keyRefreshTimer);
+      keyRefreshTimer = null;
+    }
+  });
+
+  const timer = setInterval(() => void refresh(), 600);
+  unbinds.push(() => clearInterval(timer));
+
+  void refresh();
+
+  return {
+    refresh,
+    cleanup: () => unbinds.forEach((fn) => fn()),
+  };
+}
+
 export {
   attachDeleteAdapter,
   attachHistoryAdapter,
   attachKeyboardAdapter,
   attachPointerAdapter,
   attachResizeAdapter,
+  attachSelectionPanelAdapter,
   attachToolbarAdapter,
   attachWheelAdapter,
 };

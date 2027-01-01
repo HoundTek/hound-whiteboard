@@ -15,6 +15,25 @@ const DEMO_CIRCLE_STROKE_COLOR = "#00aa00";
 /** 通用描边宽度 */
 const DEMO_STROKE_WIDTH = 2;
 
+/** 默认橡皮擦大小（世界像素直径） */
+const DEMO_ERASER_SIZE = 32;
+
+/** 侧栏颜色预设列表 */
+const DEMO_COLOR_PRESETS = Object.freeze([
+  { name: "黑", value: "#1f2937" },
+  { name: "红", value: "#ef4444" },
+  { name: "蓝", value: "#007aff" },
+  { name: "绿", value: "#10b981" },
+  { name: "橙", value: "#f59e0b" },
+  { name: "紫", value: "#8b5cf6" },
+]);
+
+/** 侧栏线宽预设列表 */
+const DEMO_STROKE_WIDTH_PRESETS = Object.freeze([2, 4, 8, 14]);
+
+/** 侧栏橡皮大小预设列表 */
+const DEMO_ERASER_SIZE_PRESETS = Object.freeze([16, 32, 64]);
+
 /** 视口平移步长（zoom=1 时） */
 const DEMO_VIEWPORT_POSITION_STEP = 200;
 
@@ -201,10 +220,14 @@ export {
   DELETE_KEYS,
   DEMO_BUTTON_GROUP_STATE_KEY,
   DEMO_CIRCLE_STROKE_COLOR,
+  DEMO_COLOR_PRESETS,
   DEMO_DEVICE_PATHS,
+  DEMO_ERASER_SIZE,
+  DEMO_ERASER_SIZE_PRESETS,
   DEMO_KEYBOARD_INPUT_CODES,
   DEMO_PRIMARY_STROKE_COLOR,
   DEMO_STROKE_WIDTH,
+  DEMO_STROKE_WIDTH_PRESETS,
   DEMO_TOOL_NAMES,
   DEMO_VIEWPORT_POSITION_STEP,
   DEMO_VIEWPORT_SCALE_FACTOR,

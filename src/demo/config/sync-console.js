@@ -241,6 +241,52 @@ function installSyncConsole({ getBoard } = {}) {
     },
 
     /**
+     * 读取当前同步与板配置的结构化状态
+     * @returns {{ relay: ?string, source: ?string, board: ?string, effectiveBoard: ?string, effectiveSource: ?string, effectiveRelay: ?string, online: boolean }}
+     */
+    getStatus() {
+      const storage = globalThis.localStorage;
+      const board = boardOf();
+      const storedRelay = storage?.getItem?.(RELAY_KEY) ?? null;
+      const storedSource = storage?.getItem?.(SOURCE_KEY) ?? null;
+      const storedBoard = storage?.getItem?.(BOARD_KEY) ?? null;
+      const effectiveRelay = board?.syncUrl ?? storedRelay ?? null;
+      const effectiveSource = board?.idSource ?? storedSource ?? null;
+      const effectiveBoard = board?.rootPath ?? storedBoard ?? null;
+      return {
+        relay: storedRelay,
+        source: storedSource,
+        board: storedBoard,
+        effectiveRelay,
+        effectiveSource,
+        effectiveBoard,
+        online: Boolean(effectiveRelay),
+      };
+    },
+
+    /**
+     * 批量更新板目录、身份与中继配置，销毁当前板后刷新
+     * @param {{ board?: string, source?: string, relay?: string }} [config={}] - 新配置（空串表示清除覆盖）
+     * @returns {Promise<void>}
+     */
+    async applyConfig(config = {}) {
+      const storage = globalThis.localStorage;
+      const applyKey = (key, value) => {
+        if (value === undefined) return;
+        const trimmed = typeof value === "string" ? value.trim() : "";
+        if (trimmed === "") {
+          storage?.removeItem?.(key);
+        } else {
+          storage?.setItem?.(key, trimmed);
+        }
+      };
+      applyKey(BOARD_KEY, config.board);
+      applyKey(SOURCE_KEY, config.source);
+      applyKey(RELAY_KEY, config.relay);
+      await reloadAfterDestroy();
+    },
+
+    /**
      * 打印当前同步配置
      * @returns {void}
      */

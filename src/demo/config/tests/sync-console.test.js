@@ -7,6 +7,7 @@
 
 import { jest } from "@jest/globals";
 import { installSyncConsole } from "../sync-console.js";
+import { validateRelayUrl } from "../board-panel.js";
 
 /**
  * 内存版 localStorage
@@ -379,5 +380,36 @@ describe("hwb 调试与操作命令", () => {
     globalThis.hwb.devices();
     await settle();
     expect(consoleWarn).toHaveBeenCalled();
+  });
+
+  test("getStatus 返回结构化状态，applyConfig 批量更新并销毁刷新", async () => {
+    const { board, api } = makeFakeBoard();
+    board.rootPath = "~/demo-board";
+    board.idSource = "dev-a";
+    board.syncUrl = "ws://127.0.0.1:8377";
+    api.destroyBoard = jest.fn(async () => {});
+    const { reload } = setupEnv({ getBoard: () => board });
+
+    expect(globalThis.hwb.getStatus()).toMatchObject({
+      effectiveBoard: "~/demo-board",
+      effectiveSource: "dev-a",
+      effectiveRelay: "ws://127.0.0.1:8377",
+      online: true,
+    });
+
+    await globalThis.hwb.applyConfig({
+      board: "~/new-board",
+      source: "dev-b",
+      relay: "",
+    });
+    expect(globalThis.localStorage.getItem("hwb-board")).toBe("~/new-board");
+    expect(globalThis.localStorage.getItem("hwb-source")).toBe("dev-b");
+    expect(globalThis.localStorage.getItem("hwb-relay")).toBeNull();
+    expect(api.destroyBoard).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    expect(validateRelayUrl("")).toBeNull();
+    expect(validateRelayUrl("ws://127.0.0.1:8377")).toBeNull();
+    expect(validateRelayUrl("http://bad")).not.toBeNull();
   });
 });

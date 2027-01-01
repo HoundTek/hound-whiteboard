@@ -21,6 +21,8 @@ import {
   DEMO_BUTTON_GROUP_STATE_KEY,
   DEMO_CIRCLE_STROKE_COLOR,
   DEMO_DEVICE_PATHS,
+  DEMO_ERASER_SIZE,
+  DEMO_PRIMARY_STROKE_COLOR,
   DEMO_STROKE_WIDTH,
   DEMO_TOOL_NAMES,
   DEMO_WORKFLOW_NAMES,
@@ -77,22 +79,22 @@ function mountToolSwitcher(viewport, options) {
     strokeWidth: DEMO_STROKE_WIDTH,
   };
   const circleCreatorTool = new CircleDataCreatorTool({
-    property: circleProperty,
+    property: { ...circleProperty },
     processor: createCircleRadiusProcessor(),
   });
   const circleDiameterCreatorTool = new CircleDataCreatorTool({
-    property: circleProperty,
+    property: { ...circleProperty },
     processor: createCircleDiameterProcessor(),
   });
   const ellipseCreatorTool = new EllipseDataCreatorTool({
-    property: circleProperty,
+    property: { ...circleProperty },
     processor: createEllipseBoundingProcessor(),
   });
   const selectHandoffTool = new HandoffWrapperTool({
     first: new RectangleObjectChooserTool(),
     second: new CommonObjectModifierTool({ processor: new DragGestureProcessor() }),
   });
-  const eraserTool = new DataObjectEraserTool();
+  const eraserTool = new DataObjectEraserTool({ eraserSize: DEMO_ERASER_SIZE });
   const switcherWrapper = new ToolSwitcherWrapper({
     tools: [
       { name: DEMO_TOOL_NAMES.STROKE, tool: primaryStrokeTool },
@@ -115,6 +117,55 @@ function mountToolSwitcher(viewport, options) {
     from: DEMO_DEVICE_PATHS.TOOLBAR_BUTTON_GROUP,
     to: `workflows/${DEMO_WORKFLOW_NAMES.TOOL_SWITCHER}`,
   });
+
+  const styleState = {
+    color: primaryStrokeTool?.property?.color ?? DEMO_PRIMARY_STROKE_COLOR,
+    strokeWidth: primaryStrokeTool?.property?.width ?? DEMO_STROKE_WIDTH,
+    eraserSize: eraserTool.eraserSize ?? DEMO_ERASER_SIZE,
+  };
+
+  const shapeTools = [
+    circleCreatorTool,
+    circleDiameterCreatorTool,
+    ellipseCreatorTool,
+  ];
+
+  return {
+    getStyle() {
+      return { ...styleState };
+    },
+    setColor(color) {
+      if (typeof color !== "string" || color.trim() === "") return;
+      styleState.color = color;
+      if (primaryStrokeTool?.property) {
+        primaryStrokeTool.property.color = color;
+      }
+      for (const tool of shapeTools) {
+        if (tool?.property) {
+          tool.property.strokeColor = color;
+        }
+      }
+    },
+    setStrokeWidth(width) {
+      const value = Number(width);
+      if (!Number.isFinite(value) || value <= 0) return;
+      styleState.strokeWidth = value;
+      if (primaryStrokeTool?.property) {
+        primaryStrokeTool.property.width = value;
+      }
+      for (const tool of shapeTools) {
+        if (tool?.property) {
+          tool.property.strokeWidth = value;
+        }
+      }
+    },
+    setEraserSize(size) {
+      const value = Number(size);
+      if (!Number.isFinite(value) || value <= 0) return;
+      styleState.eraserSize = value;
+      eraserTool.eraserSize = value;
+    },
+  };
 }
 
 export { mountPrimaryStrokeTool, mountToolSwitcher };
