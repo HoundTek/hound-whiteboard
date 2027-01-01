@@ -833,6 +833,42 @@ async function main(argv = process.argv.slice(2)) {
   if (hasPath) {
     const board = resolveBoardPath(flags.path);
     if (commandMode === "read") {
+      // history graph --tui 优先直连活着的 daemon 或 GUI owner，实现本机同目录实时刷新
+      const wantsLiveRead =
+        command === "history" && args[0] === "graph" && flags.tui === true;
+      if (wantsLiveRead) {
+        const live = await connectDaemonByPath(board);
+        if (live !== null) {
+          live.mode = "daemon";
+          try {
+            await spec.run(live, args, flags);
+          } finally {
+            live.close();
+          }
+          return;
+        }
+        const ownerClaim = await readOwnerClaim(board);
+        if (
+          ownerClaim !== null &&
+          ownerClaim.transport.kind === OWNER_TRANSPORT_KINDS.GUI &&
+          (await isOwnerClaimAlive(ownerClaim))
+        ) {
+          const source = flags.source ?? (await resolveCliIdentity());
+          const owner = await connectOwnerByClaim(ownerClaim, {
+            rootPath: board,
+            source,
+          });
+          if (owner !== null) {
+            owner.mode = "owner";
+            try {
+              await spec.run(owner, args, flags);
+            } finally {
+              owner.close();
+            }
+            return;
+          }
+        }
+      }
       // 直读板文件：不接 daemon，指纹种子保证 flush 零写盘
       const session = await openBoardSession(board, {
         create: false,

@@ -81,6 +81,14 @@ function createQueue() {
 }
 
 /**
+ * daemon 反向让权给 GUI 后的保护宽限窗口（毫秒）
+ * @description 防止 GUI 读盘与启动 owner RPC 期间被轮询抢回写权；GUI 启动成功连接后立即解除，
+ * 若 GUI 启动中途崩溃则宽限到期后 daemon 自动接回。
+ * @type {number}
+ */
+const DEFAULT_HANDOVER_GRACE_MS = 5000;
+
+/**
  * 读取板目录下的 daemon 描述
  * @param {string} rootPath - 板目录
  * @returns {Promise<Object|null>} daemon 描述；无 daemon owner 或非法时为 null
@@ -216,6 +224,8 @@ async function startBoardDaemonLocked(options) {
   let relayRetryTimer = null;
   /** @type {ReturnType<typeof setInterval>|null} proxy 模式下 GUI claim 消失轮询定时器 */
   let handoverTimer = null;
+  /** @type {number} 反向让权后的宽限截止时间戳（毫秒） */
+  let handoverGraceUntil = 0;
   /** @type {Promise<void>} 注册表镜像写队列 */
   let refSyncTail = Promise.resolve();
   let wss = null;
@@ -282,7 +292,69 @@ async function startBoardDaemonLocked(options) {
       throw new Error(t("err.ownerRpcConnectFailed"));
     }
     ownerSession = next;
+    handoverGraceUntil = 0;
     return ownerSession;
+  };
+
+  /**
+   * 启动 proxy 模式下的交接轮询（GUI 退出后自动接管回 owner）
+   * @returns {void}
+   */
+  const startHandoverPolling = () => {
+    if (handoverTimer !== null) return;
+    const pollMs = options.handoverPollMs ?? 1000;
+    if (pollMs > 0) {
+      handoverTimer = setInterval(() => {
+        void queue.enqueue(() => tryHandoverToOwner()).catch(() => {});
+      }, pollMs);
+      handoverTimer.unref?.();
+    }
+  };
+
+  /**
+   * 反向让权给即将打开同目录的 GUI：flush 落盘、关板、释放 claim 并切为 proxy 模式
+   * @param {number} [graceMs=DEFAULT_HANDOVER_GRACE_MS] - 宽限窗口（毫秒）
+   * @returns {Promise<{ yielded: boolean, mode: string }>} 让权结果
+   */
+  const yieldOwnerToGui = async (graceMs = DEFAULT_HANDOVER_GRACE_MS) => {
+    if (closed) return { yielded: false, mode };
+    if (mode === DAEMON_MODE_PROXY) {
+      return { yielded: true, mode };
+    }
+    if (relayRetryTimer !== null) {
+      clearTimeout(relayRetryTimer);
+      relayRetryTimer = null;
+    }
+    amendForwarder?.close();
+    amendForwarder = null;
+    if (coordinator !== null) {
+      const currentCoordinator = coordinator;
+      coordinator = null;
+      await currentCoordinator.close().catch(() => {});
+    }
+    if (session !== null) {
+      const currentSession = session;
+      session = null;
+      await currentSession.flush();
+      await currentSession.close();
+    }
+    residencyCache?.destroy();
+    residencyCache = null;
+    if (claim !== null) {
+      const currentClaim = claim;
+      claim = null;
+      await releaseOwnerClaim(rootPath, currentClaim.ownerId);
+    }
+    mode = DAEMON_MODE_PROXY;
+    handoverGraceUntil =
+      Date.now() +
+      (Number.isFinite(graceMs) && graceMs >= 0 ? graceMs : DEFAULT_HANDOVER_GRACE_MS);
+    if (desc !== null) {
+      desc = { ...desc, mode };
+      await writeEntry(desc).catch(() => {});
+    }
+    startHandoverPolling();
+    return { yielded: true, mode };
   };
 
   /**
@@ -301,7 +373,7 @@ async function startBoardDaemonLocked(options) {
     });
     try {
       await next.connect();
-      if (closed) {
+      if (closed || mode !== DAEMON_MODE_OWNER) {
         await next.close();
         return;
       }
@@ -348,6 +420,7 @@ async function startBoardDaemonLocked(options) {
    */
   const tryHandoverToOwner = async () => {
     if (closed || mode !== DAEMON_MODE_PROXY) return false;
+    if (Date.now() < handoverGraceUntil) return false;
     const latestClaim = await readOwnerClaim(rootPath);
     if (latestClaim !== null && (await isOwnerClaimAlive(latestClaim))) {
       return false;
@@ -478,13 +551,7 @@ async function startBoardDaemonLocked(options) {
     }
     await writeEntry(desc);
     if (mode === DAEMON_MODE_PROXY) {
-      const pollMs = options.handoverPollMs ?? 1000;
-      if (pollMs > 0) {
-        handoverTimer = setInterval(() => {
-          void queue.enqueue(() => tryHandoverToOwner()).catch(() => {});
-        }, pollMs);
-        handoverTimer.unref?.();
-      }
+      startHandoverPolling();
     }
   } catch (error) {
     if (wss !== null) {
@@ -606,6 +673,23 @@ async function startBoardDaemonLocked(options) {
             },
           }),
         );
+        return;
+      }
+      if (message?.route === "daemon-handover") {
+        queue.enqueue(async () => {
+          try {
+            const result = await yieldOwnerToGui(message?.params?.graceMs);
+            ws.send(JSON.stringify({ id: message.id, ok: true, result }));
+          } catch (error) {
+            ws.send(
+              JSON.stringify({
+                id: message.id,
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          }
+        });
         return;
       }
       if (message?.route === "daemon-hold") {

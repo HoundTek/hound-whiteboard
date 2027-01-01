@@ -1476,3 +1476,90 @@ describe("daemon 错误消息国际化", () => {
     }
   });
 });
+
+describe("daemon 双向交接（反向让权与自动接回）", () => {
+  test("owner 态 daemon 收到 daemon-handover 后 flush 落盘、释放 claim 并退为 proxy，GUI 退出后再自动接回", async () => {
+    const { dir, cleanup } = await tempBoard();
+    const token = "reverse-handover-token";
+    const fake = await createFakeOwnerServer(token);
+    const guiClaim = {
+      ownerId: "gui-owner-reverse-handover",
+      pid: process.pid,
+      source: "gui-rh",
+      boardId: null,
+      transport: {
+        kind: "gui",
+        host: "127.0.0.1",
+        port: fake.port,
+        token,
+      },
+      claimedAt: new Date().toISOString(),
+    };
+    let daemon = null;
+    let client = null;
+    try {
+      daemon = await startBoardDaemon({
+        rootPath: dir,
+        exitOnZero: false,
+        name: "reverse-handover",
+        source: "daemon-rh",
+        handoverPollMs: 50,
+      });
+      expect(daemon.mode).toBe("owner");
+
+      // 先经 daemon 写入一个对象，验证让权前会完整 flush 落盘
+      client = await connectDaemonByPath(dir);
+      const id = await client.api.addObject("StrokeObject", {
+        data: { ...STROKE_DATA },
+      });
+      client.close();
+      client = null;
+
+      // 模拟 GUI 启动前发 daemon-handover 请求
+      const handoverRes = await new Promise((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${daemon.port}`);
+        ws.addEventListener("open", () => {
+          ws.send(JSON.stringify({ id: 1, route: "daemon-handover", params: { graceMs: 1000 } }));
+        });
+        ws.addEventListener("message", (event) => {
+          const msg = JSON.parse(String(event.data));
+          if (msg.id === 1) {
+            ws.close();
+            resolve(msg);
+          }
+        });
+        ws.addEventListener("error", reject);
+      });
+      expect(handoverRes.ok).toBe(true);
+      expect(handoverRes.result).toEqual({ yielded: true, mode: "proxy" });
+      expect(daemon.mode).toBe("proxy");
+      expect(await readOwnerClaim(dir)).toBeNull();
+
+      // 模拟 GUI 读盘验证对象已落盘，并认领 GUI owner
+      const checkSession = await openBoardSession(dir, { source: "gui-rh", writeMeta: false });
+      try {
+        expect(checkSession.api.queryObjectList().objects.some((o) => o.id === id)).toBe(true);
+      } finally {
+        await checkSession.close();
+      }
+      await claimBoard(dir, guiClaim);
+
+      // GUI 退出并释放 claim 后，daemon 经轮询自动接管回 owner
+      for (const ws of fake.server.clients) ws.terminate();
+      fake.server.close();
+      await releaseOwnerClaim(dir, guiClaim.ownerId);
+
+      await waitFor(
+        async () => daemon.mode === "owner" && (await readEntry("reverse-handover"))?.mode === "owner",
+        5000,
+      );
+      expect(daemon.mode).toBe("owner");
+    } finally {
+      client?.close();
+      await daemon?.close();
+      fake.server.close();
+      await releaseOwnerClaim(dir, guiClaim.ownerId).catch(() => {});
+      await cleanup();
+    }
+  }, 15000);
+});

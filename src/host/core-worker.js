@@ -31,6 +31,11 @@ import { canShowCursor } from "../kernel/hit/preview-version-compat.js";
 import { MolPreviewManager } from "./sync/mol-preview-manager.js";
 import { WorkerRpcDispatcher } from "./worker-rpc-dispatcher.js";
 import { createJournaler } from "../kernel/store/journaler.js";
+import {
+  OWNER_FILE,
+  OWNER_TRANSPORT_KINDS,
+  parseOwnerClaim,
+} from "../kernel/board/owner-claim.js";
 import { DebugTraceRecorder, TRACE_TIERS } from "./debug-trace.js";
 
 /**
@@ -1063,6 +1068,7 @@ class CoreWorkerRuntime {
       throw new Error(`持久化根目录注册失败：${rootPath}`);
     }
     const { rootId } = registered;
+    await this.#requestDaemonHandoverIfNeeded(driver, rootId);
     const store = createSessionStore(bindRoot(driver, rootId));
     // 建板骨架（原 daemon 职责收回 GUI；幂等）
     if (!(await store.exists())) {
@@ -1079,6 +1085,68 @@ class CoreWorkerRuntime {
       session,
       rootPath,
     };
+  }
+
+  /**
+   * 检测板目录是否由活 daemon 持有，若是则发 daemon-handover 请其 flush 并退为 proxy 模式
+   * @param {Object} driver - 已注册的持久化驱动
+   * @param {string} rootId - 根目录句柄
+   * @returns {Promise<void>}
+   * @private
+   */
+  async #requestDaemonHandoverIfNeeded(driver, rootId) {
+    let rawClaim = null;
+    try {
+      rawClaim = await driver.read(rootId, OWNER_FILE);
+    } catch {
+      return;
+    }
+    const claim = parseOwnerClaim(rawClaim);
+    if (claim?.transport?.kind !== OWNER_TRANSPORT_KINDS.DAEMON) return;
+    const { host, port } = claim.transport;
+    const WebSocketImpl = globalThis.WebSocket;
+    if (typeof WebSocketImpl !== "function") return;
+    const url = `ws://${host}:${port}`;
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          ws.close();
+        } catch {
+          // 忽略关闭异常
+        }
+        resolve();
+      };
+      const timer = setTimeout(done, 5000);
+      let ws;
+      try {
+        ws = new WebSocketImpl(url);
+      } catch {
+        clearTimeout(timer);
+        resolve();
+        return;
+      }
+      ws.addEventListener("open", () => {
+        try {
+          ws.send(JSON.stringify({ id: 1, route: "daemon-handover" }));
+        } catch {
+          done();
+        }
+      });
+      ws.addEventListener("message", (event) => {
+        try {
+          const msg = JSON.parse(String(event.data));
+          if (msg?.id === 1) done();
+        } catch {
+          // 忽略无关消息
+        }
+      });
+      ws.addEventListener("error", done);
+      ws.addEventListener("close", done);
+    });
   }
 
   /**
