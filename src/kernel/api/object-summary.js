@@ -37,6 +37,7 @@ function buildObjectSummary(boardCore, obj) {
       d: obj.transform.d,
     },
     boundingBox: obj.rich?.boundingBox,
+    renderPadding: obj.getRenderPadding?.() ?? 0,
   };
 }
 

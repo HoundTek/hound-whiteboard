@@ -140,6 +140,7 @@ describe("BoardApi 查询面", () => {
       "id",
       "isActive",
       "position",
+      "renderPadding",
       "transform",
       "type",
     ]);
@@ -240,5 +241,20 @@ describe("BoardApi 查询面", () => {
     expect(node1).toMatchObject({ parentId: INITIAL_VERSION_ID, depth: 2, active: true });
     expect(node2).toMatchObject({ parentId: "test/op-1", depth: 3, active: false });
     expect(undo).toMatchObject({ depth: 4, isView: true, isWrite: true });
+  });
+
+  test("queryObjects 摘要应携带对象世界空间渲染留白 renderPadding", async () => {
+    const { api } = createEnd("test");
+    const id = await api.addObject("StrokeObject", {
+      property: { width: 14, color: "#007aff" },
+      data: {
+        points: [
+          { x: 0, y: 0 },
+          { x: 20, y: 0 },
+        ],
+      },
+    });
+    const [summary] = api.queryObjects([id]);
+    expect(summary.renderPadding).toBe(7);
   });
 });

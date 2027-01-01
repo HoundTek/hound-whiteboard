@@ -81,6 +81,7 @@
  * @property {Point2D} position - 世界坐标位置
  * @property {TransformMatrix2D | undefined} [transform] - 对象变换矩阵
  * @property {import("../range/rectangle.js").RectangleRange} boundingBox - 外接矩形
+ * @property {number} [renderPadding] - 世界空间描边渲染留白
  *
  * @description
  * 摘要只含纯数据且不含随笔迹点数增长的字段：它会在框选、手势 `hit:changed`、
@@ -98,6 +99,7 @@
  * @property {Point2D} position - 世界坐标位置
  * @property {TransformMatrix2D | undefined} [transform] - 对象变换矩阵
  * @property {import("../range/rectangle.js").RectangleRange} boundingBox - 外接矩形
+ * @property {number} [renderPadding] - 世界空间描边渲染留白
  * @property {Record<string, any>} property - 样式属性快照
  * @property {Record<string, any>} data - 类型专属几何数据快照（如 points、radius）
  * @property {number} loadedCount - 该对象在当前端被引用的次数

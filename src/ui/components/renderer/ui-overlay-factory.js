@@ -53,6 +53,7 @@ const COMPAT_SELECTION_FRAME_MARGIN = 4;
  * @property {Object} [boundingBox] - 局部包围盒（left, top, width, height 或 left, top, right, bottom）
  * @property {Object} [worldRect] - 世界矩形（绕过 position+range 计算）
  * @property {Object} [rich] - 富数据，内含 boundingBox
+ * @property {number} [renderPadding] - 世界空间描边渲染留白
  * @property {Object} [property] - 属性，可含 strokeWidth/width/outlineWidth
  */
 
@@ -96,16 +97,23 @@ function getCompatSelectionPadding(objectInstance, zoom) {
  * @returns {number}
  */
 function getCompatSelectionPaddingForSummary(summaryEntry, zoom) {
-  const strokeWidthCandidates = [
-    summaryEntry?.property?.strokeWidth,
-    summaryEntry?.property?.width,
-    summaryEntry?.property?.outlineWidth,
-  ].filter((value) => Number.isFinite(value) && value > 0);
-
-  const renderPadding =
-    strokeWidthCandidates.length > 0
-      ? Math.max(...strokeWidthCandidates) / 2
-      : 0;
+  let renderPadding = 0;
+  if (
+    Number.isFinite(summaryEntry?.renderPadding) &&
+    summaryEntry.renderPadding > 0
+  ) {
+    renderPadding = summaryEntry.renderPadding;
+  } else {
+    const strokeWidthCandidates = [
+      summaryEntry?.property?.strokeWidth,
+      summaryEntry?.property?.width,
+      summaryEntry?.property?.outlineWidth,
+    ].filter((value) => Number.isFinite(value) && value > 0);
+    renderPadding =
+      strokeWidthCandidates.length > 0
+        ? Math.max(...strokeWidthCandidates) / 2
+        : 0;
+  }
   const screenPadding =
     Number.isFinite(renderPadding) && renderPadding > 0
       ? renderPadding * zoom

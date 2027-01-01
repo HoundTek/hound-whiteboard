@@ -4,7 +4,10 @@ import { BasicObject } from "../../../../kernel/objects/basic-obj.js";
 import { RectangleRange } from "../../../../kernel/range/index.js";
 import { createNoopCanvasContext2D } from "../../../../test-support/noop-canvas.js";
 import { Vector } from "../../../../kernel/utils/math.js";
-import { createCompatSelectionEntriesForSummaries } from "../ui-overlay-factory.js";
+import {
+  createCompatSelectionEntriesForSummaries,
+  getCompatSelectionPaddingForSummary,
+} from "../ui-overlay-factory.js";
 
 class TestOverlayObject extends BasicObject {
   constructor({ id = 1, position, localRect, property } = {}) {
@@ -598,5 +601,15 @@ describe("UiRenderer", () => {
 
     // 无 geometry → normalize 返回 undefined → 丢弃
     expect(draw).not.toHaveBeenCalled();
+  });
+
+  test("getCompatSelectionPaddingForSummary 优先读取 renderPadding 并按缩放外扩", () => {
+    const summaryWithoutProperty = {
+      id: "Castle/90",
+      renderPadding: 7,
+    };
+
+    expect(getCompatSelectionPaddingForSummary(summaryWithoutProperty, 1)).toBe(7);
+    expect(getCompatSelectionPaddingForSummary(summaryWithoutProperty, 2)).toBe(14);
   });
 });
