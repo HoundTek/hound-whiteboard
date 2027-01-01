@@ -36,7 +36,7 @@ class DataObjectEraserTool extends ObjectEraserTool {
   #lastTrail = null;
 
   /**
-   * 手势开始：开启原子橡皮会话（不提前开 supraKey，不写正式记录）
+   * 手势开始：开启原子橡皮会话（不提前分配批次 id，不写正式记录）
    * @param {import("../gesture-tool.js").GestureInteraction} interaction - 当前手势交互上下文
    * @returns {void}
    */

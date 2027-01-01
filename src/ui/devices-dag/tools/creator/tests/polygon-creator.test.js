@@ -63,7 +63,6 @@ function createMolBoardDeviceContext(objectId, { boardApiOverrides = {} } = {}) 
       services: {
         board,
         boardApi,
-        supraKey: "S",
       },
     },
   };
@@ -491,7 +490,6 @@ describe("PolygonCreatorTool", () => {
       expect(boardApi.beginMol).toHaveBeenCalledTimes(1);
       expect(boardApi.beginMol).toHaveBeenCalledWith(["10"], {
         create: true,
-        supraKey: "S",
       });
       // 首顶点经 amend 流入 amend 流；顶点拖拽替换仍走 replaceListItem 直调
       expect(boardApi.amendMol).toHaveBeenCalledWith("demo/mol-1", {

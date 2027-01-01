@@ -20,6 +20,7 @@ import { DEFAULT_CHUNK_SIZE } from "../../../kernel/board/board-core.js";
 import { joinPath } from "../../../kernel/utils/path.js";
 import { Logger } from "../../../kernel/utils/log/logger.js";
 import { logBus } from "../../../kernel/utils/log/log-bus.js";
+import { LocalUndoGroupManager } from "../../history/local-undo-group-manager.js";
 
 /**
  * Board 日志
@@ -144,6 +145,12 @@ class Board {
   #molSeq;
 
   /**
+   * 本地撤销分组管理器
+   * @type {LocalUndoGroupManager}
+   */
+  #undoGroupManager;
+
+  /**
    * @param {{
    *   width?: number,
    *   height?: number,
@@ -182,6 +189,7 @@ class Board {
     this.#idPool = new IncrementalIdPool(options.idSource ?? "");
     this.#molSource = options.idSource ?? "";
     this.#molSeq = 0;
+    this.#undoGroupManager = new LocalUndoGroupManager();
     this.viewports = new Map();
     this.signalsEventBus = new EventBus();
     this.devicesDAG = new DevicesDAG({
@@ -252,6 +260,23 @@ class Board {
   }
 
   /**
+   * 本地撤销分组管理器
+   * @type {LocalUndoGroupManager}
+   */
+  get undoGroupManager() {
+    return this.#undoGroupManager;
+  }
+
+  /**
+   * 按本地撤销分组策略执行撤销
+   * @param {string|{targetOperationIds?: string[], targetMolIds?: string[]}} [target] - 显式撤销目标
+   * @returns {Promise<Object>} 撤销结果
+   */
+  async undo(target) {
+    return this.#undoGroupManager.undo(this.#boardApi, target);
+  }
+
+  /**
    * 预分配一个增量式分子 id（供工具在 Worker 模式下 0-RTT 发起 beginMol + amendMol）
    * @returns {string | null} 分子 id；未配置有效 source 时返回 null（回退内核异步分配）
    */
@@ -261,6 +286,17 @@ class Board {
     }
     this.#molSeq += 1;
     return makeMoleculeId(this.#molSource, this.#molSeq);
+  }
+
+  /**
+   * 单调推进前端已观测到的内核分子序号，避免预分配 id 与内核自增冲突
+   * @param {number} seq - 内核当前 molSeq
+   * @returns {void}
+   */
+  observeMolSeq(seq) {
+    if (Number.isInteger(seq) && seq > this.#molSeq) {
+      this.#molSeq = seq;
+    }
   }
 
   /**
@@ -316,6 +352,7 @@ class Board {
         errors,
       );
     });
+    boardApi.onMolSeq((seq) => this.observeMolSeq(seq));
 
     // worker 内驱动的文件操作经主线程转发到 Tauri invoke
     this.#detachIoForwarder = attachIoInvokeForwarder(worker);

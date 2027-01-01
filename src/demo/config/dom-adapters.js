@@ -220,7 +220,11 @@ function attachKeyboardAdapter(viewport, board, demoLog, tools, options = {}) {
     if (!api) return true;
     const isRedo = event.code === "KeyY" || event.shiftKey;
     demoLog.logKeyInput(isRedo ? "重做" : "撤销");
-    const pending = isRedo ? api.redo() : api.undo();
+    const pending = isRedo
+      ? api.redo()
+      : typeof board.undo === "function"
+        ? board.undo()
+        : api.undo();
     Promise.resolve(pending)
       .then((result) => {
         notifyHitChanged({
@@ -425,7 +429,12 @@ function attachHistoryAdapter(board, viewport) {
   const invoke = (method) => {
     const api = board.getBoardApi();
     if (!api) return;
-    const pending = method === "redo" ? api.redo() : api.undo();
+    const pending =
+      method === "redo"
+        ? api.redo()
+        : typeof board.undo === "function"
+          ? board.undo()
+          : api.undo();
     Promise.resolve(pending)
       .catch((error) => {
         console.error(`[whiteboard] ${method} failed:`, error);
@@ -779,10 +788,40 @@ function attachSelectionPanelAdapter(board, viewport, clipboard) {
   });
 
   bindClick(deselectBtn, async () => {
+    const vpId = viewport.viewportId;
+    const targets = [
+      `/${vpId}/workflows/${DEMO_WORKFLOW_NAMES.SECONDARY_CHOOSER}`,
+      `/${vpId}/workflows/${DEMO_WORKFLOW_NAMES.TOOL_SWITCHER}`,
+    ];
+    for (const to of targets) {
+      board.signalsEventBus.emit("input", {
+        to,
+        signals: [{ type: SIGNAL_TYPES.CANCEL, context: {} }],
+      });
+    }
     const api = board.getBoardApi();
-    if (!api || selectedIds.length === 0) return;
-    await Promise.resolve(api.discardActiveObjects(selectedIds));
-    broadcastHitChanged(board, viewport.viewportId);
+    if (!api) return;
+    let remainingIds = [];
+    try {
+      remainingIds =
+        typeof api.queryActiveObjectIds === "function"
+          ? await Promise.resolve(api.queryActiveObjectIds())
+          : collectLocalSelectedIds(await Promise.resolve(api.queryChoices()));
+    } catch {
+      remainingIds = [];
+    }
+    if (Array.isArray(remainingIds) && remainingIds.length > 0) {
+      const molId =
+        typeof board.allocateMolId === "function"
+          ? board.allocateMolId()
+          : null;
+      await Promise.resolve(
+        molId
+          ? api.discardActiveObjects(remainingIds, { molId })
+          : api.discardActiveObjects(remainingIds),
+      );
+      broadcastHitChanged(board, viewport.viewportId);
+    }
   });
 
   const emitFlip = (axis) => {

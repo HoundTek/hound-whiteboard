@@ -210,9 +210,7 @@ describe("HandoffWrapperTool", () => {
     // success → 提交并切回 first
     dispatchToHandoff(dag, [{ type: "success", context: {} }]);
 
-    expect(boardApi.commitObjects).toHaveBeenCalledWith([object.id], {
-      supraKey: expect.any(String),
-    });
+    expect(boardApi.commitObjects).toHaveBeenCalledWith([object.id], undefined);
     expect(object.position).toEqual(new Vector(8, 6));
     expect(wrapper.getDebugInfo().phase).toBe("first");
     expect(dag.getNodeState("/viewport/handoff")).toMatchObject({
@@ -251,9 +249,7 @@ describe("HandoffWrapperTool", () => {
     // cancel 手势回滚几何
     expect(object.position).toEqual(new Vector(5, 5));
     // wrapper 显式丢弃 second 持有的活动对象（对齐旧 completeOnCancel 语义）
-    expect(boardApi.discardActiveObjects).toHaveBeenCalledWith([object.id], {
-      supraKey: expect.any(String),
-    });
+    expect(boardApi.discardActiveObjects).toHaveBeenCalledWith([object.id]);
     expect(wrapper.getDebugInfo().phase).toBe("first");
     expect(dag.getNodeState("/viewport/handoff")).toMatchObject({
       phase: "first",
@@ -314,7 +310,7 @@ describe("HandoffWrapperTool", () => {
     expect(modifier._handoffObjects).toEqual([selectedSummary]);
   });
 
-  test("会话超分子不闭合不重开：key 全程不变，second 完成时才闭合", () => {
+  test("会话本地撤销分组不闭合不重开：key 全程不变，second 完成时才闭合", () => {
     const object = { id: "7", position: new Vector(5, 5) };
     const first = createMockCreator();
     first._entry = object;
@@ -323,19 +319,22 @@ describe("HandoffWrapperTool", () => {
     });
     const wrapper = new HandoffWrapperTool({ first, second });
 
-    const { services, board, boardApi } = createCreatorServices("7");
+    const { services, board } = createCreatorServices("7");
     board.activeObjectManager.activeObjectIndex.set(object.id, object);
-    const supraCalls = [];
-    boardApi.beginSupra = jest.fn((key) => supraCalls.push(["begin", key]));
-    boardApi.endSupra = jest.fn((key) => supraCalls.push(["end", key]));
-    boardApi.abortSupra = jest.fn((key) => supraCalls.push(["abort", key]));
+    const groupCalls = [];
+    services.undoGroupManager = {
+      beginGroup: jest.fn((key) => groupCalls.push(["begin", key])),
+      recordMol: jest.fn((key, molId) => groupCalls.push(["record", key, molId])),
+      endGroup: jest.fn((key) => groupCalls.push(["end", key])),
+      abortGroup: jest.fn((key) => groupCalls.push(["abort", key])),
+    };
     const { dag } = mountHandoff(wrapper, services);
 
-    // first 完成 → 切到 second；会话超分子不闭合、不重开（撤销 b874e04 会话分割）
+    // first 完成 → 切到 second；本地分组不闭合、不重开
     dispatchToHandoff(dag, [{ type: "position", context: {} }]);
     expect(wrapper.getDebugInfo().phase).toBe("second");
-    expect(supraCalls).toHaveLength(1);
-    expect(supraCalls[0][0]).toBe("begin");
+    expect(groupCalls).toHaveLength(1);
+    expect(groupCalls[0][0]).toBe("begin");
 
     // second 手势 + success → 提交并切回 first
     dispatchToHandoff(dag, [
@@ -347,10 +346,37 @@ describe("HandoffWrapperTool", () => {
     dispatchToHandoff(dag, [{ type: "success", context: {} }]);
 
     expect(wrapper.getDebugInfo().phase).toBe("first");
-    // second 完成时才闭合会话超分子，且 key 与开启时相同
-    expect(supraCalls).toHaveLength(2);
-    expect(supraCalls[1][0]).toBe("end");
-    expect(supraCalls[1][1]).toBe(supraCalls[0][1]);
+    expect(groupCalls).toHaveLength(2);
+    expect(groupCalls[1][0]).toBe("end");
+    expect(groupCalls[1][1]).toBe(groupCalls[0][1]);
+  });
+
+  test("second 阶段收到 cancel 时先中止本地撤销分组再 discard，保证 discard 独立可撤", () => {
+    const object = { id: "8", position: new Vector(5, 5) };
+    const first = createMockCreator();
+    first._entry = object;
+    const second = new CommonObjectModifierTool({
+      processor: new DragGestureProcessor(),
+    });
+    const wrapper = new HandoffWrapperTool({ first, second });
+
+    const { services, board, boardApi } = createCreatorServices("8");
+    board.activeObjectManager.activeObjectIndex.set(object.id, object);
+    const events = [];
+    services.undoGroupManager = {
+      beginGroup: jest.fn((key) => events.push(["begin", key])),
+      recordMol: jest.fn((key, molId) => events.push(["record", key, molId])),
+      endGroup: jest.fn((key) => events.push(["end", key])),
+      abortGroup: jest.fn((key) => events.push(["abort", key])),
+    };
+    boardApi.discardActiveObjects = jest.fn(() => events.push(["discard"]));
+    const { dag } = mountHandoff(wrapper, services);
+
+    dispatchToHandoff(dag, [{ type: "position", context: {} }]);
+    dispatchToHandoff(dag, [{ type: "cancel", context: {} }]);
+
+    expect(events.map((e) => e[0])).toEqual(["begin", "abort", "discard"]);
+    expect(wrapper.getDebugInfo().phase).toBe("first");
   });
 
   test("endAction 传播到当前相位工具并完成其动作", () => {
@@ -436,7 +462,7 @@ describe("HandoffWrapperTool", () => {
     expect(dag.getNodeState("/viewport/handoff").objects).toBeUndefined();
   });
 
-  test("undo 命中 choose：会话终止，wrapper 复位相位并清理会话超分子（真实内核）", async () => {
+  test("显式 undo 命中 choose：会话终止，wrapper 复位相位并清理本地分组（真实内核）", async () => {
     const { BoardApi } = await import("../../../../../kernel/api/board-api.js");
     const { BoardCore } =
       await import("../../../../../kernel/board/board-core.js");
@@ -444,6 +470,8 @@ describe("HandoffWrapperTool", () => {
       await import("../../../../../kernel/board/aom-render-hooks.js");
     const { createDefaultPersistenceAdapter } =
       await import("../../../../../kernel/board/persistence-adapter.js");
+    const { LocalUndoGroupManager } =
+      await import("../../../../history/local-undo-group-manager.js");
     const boardCore = new BoardCore({
       width: 800,
       height: 600,
@@ -452,6 +480,7 @@ describe("HandoffWrapperTool", () => {
       persistenceAdapter: createDefaultPersistenceAdapter(),
     });
     const api = new BoardApi(boardCore);
+    const undoGroupManager = new LocalUndoGroupManager();
 
     // 画 X 并提交（左键笔画）
     api.createObject("StrokeObject", {
@@ -476,12 +505,16 @@ describe("HandoffWrapperTool", () => {
       second: modifier,
     });
     const { dag } = mountHandoff(wrapper, {
-      board: boardCore,
+      board: {
+        ...boardCore,
+        allocateMolId: () => api.allocateMolId(),
+        undoGroupManager,
+      },
       boardApi: api,
+      undoGroupManager,
       viewport: { requestViewportUiRender: jest.fn() },
     });
 
-    // 右键框选：会话超分子开启，choose 即时物化挂入（不闭合不重开）
     dispatchToHandoff(dag, [
       { type: "position", context: { value: { x: -5, y: -5 } } },
     ]);
@@ -492,18 +525,16 @@ describe("HandoffWrapperTool", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(wrapper.getDebugInfo().phase).toBe("second");
+    expect(undoGroupManager.hasOpenGroup()).toBe(true);
     const choose = boardCore.operationLog
       .toArray()
       .find((r) => r.type === "choose-object");
-    expect(choose.supraId).not.toBeNull();
+    expect(choose).toBeDefined();
 
-    // Ctrl+Z：未闭合超分子内命中 choose（非更早的 add）
-    const result = api.undo();
-    const record = boardCore.operationLog.get(result.targetNodeId);
-    expect(record.type).toBe("choose-object");
+    // 显式撤销 choose 记录
+    const result = api.undo(choose.id);
     expect(api.queryObjects(["demo/1"])[0].isActive).toBe(false);
 
-    // hit:changed → modifier 检测失效 → completeAction → wrapper 复位相位并清理会话
     dispatchToHandoff(dag, [
       {
         type: "hit:changed",
@@ -513,66 +544,18 @@ describe("HandoffWrapperTool", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(wrapper.getDebugInfo().phase).toBe("first");
-    // 会话超分子已清理：成员在已撤销分支，endSupra 纯清理不产生 close-supra 记录
-    expect(
-      boardCore.operationLog.toArray().some((r) => r.type === "close-supra"),
-    ).toBe(false);
-    // 对象留在板上（撤销的是选择而非创建）
+    expect(undoGroupManager.hasOpenGroup()).toBe(false);
     expect(boardCore.getObjectById("demo/1")).not.toBeNull();
   });
 
-  test("会话未闭合时撤销落到 choose（撤销粒度缺陷的内核修复）", async () => {
-    const { BoardApi } = await import("../../../../../kernel/api/board-api.js");
-    const { BoardCore } =
-      await import("../../../../../kernel/board/board-core.js");
-    const { createDefaultAomRenderHooks } =
-      await import("../../../../../kernel/board/aom-render-hooks.js");
-    const { createDefaultPersistenceAdapter } =
-      await import("../../../../../kernel/board/persistence-adapter.js");
-    const boardCore = new BoardCore({
-      width: 800,
-      height: 600,
-      source: "demo",
-      aomRenderHooks: createDefaultAomRenderHooks(),
-      persistenceAdapter: createDefaultPersistenceAdapter(),
-    });
-    const api = new BoardApi(boardCore);
-
-    api.createObject("StrokeObject", {
-      id: "demo/1",
-      position: { x: 0, y: 0 },
-      property: { width: 2 },
-      data: {
-        points: [
-          { x: 0, y: 0 },
-          { x: 10, y: 0 },
-        ],
-      },
-    });
-    await api.commitObjects(["demo/1"]);
-
-    // 三级容器模型：choose 即时物化（不再是草稿），未闭合会话内 undo 命中 choose 而非误撤创建
-    api.beginSupra("handoff/1");
-    await api.addActiveObjects(["demo/1"], { supraKey: "handoff/1" });
-
-    const result = api.undo();
-    const record = boardCore.operationLog.get(result.targetNodeId);
-    expect(record.type).toBe("choose-object");
-
-    // choose 已撤（成员在已撤销分支），abortSupra 退化为纯句柄清理
-    api.abortSupra("handoff/1");
-    expect(
-      boardCore.operationLog.toArray().filter((r) => r.type === "undo"),
-    ).toHaveLength(1);
-  });
-
-  test("空闲 first 相位收到控制/广播信号时不开启悬挂会话超分子", () => {
+  test("空闲 first 相位收到控制/广播信号时不开启本地撤销分组", () => {
     const first = new CollectingTool();
     const second = new CollectingTool();
     const wrapper = new HandoffWrapperTool({ first, second });
-    const beginSupra = jest.fn();
+    const beginGroup = jest.fn();
     const { dag } = mountHandoff(wrapper, {
-      boardApi: { beginSupra, endSupra: jest.fn() },
+      boardApi: {},
+      undoGroupManager: { beginGroup, endGroup: jest.fn(), abortGroup: jest.fn() },
     });
 
     for (const signal of [
@@ -586,11 +569,119 @@ describe("HandoffWrapperTool", () => {
     ]) {
       dispatchToHandoff(dag, [signal]);
     }
-    expect(beginSupra).not.toHaveBeenCalled();
+    expect(beginGroup).not.toHaveBeenCalled();
 
     dispatchToHandoff(dag, [
       { type: "position", context: { value: { x: 10, y: 20 } } },
     ]);
-    expect(beginSupra).toHaveBeenCalledTimes(1);
+    expect(beginGroup).toHaveBeenCalledTimes(1);
+  });
+
+  test("多选修改后 cancel 放弃，撤销可找回修改并重新接管进入 second 相位；二次 cancel 回选择前", async () => {
+    const { BoardApi } = await import("../../../../../kernel/api/board-api.js");
+    const { BoardCore } =
+      await import("../../../../../kernel/board/board-core.js");
+    const { createDefaultAomRenderHooks } =
+      await import("../../../../../kernel/board/aom-render-hooks.js");
+    const { createDefaultPersistenceAdapter } =
+      await import("../../../../../kernel/board/persistence-adapter.js");
+    const { LocalUndoGroupManager } =
+      await import("../../../../history/local-undo-group-manager.js");
+
+    const boardCore = new BoardCore({
+      width: 800,
+      height: 600,
+      source: "demo",
+      aomRenderHooks: createDefaultAomRenderHooks(),
+      persistenceAdapter: createDefaultPersistenceAdapter(),
+    });
+    const api = new BoardApi(boardCore);
+    const undoGroupManager = new LocalUndoGroupManager();
+    let molSeq = 0;
+    const board = {
+      allocateMolId: () => {
+        molSeq += 1;
+        return `demo/mol-${molSeq}`;
+      },
+      undoGroupManager,
+    };
+
+    // 创建两条静态笔画
+    api.createObject("StrokeObject", {
+      id: "demo/1",
+      position: { x: 0, y: 0 },
+      property: { width: 2 },
+      data: { points: [{ x: 10, y: 10 }, { x: 10, y: 50 }] },
+    });
+    api.createObject("StrokeObject", {
+      id: "demo/2",
+      position: { x: 0, y: 0 },
+      property: { width: 2 },
+      data: { points: [{ x: 0, y: 30 }, { x: 40, y: 30 }] },
+    });
+    await api.commitObjects(["demo/1", "demo/2"]);
+    // 对齐前端预分配序号（模拟 enableWorkerMode 初始续种）
+    molSeq = boardCore.hitCommitter.molSeq;
+
+    const chooser = new RectangleObjectChooserTool();
+    const modifier = new CommonObjectModifierTool({
+      processor: new DragGestureProcessor(),
+    });
+    const wrapper = new HandoffWrapperTool({ first: chooser, second: modifier });
+    const { dag } = mountHandoff(wrapper, {
+      board,
+      boardApi: api,
+      undoGroupManager,
+      viewport: { requestViewportUiRender: jest.fn() },
+    });
+
+    // 框选两条笔画
+    dispatchToHandoff(dag, [{ type: "position", context: { value: { x: -5, y: -5 } } }]);
+    dispatchToHandoff(dag, [
+      { type: "position", context: { value: { x: 60, y: 60 } } },
+      { type: "end", context: {} },
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wrapper.getDebugInfo().phase).toBe("second");
+
+    // 拖拽移动 (+30, +20)
+    dispatchToHandoff(dag, [{ type: "position", context: { value: { x: 20, y: 30 } } }]);
+    dispatchToHandoff(dag, [
+      { type: "position", context: { value: { x: 50, y: 50 } } },
+      { type: "end", context: {} },
+    ]);
+    expect(api.queryObject("demo/1").position).toEqual({ x: 30, y: 20 });
+    expect(api.queryObject("demo/2").position).toEqual({ x: 30, y: 20 });
+
+    // 发送 cancel（Esc / 侧栏取消选择）
+    dispatchToHandoff(dag, [{ type: "cancel", context: {} }]);
+    expect(wrapper.getDebugInfo().phase).toBe("first");
+    expect(api.queryObject("demo/1").position).toEqual({ x: 0, y: 0 });
+    expect(api.queryObject("demo/2").position).toEqual({ x: 0, y: 0 });
+    expect(boardCore.activeObjectManager.isActive("demo/1")).toBe(false);
+
+    // 紧接着撤销：应撤销 discard 并找回修改
+    const undone = await undoGroupManager.undo(api);
+    expect(undone.undone).toBe(true);
+    expect(api.queryObject("demo/1").position).toEqual({ x: 30, y: 20 });
+    expect(api.queryObject("demo/2").position).toEqual({ x: 30, y: 20 });
+    expect(boardCore.activeObjectManager.isActive("demo/1")).toBe(true);
+    expect(boardCore.activeObjectManager.isActive("demo/2")).toBe(true);
+
+    // 广播 hit:changed：wrapper 重新接管被恢复的选中对象回到 second 相位
+    dispatchToHandoff(dag, [{ type: "hit:changed", context: { forcedEndMolIds: [] } }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wrapper.getDebugInfo().phase).toBe("second");
+    expect(modifier._overlayModifiedObjects.map((o) => String(o.id)).sort()).toEqual([
+      "demo/1",
+      "demo/2",
+    ]);
+
+    // 再次 cancel：应回到最初选前 (0, 0) 而非 (30, 20)
+    dispatchToHandoff(dag, [{ type: "cancel", context: {} }]);
+    expect(wrapper.getDebugInfo().phase).toBe("first");
+    expect(api.queryObject("demo/1").position).toEqual({ x: 0, y: 0 });
+    expect(api.queryObject("demo/2").position).toEqual({ x: 0, y: 0 });
+    expect(boardCore.activeObjectManager.isActive("demo/1")).toBe(false);
   });
 });

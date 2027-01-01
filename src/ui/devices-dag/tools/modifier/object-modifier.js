@@ -523,9 +523,21 @@ class ObjectModifierTool extends GestureTool {
       return false;
     }
 
-    const commit = boardApi.commitObjects(objectIds, {
-      supraKey: context?.services?.supraKey,
-    });
+    const undoGroupKey = context?.services?.undoGroupKey;
+    const undoGroupManager =
+      context?.services?.undoGroupManager ??
+      context?.services?.board?.undoGroupManager;
+    const preallocatedMolId =
+      undoGroupKey && undoGroupManager
+        ? (context?.services?.board?.allocateMolId?.() ?? null)
+        : null;
+    if (preallocatedMolId) {
+      undoGroupManager.recordMol(undoGroupKey, preallocatedMolId);
+    }
+    const commit = boardApi.commitObjects(
+      objectIds,
+      preallocatedMolId ? { molId: preallocatedMolId } : undefined,
+    );
     // 提交为 fire-and-forget：失败不能成为未处理拒绝，工具状态仍按提交完成清理
     if (commit instanceof Promise) {
       commit.catch((error) => {
@@ -585,15 +597,36 @@ class ObjectModifierTool extends GestureTool {
     const objectIds = this.resolveObjectIds(context, normalizedObjects);
 
     if (boardApi && objectIds.length > 0) {
-      boardApi.discardActiveObjects(objectIds, {
-        supraKey: context?.services?.supraKey,
-      });
+      const molId = context?.services?.board?.allocateMolId?.() ?? null;
+      if (molId) {
+        boardApi.discardActiveObjects(objectIds, { molId });
+      } else {
+        boardApi.discardActiveObjects(objectIds);
+      }
     }
 
     this._overlayModifiedObjects = [];
     this.clearContextObjects(context);
     this._pendingActionObjects = null;
     this._pendingActionObjectIds = null;
+  }
+
+  /**
+   * 在持有对象被外部操作移出活动层时静默退出动作
+   * @description 不分配分子 id、不登记本地撤销分组、不调用 commitObjects，
+   * 仅清理本地状态并携带 `{ stale: true }` 通知 wrapper 中止会话并复位相位。
+   * @param {import("../../dag-type.js").DevicesDAGHandlerContext} context - 设备图处理器上下文
+   * @returns {void}
+   * @protected
+   */
+  _exitStaleAction(context) {
+    this._overlayModifiedObjects = [];
+    this.clearContextObjects(context);
+    this._pendingActionObjects = null;
+    this._pendingActionObjectIds = null;
+    this.isActionActive = false;
+    this.clearOverlayState(context);
+    this._emit("action:complete", context, { stale: true });
   }
 
   /**
@@ -639,9 +672,7 @@ class ObjectModifierTool extends GestureTool {
     const objectIds = this.resolveObjectIds(context, normalizedObjects);
 
     if (boardApi && objectIds.length > 0) {
-      boardApi.discardActiveObjects(objectIds, {
-        supraKey: context?.services?.supraKey,
-      });
+      boardApi.discardActiveObjects(objectIds);
     }
 
     this._overlayModifiedObjects = [];
@@ -835,9 +866,11 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
     if (objectIds.length === 0) return;
     const preallocatedMolId =
       context?.services?.board?.allocateMolId?.() ?? null;
-    const beginOptions = {
-      supraKey: context?.services?.supraKey,
-    };
+    const undoGroupKey = context?.services?.undoGroupKey;
+    const undoGroupManager =
+      context?.services?.undoGroupManager ??
+      context?.services?.board?.undoGroupManager;
+    const beginOptions = {};
     if (typeof preallocatedMolId === "string" && preallocatedMolId !== "") {
       beginOptions.molId = preallocatedMolId;
     }
@@ -846,6 +879,14 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
       allocated = boardApi.beginMol(objectIds, beginOptions);
     } catch {
       return;
+    }
+    if (
+      undoGroupKey &&
+      undoGroupManager &&
+      typeof preallocatedMolId === "string" &&
+      preallocatedMolId !== ""
+    ) {
+      undoGroupManager.recordMol(undoGroupKey, preallocatedMolId);
     }
     this._molBeginPositions = new Map(
       objects.map((obj) => [
@@ -879,6 +920,14 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
       return;
     }
     this._molId = allocated;
+    if (
+      undoGroupKey &&
+      undoGroupManager &&
+      typeof allocated === "string" &&
+      allocated !== ""
+    ) {
+      undoGroupManager.recordMol(undoGroupKey, allocated);
+    }
   }
 
   /**
@@ -905,6 +954,13 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
       return;
     }
     this._molId = molId;
+    const undoGroupKey = pending.context?.services?.undoGroupKey;
+    const undoGroupManager =
+      pending.context?.services?.undoGroupManager ??
+      pending.context?.services?.board?.undoGroupManager;
+    if (undoGroupKey && undoGroupManager) {
+      undoGroupManager.recordMol(undoGroupKey, molId);
+    }
     const patches = {};
     for (const obj of pending.objects) {
       const objectId = this.resolveObjectId(obj);
@@ -962,6 +1018,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
           const summary = byId.get(String(this.resolveObjectId(obj)));
           this.#applySummaryToEntry(obj, summary);
         }
+        this.processor?.syncExternalState?.(this, objects);
         this.requestUiOverlayRefresh(context);
       })
       .catch(() => {});
@@ -1117,6 +1174,7 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
       const summary = byId.get(String(this.resolveObjectId(obj)));
       this.#applySummaryToEntry(obj, summary);
     }
+    this.processor?.syncExternalState?.(this, held);
     this.requestUiOverlayRefresh(context);
   }
 
@@ -1170,9 +1228,8 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
             this.discardAction(context);
             return;
           }
-          // 无手势：结束动作让 wrapper 复位相位（再次框选才能生效）
-          // 对已失效对象 commitObjects 为幂等空操作，无副作用
-          this.completeAction(context);
+          // 无手势：静默退出动作让 wrapper 中止分组并复位相位（不触发 commitObjects）
+          this._exitStaleAction(context);
           return;
         }
         if (forcedHit) {
@@ -1252,8 +1309,8 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
    * 处理 delete 信号：删除当前持有的对象
    * @description
    * 手势进行中先 abort 在途分子（丢弃 amend 流，内核实例还原后随即被删，
-   * 无需回写本地条目），再经 `boardApi.deleteObjects` 永久删除持有对象——
-   * 删除记录随 supraKey 进入 wrapper 的会话分子，撤销以整个选择会话为单位。
+   * 无需回写本地条目），再经 `boardApi.deleteObjects` 永久删除持有对象。
+   * 若处于本地撤销分组会话中，删除批次 molId 会登记进当前分组。
    * 删除后调用 `completeAction`：对已 discard 的对象 commitObjects 为幂等空操作，
    * 由它负责清空 `_overlayModifiedObjects`、刷新 overlay，并经 `afterAction`
    * 发出 action:complete 让 handoff wrapper 复位相位。
@@ -1283,9 +1340,21 @@ class GestureBasedObjectModifierTool extends ObjectModifierTool {
       this.processor.reset();
     }
 
-    boardApi.deleteObjects(objectIds, {
-      supraKey: context?.services?.supraKey,
-    });
+    const undoGroupKey = context?.services?.undoGroupKey;
+    const undoGroupManager =
+      context?.services?.undoGroupManager ??
+      context?.services?.board?.undoGroupManager;
+    const preallocatedMolId =
+      undoGroupKey && undoGroupManager
+        ? (context?.services?.board?.allocateMolId?.() ?? null)
+        : null;
+    if (preallocatedMolId) {
+      undoGroupManager.recordMol(undoGroupKey, preallocatedMolId);
+    }
+    boardApi.deleteObjects(
+      objectIds,
+      preallocatedMolId ? { molId: preallocatedMolId } : undefined,
+    );
     this.completeAction(context);
   }
 

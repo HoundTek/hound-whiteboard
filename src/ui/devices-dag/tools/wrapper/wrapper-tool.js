@@ -130,7 +130,7 @@ class WrapperTool extends Tool {
    * 声明向指定槽位派生的只读会话级服务（子类钩子）
    * @description
    * 默认返回 null（直接沿用父上下文 services，零拷贝）。
-   * 子类需要向槽位透传会话级上下文（如 handoff 的 `supraKey`）时覆写本钩子，
+   * 子类需要向槽位透传会话级上下文（如 handoff 的 `undoGroupKey`）时覆写本钩子，
    * 避免手写 `{ ...parentContext, services: ... }` 破坏父上下文原型链。
    * @param {string} scopeId - 槽位标识
    * @param {import("../../dag-type.js").DevicesDAGHandlerContext} [parentContext={}] - 父级处理器上下文

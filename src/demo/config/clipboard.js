@@ -1,6 +1,6 @@
 /**
  * @file demo 对象剪贴板（复制 / 粘贴 / 复制一份）
- * @description 封装选中对象的快照复制与偏移粘贴，支持在单一超分子内批量提交以便一步撤销。
+ * @description 封装选中对象的快照复制与偏移粘贴，支持在单一 molId 批次内提交以便一步撤销。
  * @module demo/config/clipboard
  * @author Zhou Chenyu
  */
@@ -49,13 +49,6 @@ class BoardClipboard {
    * @private
    */
   #pasteCount = 0;
-
-  /**
-   * 超分子序号计数器
-   * @type {number}
-   * @private
-   */
-  #supraSeq = 0;
 
   /**
    * 当前剪贴板中的对象数量
@@ -123,36 +116,38 @@ class BoardClipboard {
     }
 
     if (allocateId) {
-      const supraKey = `clipboard-paste-${Date.now().toString(36)}-${++this.#supraSeq}`;
-      await Promise.resolve(boardApi.beginSupra(supraKey));
-      try {
-        for (const item of this.#items) {
-          const id = allocateId();
-          const basePos = item.position ?? { x: 0, y: 0 };
-          await Promise.resolve(
-            boardApi.createObject(item.type, {
-              id,
-              position: { x: basePos.x + offset, y: basePos.y + offset },
-              transform: item.transform ? cloneJson(item.transform) : undefined,
-              property: item.property ? cloneJson(item.property) : {},
-              data: item.data ? cloneJson(item.data) : {},
-            }),
-          );
-          createdIds.push(id);
-        }
-        await boardApi.commitObjects(createdIds, { supraKey });
-      } finally {
-        await Promise.resolve(boardApi.endSupra(supraKey));
+      for (const item of this.#items) {
+        const id = allocateId();
+        const basePos = item.position ?? { x: 0, y: 0 };
+        await Promise.resolve(
+          boardApi.createObject(item.type, {
+            id,
+            position: { x: basePos.x + offset, y: basePos.y + offset },
+            transform: item.transform ? cloneJson(item.transform) : undefined,
+            property: item.property ? cloneJson(item.property) : {},
+            data: item.data ? cloneJson(item.data) : {},
+          }),
+        );
+        createdIds.push(id);
       }
+      await boardApi.commitObjects(createdIds);
     } else {
+      const molId =
+        typeof boardApi.allocateMolId === "function"
+          ? await Promise.resolve(boardApi.allocateMolId())
+          : undefined;
       for (const item of this.#items) {
         const basePos = item.position ?? { x: 0, y: 0 };
-        const id = await boardApi.addObject(item.type, {
-          position: { x: basePos.x + offset, y: basePos.y + offset },
-          transform: item.transform ? cloneJson(item.transform) : undefined,
-          property: item.property ? cloneJson(item.property) : {},
-          data: item.data ? cloneJson(item.data) : {},
-        });
+        const id = await boardApi.addObject(
+          item.type,
+          {
+            position: { x: basePos.x + offset, y: basePos.y + offset },
+            transform: item.transform ? cloneJson(item.transform) : undefined,
+            property: item.property ? cloneJson(item.property) : {},
+            data: item.data ? cloneJson(item.data) : {},
+          },
+          molId ? { molId } : undefined,
+        );
         createdIds.push(id);
       }
     }

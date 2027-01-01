@@ -708,9 +708,12 @@ class ObjectCreatorTool extends GestureTool {
 
     const preallocatedMolId =
       context?.services?.board?.allocateMolId?.() ?? null;
+    const undoGroupKey = context?.services?.undoGroupKey;
+    const undoGroupManager =
+      context?.services?.undoGroupManager ??
+      context?.services?.board?.undoGroupManager;
     const beginOptions = {
       create: true,
-      supraKey: context?.services?.supraKey,
     };
     if (typeof preallocatedMolId === "string" && preallocatedMolId !== "") {
       beginOptions.molId = preallocatedMolId;
@@ -720,8 +723,15 @@ class ObjectCreatorTool extends GestureTool {
     try {
       allocated = boardApi.beginMol([this.objectId], beginOptions);
     } catch {
-      // 同步抛错（如超分子未开启）：回退旧直调路径
       return;
+    }
+    if (
+      undoGroupKey &&
+      undoGroupManager &&
+      typeof preallocatedMolId === "string" &&
+      preallocatedMolId !== ""
+    ) {
+      undoGroupManager.recordMol(undoGroupKey, preallocatedMolId);
     }
 
     if (typeof allocated?.then === "function") {
@@ -762,6 +772,9 @@ class ObjectCreatorTool extends GestureTool {
 
     if (typeof allocated === "string" && allocated !== "") {
       this._molId = allocated;
+      if (undoGroupKey && undoGroupManager) {
+        undoGroupManager.recordMol(undoGroupKey, allocated);
+      }
     }
   }
 
@@ -792,6 +805,13 @@ class ObjectCreatorTool extends GestureTool {
       // 挂起期间无 amend 到达内核，abort 直接移除暂存对象（缓冲无需补发）
       boardApi?.abortMol?.(molId);
       return;
+    }
+    const undoGroupKey = pending.context?.services?.undoGroupKey;
+    const undoGroupManager =
+      pending.context?.services?.undoGroupManager ??
+      pending.context?.services?.board?.undoGroupManager;
+    if (undoGroupKey && undoGroupManager) {
+      undoGroupManager.recordMol(undoGroupKey, molId);
     }
     if (pending.closing === "end") {
       // 已闭合的挂起分子不得覆盖可能已开始的新手势 _molId

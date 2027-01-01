@@ -61,7 +61,7 @@ describe("ObjectChooserTool", () => {
       deviceContext,
     );
 
-    expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["1"], { supraKey: undefined });
+    expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["1"], undefined);
     expect(stateAccess.getState().objects).toEqual([chosenObject]);
     expect(stateAccess.getState()).toEqual({
       objects: [chosenObject],
@@ -103,9 +103,7 @@ describe("ObjectChooserTool", () => {
     expect(processResult).toBeUndefined();
     await completed;
 
-    expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["1", "2"], {
-      supraKey: undefined,
-    });
+    expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["1", "2"], undefined);
     expect(tool._selectedObjects).toEqual([acceptedObject]);
     expect(tool._overlaySelectedObjects).toEqual([acceptedObject]);
     expect(afterChoose).toHaveBeenCalledWith([acceptedObject]);
@@ -134,7 +132,7 @@ describe("ObjectChooserTool", () => {
 
     tool.umount(deviceContext);
 
-    expect(boardApi.discardActiveObjects).toHaveBeenCalledWith(["4"], { supraKey: undefined });
+    expect(boardApi.discardActiveObjects).toHaveBeenCalledWith(["4"]);
     expect(tool._selectedObjects).toEqual([]);
     expect(stateAccess.getState().objects).toBeUndefined();
     expect(stateAccess.getState()).toEqual({});
@@ -172,7 +170,7 @@ describe("ObjectChooserTool", () => {
       deviceContext,
     );
 
-    expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["31"], { supraKey: undefined });
+    expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["31"], undefined);
     expect(stateAccess.getState().objects).toEqual([
       {
         id: "31",
@@ -227,7 +225,7 @@ describe("ObjectChooserTool", () => {
       deviceContext,
     );
 
-    expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["32"], { supraKey: undefined });
+    expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["32"], undefined);
     expect(stateAccess.getState().objects).toEqual([rpcSummary]);
     expect(deviceContext.services.board.getObjectById).not.toHaveBeenCalled();
     expect(stateAccess.getState()).toEqual({ objects: [rpcSummary] });
@@ -253,7 +251,7 @@ describe("ObjectChooserTool", () => {
     tool.replaceSelection(deviceContext, [chosenObject]);
     tool.umount(deviceContext);
 
-    expect(discardActiveObjects).toHaveBeenCalledWith(["41"], { supraKey: undefined });
+    expect(discardActiveObjects).toHaveBeenCalledWith(["41"]);
     expect(tool._selectedObjects).toEqual([]);
     expect(stateAccess.getState().objects).toBeUndefined();
     expect(stateAccess.getState()).toEqual({});
@@ -617,13 +615,13 @@ describe("ObjectChooserTool", () => {
         deviceContext,
       );
 
-      expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["15"], { supraKey: undefined });
+      expect(boardApi.addActiveObjects).toHaveBeenCalledWith(["15"], undefined);
       expect(stateAccess.getState().objects).toEqual([chosenObject]);
 
       // cancel 应撤销已选中的对象
       tool.process({ signals: [{ type: "cancel" }] }, deviceContext);
 
-      expect(boardApi.discardActiveObjects).toHaveBeenCalledWith(["15"], { supraKey: undefined });
+      expect(boardApi.discardActiveObjects).toHaveBeenCalledWith(["15"]);
       expect(stateAccess.getState().objects).toBeUndefined();
       // nodeState 中 objects 应被清理
       expect(stateAccess.getState()).toEqual({});

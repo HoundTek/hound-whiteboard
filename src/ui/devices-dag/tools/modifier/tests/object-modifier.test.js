@@ -176,7 +176,7 @@ describe("ObjectModifierTool", () => {
         [object],
       );
 
-      expect(boardApi.commitObjects).toHaveBeenCalledWith(["10"], { supraKey: undefined });
+      expect(boardApi.commitObjects).toHaveBeenCalledWith(["10"], undefined);
       expect(actionComplete).toHaveBeenCalledTimes(1);
       expect(actionComplete).toHaveBeenCalledWith(
         expect.objectContaining({ path: "/test" }),
@@ -235,7 +235,7 @@ describe("ObjectModifierTool", () => {
       );
 
       // apply 正常执行
-      expect(boardApi.commitObjects).toHaveBeenCalledWith(["12"], { supraKey: undefined });
+      expect(boardApi.commitObjects).toHaveBeenCalledWith(["12"], undefined);
       // 但 unmount 不应被调用
       expect(unmount).not.toHaveBeenCalled();
     });
@@ -262,7 +262,7 @@ describe("ObjectModifierTool", () => {
         [object],
       );
 
-      expect(boardApi.commitObjects).toHaveBeenCalledWith(["13"], { supraKey: undefined });
+      expect(boardApi.commitObjects).toHaveBeenCalledWith(["13"], undefined);
       expect(unmount).toHaveBeenCalledWith("/test");
     });
 
@@ -293,16 +293,12 @@ describe("ObjectModifierTool", () => {
       };
 
       expect(tool.applyModifiedObjects(context, [object])).toBe(true);
-      expect(commitObjects).toHaveBeenCalledWith([object.id], {
-        supraKey: undefined,
-      });
+      expect(commitObjects).toHaveBeenCalledWith([object.id], undefined);
       expect(unmount).toHaveBeenCalledWith("/test");
 
       tool.receiveHandoffObjects([object], context);
       tool.umount(context);
-      expect(discardActiveObjects).toHaveBeenCalledWith([object.id], {
-        supraKey: undefined,
-      });
+      expect(discardActiveObjects).toHaveBeenCalledWith([object.id]);
       expect(tool._overlayModifiedObjects).toEqual([]);
     });
   });
@@ -479,7 +475,7 @@ describe("ObjectModifierTool", () => {
         boundingBox: { left: -20, top: -20, width: 40, height: 40 },
         renderPadding: 1.5,
       };
-      const context = { services: { boardApi, supraKey: "handoff/1" } };
+      const context = { services: { boardApi } };
       tool.receiveHandoffObjects([entry], context);
 
       // 首帧启动 pending beginMol 并修改全部维度
@@ -539,7 +535,7 @@ describe("ObjectModifierTool", () => {
         position: new Vector(10, 20),
         transform: { a: 1, b: 0, c: 0, d: 1 },
       };
-      const context = { services: { boardApi, supraKey: "handoff/7" } };
+      const context = { services: { boardApi } };
       tool.receiveHandoffObjects([entry], context);
 
       tool.process(
@@ -548,7 +544,7 @@ describe("ObjectModifierTool", () => {
       );
 
       expect(processor.flip).toHaveBeenCalledTimes(1);
-      expect(boardApi.beginMol).toHaveBeenCalledWith(["s/flip"], { supraKey: "handoff/7" });
+      expect(boardApi.beginMol).toHaveBeenCalledWith(["s/flip"], {});
       expect(boardApi.amendMol).toHaveBeenCalledWith("mol/flip-1", {
         "s/flip": { transform: { a: -1, b: 0, c: 0, d: 1 } },
       });
@@ -662,6 +658,104 @@ describe("ObjectModifierTool", () => {
       tool.receiveHandoffObjects([{ id: "s/c", position: new Vector(10, 10) }], context);
       tool.umount(context);
       expect(processor.reset).toHaveBeenCalledTimes(1);
+    });
+
+    test("hit:changed 同步活动多选对象后调用 processor.syncExternalState，使后续翻转不沿用旧组角度", async () => {
+      const processor = {
+        begin: jest.fn(),
+        update: jest.fn(),
+        complete: jest.fn(),
+        cancel: jest.fn(),
+        displace: jest.fn(),
+        reset: jest.fn(),
+        syncExternalState: jest.fn(),
+      };
+      const boardApi = {
+        queryObjects: jest.fn(async () => [
+          {
+            id: "s/a",
+            isActive: true,
+            position: { x: 0, y: 0 },
+            transform: { a: 1, b: 0, c: 0, d: 1 },
+          },
+          {
+            id: "s/b",
+            isActive: true,
+            position: { x: 100, y: 0 },
+            transform: { a: 1, b: 0, c: 0, d: 1 },
+          },
+        ]),
+      };
+      class TestGestureModifier extends GestureBasedObjectModifierTool {}
+      const tool = new TestGestureModifier({ processor });
+      const context = { services: { boardApi } };
+      tool.receiveHandoffObjects(
+        [
+          {
+            id: "s/a",
+            position: new Vector(10, 20),
+            transform: { a: 0.866, b: 0.5, c: -0.5, d: 0.866 },
+          },
+          {
+            id: "s/b",
+            position: new Vector(90, 40),
+            transform: { a: 0.866, b: 0.5, c: -0.5, d: 0.866 },
+          },
+        ],
+        context,
+      );
+
+      tool.process({ signals: [{ type: "hit:changed", context: {} }] }, context);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(processor.syncExternalState).toHaveBeenCalledTimes(1);
+      expect(processor.syncExternalState).toHaveBeenCalledWith(tool, tool._overlayModifiedObjects);
+    });
+
+    test("stale hit:changed 退出动作时不分配 molId、不调 commitObjects，并发出 stale 标记", async () => {
+      const processor = {
+        begin: jest.fn(),
+        update: jest.fn(),
+        complete: jest.fn(),
+        cancel: jest.fn(),
+        displace: jest.fn(),
+        reset: jest.fn(),
+      };
+      const boardApi = {
+        commitObjects: jest.fn(),
+        discardActiveObjects: jest.fn(),
+        queryObjects: jest.fn(async () => [{ id: "s/a", isActive: false }]),
+      };
+      const board = {
+        allocateMolId: jest.fn(() => "demo/mol-99"),
+      };
+      const undoGroupManager = {
+        recordMol: jest.fn(),
+      };
+      const completed = [];
+      class TestGestureModifier extends GestureBasedObjectModifierTool {}
+      const tool = new TestGestureModifier({ processor });
+      tool.on("action:complete", (_ctx, result) => completed.push(result));
+      const context = {
+        services: {
+          boardApi,
+          board,
+          undoGroupKey: "handoff/1",
+          undoGroupManager,
+        },
+      };
+      tool.receiveHandoffObjects([{ id: "s/a", position: new Vector(0, 0) }], context);
+
+      tool.process({ signals: [{ type: "hit:changed", context: {} }] }, context);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(board.allocateMolId).not.toHaveBeenCalled();
+      expect(undoGroupManager.recordMol).not.toHaveBeenCalled();
+      expect(boardApi.commitObjects).not.toHaveBeenCalled();
+      expect(completed).toEqual([{ stale: true }]);
+      expect(tool._overlayModifiedObjects).toEqual([]);
     });
   });
 });

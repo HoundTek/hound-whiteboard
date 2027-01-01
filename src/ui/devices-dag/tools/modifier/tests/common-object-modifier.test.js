@@ -237,7 +237,7 @@ describe("CommonObjectModifierTool", () => {
 
     expect(result).toBeUndefined();
     expect(object.position).toEqual(new Vector(8, 6));
-    expect(boardApi.commitObjects).toHaveBeenCalledWith(["7"], { supraKey: undefined });
+    expect(boardApi.commitObjects).toHaveBeenCalledWith(["7"], undefined);
     expect(mockDag.unmount).toHaveBeenCalledWith(
       "/viewport/mouse/primary/tool/tool",
     );
@@ -349,7 +349,7 @@ describe("CommonObjectModifierTool", () => {
       context,
     );
 
-    expect(commitSpy).toHaveBeenCalledWith(["501"], { supraKey: undefined });
+    expect(commitSpy).toHaveBeenCalledWith(["501"], undefined);
     expect(mockDag.unmount).toHaveBeenCalledWith(
       "/viewport/mouse/primary/tool/tool",
     );
@@ -1500,7 +1500,7 @@ describe("CommonObjectModifierTool", () => {
         { signals: [{ type: "success", context: {} }] },
         aomCtx(tool, object, { boardApi }),
       );
-      expect(boardApi.commitObjects).toHaveBeenCalledWith(["1"], { supraKey: undefined });
+      expect(boardApi.commitObjects).toHaveBeenCalledWith(["1"], undefined);
     });
 
     test("Worker mode 下 summary-like 对象应能基于 plain boundingBox 启动 modifier 手势", () => {
@@ -1569,11 +1569,9 @@ describe("CommonObjectModifierTool", () => {
       context,
     );
 
-    // 结束动作：提交（对失效对象幂等）并触发 action:complete（wrapper 据此复位相位）
-    expect(boardApi.commitObjects).toHaveBeenCalledWith(["1"], {
-      supraKey: undefined,
-    });
-    expect(completed).toHaveLength(1);
+    // 静默退出动作：不调用 commitObjects，发出 stale 标记让 wrapper 中止分组并复位相位
+    expect(boardApi.commitObjects).not.toHaveBeenCalled();
+    expect(completed).toEqual([{ stale: true }]);
     expect(tool._overlayModifiedObjects).toEqual([]);
   });
 
@@ -1624,14 +1622,14 @@ describe("CommonObjectModifierTool", () => {
       const tool = new CommonObjectModifierTool({
         processor: new DragGestureProcessor(),
       });
-      const context = aomCtx(tool, object, { boardApi, supraKey: "S" });
+      const context = aomCtx(tool, object, { boardApi });
 
       // 首帧：开启分子（begin+update 同帧，dx=0 的同值补丁同样入 amend 流）
       tool.process(
         { signals: [{ type: "position", context: { value: { x: 12, y: 20 } } }] },
         context,
       );
-      expect(boardApi.beginMol).toHaveBeenCalledWith(["1"], { supraKey: "S" });
+      expect(boardApi.beginMol).toHaveBeenCalledWith(["1"], {});
       expect(boardApi.amendMol).toHaveBeenCalledTimes(1);
       expect(object.position).toEqual(new Vector(10, 20));
 
@@ -1653,9 +1651,7 @@ describe("CommonObjectModifierTool", () => {
       // success：endMol 不重复（幂等兜底），commitObjects 提交
       tool.process({ signals: [{ type: "success", context: {} }] }, context);
       expect(boardApi.endMol).toHaveBeenCalledTimes(1);
-      expect(boardApi.commitObjects).toHaveBeenCalledWith(["1"], {
-        supraKey: "S",
-      });
+      expect(boardApi.commitObjects).toHaveBeenCalledWith(["1"], undefined);
     });
 
     test("两次拖动手势各成一个分子：第二次手势重新 beginMol", () => {
@@ -2001,8 +1997,7 @@ describe("CommonObjectModifierTool", () => {
         data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
       });
       await api.commitObjects(["demo/1"]);
-      api.beginSupra("S");
-      await api.addActiveObjects(["demo/1"], { supraKey: "S" });
+      await api.addActiveObjects(["demo/1"]);
 
       const tool = new CommonObjectModifierTool({
         processor: new DragGestureProcessor(),
@@ -2010,7 +2005,6 @@ describe("CommonObjectModifierTool", () => {
       const summary = api.queryObjects(["demo/1"])[0];
       const context = aomCtx(tool, summary, {
         boardApi: api,
-        supraKey: "S",
       });
 
       // 拖动手势（首帧须落在对象矩形内通过准入）：(0,0) → (30,0)，松手物化分子
@@ -2025,12 +2019,11 @@ describe("CommonObjectModifierTool", () => {
       tool.process({ signals: [{ type: "end", context: {} }] }, context);
 
       expect(api.queryObject("demo/1").position).toEqual({ x: 30, y: 0 });
-      // 分子记录已物化上链（带 molId 与 supraId）
+      // 分子记录已物化上链（带 molId）
       const modify = boardCore.operationLog
         .toArray()
         .find((r) => r.type === "modify-object");
       expect(modify.molId).not.toBeNull();
-      expect(modify.supraId).not.toBeNull();
 
       // Ctrl+Z：撤分子（松手时已闭合，无强制闭合），位置回退、选择保留
       const result = api.undo();
@@ -2055,7 +2048,7 @@ describe("CommonObjectModifierTool", () => {
       const tool = new CommonObjectModifierTool({
         processor: new DragGestureProcessor(),
       });
-      const context = aomCtx(tool, object, { boardApi, supraKey: "S" });
+      const context = aomCtx(tool, object, { boardApi });
       const onComplete = jest.fn();
       tool.on("action:complete", onComplete);
 
@@ -2064,13 +2057,9 @@ describe("CommonObjectModifierTool", () => {
         context,
       );
 
-      // 删除走 deleteObjects（记录进入会话 supra），commitObjects 对已删除对象为幂等空操作
-      expect(boardApi.deleteObjects).toHaveBeenCalledWith(["7"], {
-        supraKey: "S",
-      });
-      expect(boardApi.commitObjects).toHaveBeenCalledWith(["7"], {
-        supraKey: "S",
-      });
+      // 删除走 deleteObjects，commitObjects 对已删除对象为幂等空操作
+      expect(boardApi.deleteObjects).toHaveBeenCalledWith(["7"], undefined);
+      expect(boardApi.commitObjects).toHaveBeenCalledWith(["7"], undefined);
       // 持有对象清空，action:complete 发出（wrapper 据此复位相位）
       expect(tool._overlayModifiedObjects).toEqual([]);
       expect(onComplete).toHaveBeenCalledTimes(1);
@@ -2094,7 +2083,7 @@ describe("CommonObjectModifierTool", () => {
       const tool = new CommonObjectModifierTool({
         processor: new DragGestureProcessor(),
       });
-      const context = aomCtx(tool, object, { boardApi, supraKey: "S" });
+      const context = aomCtx(tool, object, { boardApi });
 
       // 拖动手势：首帧锚点，次帧位移，分子在途
       tool.process(
@@ -2116,9 +2105,7 @@ describe("CommonObjectModifierTool", () => {
       // 在途分子被中止（不物化），对象仍被删除，手势状态复位
       expect(boardApi.abortMol).toHaveBeenCalledWith("mol-1");
       expect(boardApi.endMol).not.toHaveBeenCalled();
-      expect(boardApi.deleteObjects).toHaveBeenCalledWith(["8"], {
-        supraKey: "S",
-      });
+      expect(boardApi.deleteObjects).toHaveBeenCalledWith(["8"], undefined);
       expect(tool.isGestureActive).toBe(false);
       expect(tool._molId).toBeNull();
       expect(tool._overlayModifiedObjects).toEqual([]);
@@ -2173,8 +2160,7 @@ describe("CommonObjectModifierTool", () => {
         data: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] },
       });
       await api.commitObjects(["demo/1"]);
-      api.beginSupra("S");
-      await api.addActiveObjects(["demo/1"], { supraKey: "S" });
+      await api.addActiveObjects(["demo/1"]);
 
       const tool = new CommonObjectModifierTool({
         processor: new DragGestureProcessor(),
@@ -2182,7 +2168,6 @@ describe("CommonObjectModifierTool", () => {
       const summary = api.queryObjects(["demo/1"])[0];
       const context = aomCtx(tool, summary, {
         boardApi: api,
-        supraKey: "S",
       });
 
       tool.process(
@@ -2194,8 +2179,7 @@ describe("CommonObjectModifierTool", () => {
       expect(api.queryObject("demo/1")).toBeNull();
       expect(tool._overlayModifiedObjects).toEqual([]);
 
-      // 删除记录在会话 supra 内，undo 一次整体恢复对象
-      api.endSupra("S");
+      // undo 恢复被删除对象
       api.undo();
       expect(api.queryObject("demo/1")).not.toBeNull();
       expect(api.queryObject("demo/1").position).toEqual({ x: 0, y: 0 });
@@ -2218,7 +2202,7 @@ describe("CommonObjectModifierTool", () => {
       const tool = new CommonObjectModifierTool({
         processor: new DragGestureProcessor(),
       });
-      const context = aomCtx(tool, object, { boardApi, supraKey: "S" });
+      const context = aomCtx(tool, object, { boardApi });
       context.services.board = {
         allocateMolId: jest.fn(() => "demo/mol-3"),
       };
@@ -2233,7 +2217,6 @@ describe("CommonObjectModifierTool", () => {
       );
 
       expect(boardApi.beginMol).toHaveBeenCalledWith(["demo/1"], {
-        supraKey: "S",
         molId: "demo/mol-3",
       });
       expect(boardApi.amendMol).toHaveBeenCalledWith("demo/mol-3", {

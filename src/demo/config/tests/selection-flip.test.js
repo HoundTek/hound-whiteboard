@@ -172,4 +172,88 @@ describe("Demo selection flip & hover cursor", () => {
     cleanup();
     expect(listeners.size).toBe(0);
   });
+
+  test("侧栏取消选择按钮向选择器与 tool-switcher 派发 SIGNAL_TYPES.CANCEL，仅在仍有残留活动对象时兜底 discardActiveObjects", async () => {
+    jest.useFakeTimers();
+    const elements = new Map([
+      ["selection-count", { textContent: "" }],
+      ["selection-copy-btn", makeFakeButton("selection-copy-btn")],
+      ["selection-paste-btn", makeFakeButton("selection-paste-btn")],
+      ["selection-duplicate-btn", makeFakeButton("selection-duplicate-btn")],
+      ["selection-flip-h-btn", makeFakeButton("selection-flip-h-btn")],
+      ["selection-flip-v-btn", makeFakeButton("selection-flip-v-btn")],
+      ["selection-deselect-btn", makeFakeButton("selection-deselect-btn")],
+      ["selection-delete-btn", makeFakeButton("selection-delete-btn")],
+    ]);
+    globalThis.document = {
+      getElementById: (id) => elements.get(id) ?? null,
+    };
+    globalThis.window = {
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    };
+
+    let activeIds = ["s/1"];
+    const emitted = [];
+    const discardActiveObjects = jest.fn(async () => {});
+    const board = {
+      allocateMolId: jest.fn(() => "demo/mol-10"),
+      getBoardApi: () => ({
+        queryActiveObjectIds: async () => activeIds,
+        queryChoices: async () => ({}),
+        discardActiveObjects,
+      }),
+      signalsEventBus: {
+        emit: (event, payload) => {
+          emitted.push({ event, payload });
+          if (payload.signals?.[0]?.type === SIGNAL_TYPES.CANCEL && activeIds.includes("s/1")) {
+            activeIds = activeIds.filter((id) => id !== "s/1");
+          }
+        },
+      },
+    };
+    const viewport = {
+      viewportId: "vp",
+      canvas: { addEventListener: jest.fn(), removeEventListener: jest.fn() },
+    };
+    const clipboard = { hasItems: () => false };
+
+    const panel = attachSelectionPanelAdapter(board, viewport, clipboard);
+    await panel.refresh();
+    expect(elements.get("selection-deselect-btn").disabled).toBe(false);
+
+    elements.get("selection-deselect-btn").click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(emitted).toEqual([
+      {
+        event: "input",
+        payload: {
+          to: `/vp/workflows/${DEMO_WORKFLOW_NAMES.SECONDARY_CHOOSER}`,
+          signals: [{ type: SIGNAL_TYPES.CANCEL, context: {} }],
+        },
+      },
+      {
+        event: "input",
+        payload: {
+          to: `/vp/workflows/${DEMO_WORKFLOW_NAMES.TOOL_SWITCHER}`,
+          signals: [{ type: SIGNAL_TYPES.CANCEL, context: {} }],
+        },
+      },
+    ]);
+    expect(discardActiveObjects).not.toHaveBeenCalled();
+
+    // 当存在未被 handoff 消费的残留活动对象时，兜底携带预分配 molId 丢弃
+    activeIds = ["orphan/1"];
+    await panel.refresh();
+    elements.get("selection-deselect-btn").click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(discardActiveObjects).toHaveBeenCalledWith(["orphan/1"], { molId: "demo/mol-10" });
+
+    panel.cleanup();
+  });
 });

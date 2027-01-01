@@ -75,7 +75,6 @@ function createMolBoardDeviceContext(objectId, { boardApiOverrides = {} } = {}) 
     services: {
       board,
       boardApi,
-      supraKey: "S",
     },
   };
 
@@ -558,7 +557,6 @@ describe("StrokeCreatorTool", () => {
 
       expect(boardApi.beginMol).toHaveBeenCalledWith(["100"], {
         create: true,
-        supraKey: "S",
       });
       // 逐点追点改经 amend 流（append patch），不再直调 appendListItem
       expect(boardApi.amendMol).toHaveBeenCalledTimes(3);
@@ -1022,7 +1020,6 @@ describe("StrokeCreatorTool", () => {
 
       expect(boardApi.beginMol).toHaveBeenCalledWith(["200"], {
         create: true,
-        supraKey: "S",
         molId: "demo/mol-1",
       });
       // 不等待 beginMol Promise 兑现，首点与追点均立即发出 amendMol

@@ -693,7 +693,6 @@ describe("ObjectCreatorTool — 分子管线", () => {
 
     expect(boardApi.beginMol).toHaveBeenCalledWith(["201"], {
       create: true,
-      supraKey: undefined,
     });
     // 手势补丁（绝对量）入 amend 流，不再逐帧 modifyObject
     expect(boardApi.modifyObject).not.toHaveBeenCalled();
@@ -892,7 +891,6 @@ describe("ObjectCreatorTool — 分子管线", () => {
     expect(boardApi.beginMol).toHaveBeenCalledTimes(1);
     expect(boardApi.beginMol).toHaveBeenNthCalledWith(1, ["301"], {
       create: true,
-      supraKey: undefined,
     });
 
     // 手势 2：手势 1 的 beginMol 仍未返回，立刻开始并完成手势 2
@@ -912,7 +910,6 @@ describe("ObjectCreatorTool — 分子管线", () => {
     expect(boardApi.beginMol).toHaveBeenCalledTimes(2);
     expect(boardApi.beginMol).toHaveBeenNthCalledWith(2, ["302"], {
       create: true,
-      supraKey: undefined,
     });
 
     // 先后 resolve 两次 beginMol：各自补发自己的半径、独立 endMol 与 commitObjects

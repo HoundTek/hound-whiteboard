@@ -373,7 +373,7 @@ class ObjectChooserTool extends GestureTool {
     const boardApi = context?.services?.boardApi;
     const objectIds = this.resolveObjectIds(context, selectedObjects);
     if (boardApi && objectIds.length > 0) {
-      boardApi.discardActiveObjects(objectIds, { supraKey: context?.services?.supraKey });
+      boardApi.discardActiveObjects(objectIds);
     }
     this._selectedObjects = [];
     this.clearContextObjects(context);
@@ -394,7 +394,7 @@ class ObjectChooserTool extends GestureTool {
     const boardApi = context.services?.boardApi;
     const previousIds = this.resolveObjectIds(context, previousObjects);
     if (boardApi && previousIds.length > 0) {
-      boardApi.discardActiveObjects(previousIds, { supraKey: context?.services?.supraKey });
+      boardApi.discardActiveObjects(previousIds);
     }
 
     this._selectedObjects = [];
@@ -414,9 +414,21 @@ class ObjectChooserTool extends GestureTool {
       return this.#commitAcceptedSelection(context, resolvedNextObjects);
     }
 
-    const accepted = boardApi.addActiveObjects(nextIds, {
-      supraKey: context?.services?.supraKey,
-    });
+    const undoGroupKey = context?.services?.undoGroupKey;
+    const undoGroupManager =
+      context?.services?.undoGroupManager ??
+      context?.services?.board?.undoGroupManager;
+    const preallocatedMolId =
+      undoGroupKey && undoGroupManager
+        ? (context?.services?.board?.allocateMolId?.() ?? null)
+        : null;
+    if (preallocatedMolId) {
+      undoGroupManager.recordMol(undoGroupKey, preallocatedMolId);
+    }
+    const accepted = boardApi.addActiveObjects(
+      nextIds,
+      preallocatedMolId ? { molId: preallocatedMolId } : undefined,
+    );
     if (accepted instanceof Promise) {
       return accepted
         .then((acceptedIds) =>
@@ -591,7 +603,7 @@ class ObjectChooserTool extends GestureTool {
     const boardApi = context?.services?.boardApi;
     const objectIds = this.resolveObjectIds(context, selectedObjects);
     if (boardApi && objectIds.length > 0) {
-      boardApi.discardActiveObjects(objectIds, { supraKey: context?.services?.supraKey });
+      boardApi.discardActiveObjects(objectIds);
     }
     this._selectedObjects = [];
     this.clearContextObjects(context);

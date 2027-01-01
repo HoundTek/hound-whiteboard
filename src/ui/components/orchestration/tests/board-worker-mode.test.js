@@ -254,6 +254,24 @@ describe("Board worker mode", () => {
     expect(board.allocateMolId()).toBe("frank/mol-9");
   });
 
+  test("rpc-response 携带更高 molSeq 时推进前端预分配器避免碰撞", async () => {
+    const board = new Board({ width: 800, height: 600 });
+    const worker = new FakeWorkerEndpoint();
+    worker.createBoardResult = { ok: true, source: "frank", molSeq: 3 };
+
+    const enablePromise = board.enableWorkerMode(worker);
+    worker.emit({ type: "ready" });
+    await enablePromise;
+
+    // 模拟内核侧 RPC（如 discardActiveObjects）把 molSeq 推进到 7
+    worker.emit({ type: "rpc-response", msgId: "untracked", result: null, molSeq: 7 });
+    expect(board.allocateMolId()).toBe("frank/mol-8");
+
+    // 较低的过期 molSeq 不得回退前端计数
+    worker.emit({ type: "rpc-response", msgId: "old", result: null, molSeq: 2 });
+    expect(board.allocateMolId()).toBe("frank/mol-9");
+  });
+
   test("createBoard 超时时间可用 createBoardTimeoutMs 覆盖", async () => {
     const board = new Board({ width: 800, height: 600 });
     const worker = new FakeWorkerEndpoint();

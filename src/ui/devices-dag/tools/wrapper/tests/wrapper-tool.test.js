@@ -362,7 +362,7 @@ describe("WrapperTool", () => {
   test("_dispatchToSlot 与 _buildSlotContext 应自动合并 _getSlotExtraServices 且不污染父 services", () => {
     class ScopedWrapper extends TestWrapper {
       _getSlotExtraServices(scopeId) {
-        return { scopedSlot: scopeId, supraKey: "s1" };
+        return { scopedSlot: scopeId, undoGroupKey: "s1" };
       }
     }
 
@@ -383,19 +383,19 @@ describe("WrapperTool", () => {
     const receivedServices = toolA.calls[0].context.services;
     expect(receivedServices.board).toBe(parentServices.board);
     expect(receivedServices.scopedSlot).toBe("a");
-    expect(receivedServices.supraKey).toBe("s1");
+    expect(receivedServices.undoGroupKey).toBe("s1");
     expect(Object.isFrozen(receivedServices)).toBe(true);
-    expect(parentServices.supraKey).toBeUndefined();
+    expect(parentServices.undoGroupKey).toBeUndefined();
 
     const builtCtx = wrapper._buildSlotContext("a", parentCtx);
     expect(builtCtx.services.board).toBe(parentServices.board);
-    expect(builtCtx.services.supraKey).toBe("s1");
+    expect(builtCtx.services.undoGroupKey).toBe("s1");
     expect(Object.isFrozen(builtCtx.services)).toBe(true);
 
     const overrideCtx = wrapper._buildSlotContext("a", parentCtx, {
-      supraKey: "override",
+      undoGroupKey: "override",
     });
-    expect(overrideCtx.services.supraKey).toBe("override");
+    expect(overrideCtx.services.undoGroupKey).toBe("override");
     expect(overrideCtx.services.scopedSlot).toBeUndefined();
   });
 });

@@ -11,7 +11,7 @@ import { normalizeObjectCollection } from "../tool.js";
 import { WrapperTool } from "./wrapper-tool.js";
 
 /**
- * 在空闲 first 相位到达时不应开启会话超分子的控制/广播信号集合
+ * 在空闲 first 相位到达时不应开启本地撤销分组的控制/广播信号集合
  * @type {ReadonlySet<string>}
  */
 const NON_SESSION_OPEN_SIGNALS = new Set([
@@ -24,7 +24,7 @@ const NON_SESSION_OPEN_SIGNALS = new Set([
   "hit:changed",
 ]);
 
-/** 会话超分子模块级单调序号（跨 wrapper 实例唯一） @type {number} */
+/** 本地撤销分组会话模块级单调序号（跨 wrapper 实例唯一） @type {number} */
 let handoffSessionSeq = 0;
 
 /**
@@ -52,59 +52,84 @@ let handoffSessionSeq = 0;
  */
 class HandoffWrapperTool extends WrapperTool {
   /**
-   * 会话超分子 key（first 阶段信号到达时开启，second 完成或会话终结时闭合）
-   * @description 三级容器模型下会话超分子从开启持续整个「选择 → 修改 → 提交」会话，
-   * 不再于 first 完成时闭合重开（b874e04 会话分割已被撤销）：
-   * choose 与后续修改分子挂同一 supraId，闭合时经 close-supra 折叠为聚合节点。
+   * 本地撤销分组会话 key（first 阶段信号到达时开启，second 完成或会话终结时闭合）
+   * @description 整个「选择 → 修改 → 提交」会话的 molId 登记在同一前端本地分组中；
+   * 正常闭合后默认撤销可合并为一条显式 targetOperationIds 记录一把撤回，
+   * 放弃（Esc / cancel）时中止分组，使后续 discard 分子独立可撤。
    * @type {?string}
    */
   #sessionKey = null;
 
   /**
-   * 开启会话超分子（first 阶段信号到达时）
-   * @description 一次「选择 → 修改 → 提交」会话的所有提交指定同一 key，
-   * 成员即时物化挂入，endSupra 时追加 close-supra 折叠为一个聚合节点。
-   * key 取模块级单调序号，跨 wrapper 实例唯一。
+   * 最近一次 cancel/discard 放弃的对象 id 列表（供紧随其后的 undo 找回修改时重新接管）
+   * @type {?string[]}
+   */
+  #lastDiscardedIds = null;
+
+  /**
+   * 开启会话本地撤销分组（first 阶段信号到达时）
    * @param {import("../../dag-type.js").DevicesDAGHandlerContext} context - 设备图处理器上下文
    * @returns {void}
    */
-  #openSessionSupra(context) {
+  #openSessionUndoGroup(context) {
     if (this.#sessionKey !== null) {
       return;
     }
+    this.#lastDiscardedIds = null;
     handoffSessionSeq += 1;
     this.#sessionKey = `handoff/${handoffSessionSeq}`;
-    const opening = context?.services?.boardApi?.beginSupra?.(this.#sessionKey);
-    // 生命周期 RPC 为 fire-and-forget：超时/失败不能成为未处理拒绝
-    opening?.catch?.((error) => {
-      console.error("[Handoff] Failed to begin session supra:", error);
-    });
+    const manager = this.#resolveUndoGroupManager(context?.services);
+    manager?.beginGroup?.(this.#sessionKey);
   }
 
   /**
-   * 闭合会话超分子（追加 close-supra 折叠；成员不足两条时纯清理句柄）
+   * 正常闭合会话本地撤销分组
    * @returns {void}
    */
-  #closeSessionSupra() {
+  #closeSessionUndoGroup() {
     if (this.#sessionKey === null) {
       return;
     }
     const key = this.#sessionKey;
     this.#sessionKey = null;
-    const closing = this._resolveLatestServices()?.boardApi?.endSupra?.(key);
-    closing?.catch?.((error) => {
-      console.error("[Handoff] Failed to close session supra:", error);
-    });
+    const manager = this.#resolveUndoGroupManager(this._resolveLatestServices());
+    manager?.endGroup?.(key);
   }
 
   /**
-   * 向槽位派生会话超分子 key（供基座自动合并进槽位 services）
-   * @description 会话超分子开启期间，所有子槽位分发与生命周期调用自动携带 `supraKey`。
-   * @returns {{ supraKey: string }|null}
+   * 中止会话本地撤销分组（不把后续 discard 纳入已闭合分组）
+   * @returns {void}
+   */
+  #abortSessionUndoGroup() {
+    if (this.#sessionKey === null) {
+      return;
+    }
+    const key = this.#sessionKey;
+    this.#sessionKey = null;
+    const manager = this.#resolveUndoGroupManager(this._resolveLatestServices());
+    manager?.abortGroup?.(key);
+  }
+
+  /**
+   * 从服务容器解析本地撤销分组管理器
+   * @param {Object} [services] - DAG 服务对象
+   * @returns {?Object} 本地撤销分组管理器
+   */
+  #resolveUndoGroupManager(services) {
+    return services?.undoGroupManager ?? services?.board?.undoGroupManager ?? null;
+  }
+
+  /**
+   * 向槽位派生会话本地撤销分组上下文（供基座自动合并进槽位 services）
+   * @returns {{ undoGroupKey: string, undoGroupManager?: Object }|null}
    * @protected
    */
   _getSlotExtraServices() {
-    return this.#sessionKey === null ? null : { supraKey: this.#sessionKey };
+    if (this.#sessionKey === null) return null;
+    const undoGroupManager = this.#resolveUndoGroupManager(this._resolveLatestServices());
+    return undoGroupManager
+      ? { undoGroupKey: this.#sessionKey, undoGroupManager }
+      : { undoGroupKey: this.#sessionKey };
   }
 
   /**
@@ -232,8 +257,8 @@ class HandoffWrapperTool extends WrapperTool {
       return;
     }
 
-    // 选择完成：choose 已随 first 阶段的提交挂入会话超分子（即时物化带 supraId），
-    // 超分子保持开启，等待 second 阶段的修改分子继续挂入
+    this.#lastDiscardedIds = null;
+    // 选择完成：choose 批次已登记进本地撤销分组，保持开启等待 second 阶段分子
     if (this.#autoBridgeObjects) {
       this.#second.receiveHandoffObjects?.(objects, eventContext ?? {});
     }
@@ -249,8 +274,53 @@ class HandoffWrapperTool extends WrapperTool {
    */
   #onSecondComplete(eventContext, result) {
     this.#setPhase("first");
-    this.#closeSessionSupra();
+    if (result?.stale === true) {
+      this.#abortSessionUndoGroup();
+      this._resolveLatestServices()?.viewport?.requestViewportUiRender?.();
+      return;
+    }
+    this.#closeSessionUndoGroup();
     this._resolveLatestServices()?.viewport?.requestViewportUiRender?.();
+  }
+
+  /**
+   * 尝试在 hit:changed 后重新接管因撤销 discard 而恢复激活的对象
+   * @param {import("../../dag-type.js").DevicesDAGHandlerContext} context - 设备图处理器上下文
+   * @returns {void}
+   */
+  #tryReadoptDiscardedObjects(context) {
+    const boardApi = context?.services?.boardApi;
+    const candidateIds = this.#lastDiscardedIds;
+    if (
+      typeof boardApi?.queryObjects !== "function" ||
+      !Array.isArray(candidateIds) ||
+      candidateIds.length === 0
+    ) {
+      return;
+    }
+    Promise.resolve(boardApi.queryObjects(candidateIds))
+      .then((summaries) => {
+        if (this.#phase !== "first" || this.#lastDiscardedIds !== candidateIds) {
+          return;
+        }
+        const activeSummaries = (summaries ?? []).filter(
+          (s) => s && s.isActive === true,
+        );
+        if (activeSummaries.length === 0) {
+          return;
+        }
+        this.#lastDiscardedIds = null;
+        this.#openSessionUndoGroup(context);
+        if (this.#autoBridgeObjects) {
+          this.#second.receiveHandoffObjects?.(
+            activeSummaries,
+            this._buildSlotContext("second", context),
+          );
+        }
+        this.#setPhase("second");
+        this._resolveLatestServices()?.viewport?.requestViewportUiRender?.();
+      })
+      .catch(() => {});
   }
 
   /**
@@ -271,14 +341,14 @@ class HandoffWrapperTool extends WrapperTool {
       this.#mirrorPhase(context);
     }
 
-    // first 阶段仅在出现非控制/广播信号时开启会话超分子
+    // first 阶段仅在出现非控制/广播信号时开启本地撤销分组
     if (
       this.#phase === "first" &&
       packet.signals.some(
         (signal) => signal?.type && !NON_SESSION_OPEN_SIGNALS.has(signal.type),
       )
     ) {
-      this.#openSessionSupra(context);
+      this.#openSessionUndoGroup(context);
     }
 
     const phaseBeforeDispatch = this.#phase;
@@ -293,13 +363,29 @@ class HandoffWrapperTool extends WrapperTool {
       hasCancelSignal &&
       this.#phase === "second"
     ) {
-      // 对齐旧 completeOnCancel 的丢弃语义：second 的 cancel 手势只回滚几何，
-      // 其持有的活动对象需由 wrapper 显式丢弃（discard 型 unchoose，位置回选择前快照），
-      // 随后闭合会话超分子——Esc 为 discard 闭合，零撤销动作
-      this.#second.discardAction?.(this._buildSlotContext("second", context));
+      // Esc 为放弃闭合：先中止本地撤销分组，再显式丢弃活动对象，
+      // 使生成的 discard 型 unchoose 分子独立于会话分组之外，便于用户通过撤销找回修改
+      const slotContext = this._buildSlotContext("second", context);
+      const heldObjects =
+        typeof this.#second.resolveActiveModifiedObjects === "function"
+          ? this.#second.resolveActiveModifiedObjects(slotContext)
+          : [];
+      const discardedIds =
+        typeof this.#second.resolveObjectIds === "function"
+          ? this.#second.resolveObjectIds(slotContext, heldObjects)
+          : heldObjects.map((o) => o?.id).filter((id) => id != null);
+      this.#abortSessionUndoGroup();
+      this.#second.discardAction?.(slotContext);
+      this.#lastDiscardedIds =
+        discardedIds.length > 0 ? discardedIds.map(String) : null;
       this.#setPhase("first");
-      this.#closeSessionSupra();
       this._resolveLatestServices()?.viewport?.requestViewportUiRender?.();
+    } else if (
+      phaseBeforeDispatch === "first" &&
+      this.#lastDiscardedIds !== null &&
+      packet.signals.some((signal) => signal?.type === "hit:changed")
+    ) {
+      this.#tryReadoptDiscardedObjects(context);
     }
   }
 
@@ -313,23 +399,22 @@ class HandoffWrapperTool extends WrapperTool {
     const result = this._getSlot(this.#phase)?.tool?.endAction(
       this._buildSlotContext(this.#phase, context),
     );
-    this.#closeSessionSupra();
+    this.#closeSessionUndoGroup();
     return result;
   }
 
   /**
    * 取消当前动作
-   * @description 对当前相位工具调用 `cancelAction`（槽位作用域上下文）并切回 first，
-   * 会话超分子按取消语义闭合（成员不足两条时纯清理句柄）。
+   * @description 先中止本地撤销分组，再对当前相位工具调用 `cancelAction`（槽位作用域上下文）并切回 first。
    * @param {import("../../dag-type.js").DevicesDAGHandlerContext} [context={}] - 设备图处理器上下文
    * @returns {void}
    */
   cancelAction(context = {}) {
+    this.#abortSessionUndoGroup();
     this._getSlot(this.#phase)?.tool?.cancelAction(
       this._buildSlotContext(this.#phase, context),
     );
     this.#setPhase("first");
-    this.#closeSessionSupra();
   }
 
   /**
@@ -340,6 +425,7 @@ class HandoffWrapperTool extends WrapperTool {
   reset() {
     this.#phase = "first";
     this.#lastMirroredPhase = null;
+    this.#lastDiscardedIds = null;
   }
 
   /**
@@ -351,12 +437,13 @@ class HandoffWrapperTool extends WrapperTool {
   }
 
   /**
-   * 卸载时闭合会话超分子（已落地的更改随之物化）
+   * 卸载时闭合本地撤销分组
    * @param {import("../../dag-type.js").DevicesDAGHandlerContext} [context={}] - 设备图处理器上下文
    * @returns {void}
    */
   umount(context = {}) {
-    this.#closeSessionSupra();
+    this.#lastDiscardedIds = null;
+    this.#closeSessionUndoGroup();
     super.umount(context);
   }
 }

@@ -366,8 +366,10 @@ function installSyncConsole({ getBoard } = {}) {
      */
     undo() {
       invoke("undo", async (api) => {
-        const result = await api.undo();
-        notifyHitChanged(boardOf(), result?.forcedEndMolIds ?? []);
+        const board = boardOf();
+        const result =
+          typeof board?.undo === "function" ? await board.undo() : await api.undo();
+        notifyHitChanged(board, result?.forcedEndMolIds ?? []);
         return result;
       });
     },
