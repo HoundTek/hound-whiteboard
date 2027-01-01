@@ -326,6 +326,16 @@ class BoardApiRpc {
   }
 
   /**
+   * 创建并提交一个对象（由持板侧原子完成 id 分配）
+   * @param {string} type - 对象类型名
+   * @param {Object} [props] - 创建属性
+   * @returns {Promise<string>} 新对象的 objectId
+   */
+  async addObject(type, props) {
+    return this.#call("addObject", { type, props });
+  }
+
+  /**
    * 修改单个对象的几何/样式属性
    * @description
    * fire-and-forget 批写：同帧合并入队即 resolve，不代表 Core 已应用；
@@ -470,6 +480,49 @@ class BoardApiRpc {
   }
 
   /**
+   * 查询板概要信息
+   * @returns {Promise<Object>} 板概要信息
+   */
+  async queryBoardInfo() {
+    return this.#call("queryBoardInfo", {});
+  }
+
+  /**
+   * 列出活动与 trash 对象
+   * @returns {Promise<{objects: Array<{id: string, type: string}>, trash: string[]}>} 对象清单
+   */
+  async queryObjectList() {
+    return this.#call("queryObjectList", {});
+  }
+
+  /**
+   * 查询单个对象的序列化数据
+   * @param {string} objectId - 对象 id
+   * @returns {Promise<Object|null>} 序列化数据；对象不存在时为 null
+   */
+  async queryObject(objectId) {
+    return this.#call("queryObject", { objectId });
+  }
+
+  /**
+   * 查询操作日志记录明细
+   * @param {Object} [options={}] - 过滤选项
+   * @returns {Promise<Array<Object>>} 操作记录数组
+   */
+  async queryOperations(options = {}) {
+    return this.#call("queryOperations", options);
+  }
+
+  /**
+   * 查询指定历史版本的对象快照列表
+   * @param {string} versionId - 目标版本 id
+   * @returns {Promise<Array<Object>>} 对象快照列表
+   */
+  async queryVersionObjects(versionId) {
+    return this.#call("queryVersionObjects", { versionId });
+  }
+
+  /**
    * 按 id 查询对象摘要
    * @param {string[]} ids - 对象 id 列表
    * @param {{ residentOnly?: boolean }} [options] - 查询选项；residentOnly=true 时仅读当前已驻留对象，跳过异步驻留加载
@@ -498,6 +551,14 @@ class BoardApiRpc {
    */
   async queryChoices() {
     return this.#call("queryChoices", {});
+  }
+
+  /**
+   * 查询本端所有活动对象 id（含匿名与命名选择）
+   * @returns {Promise<string[]>}
+   */
+  async queryActiveObjectIds() {
+    return this.#call("queryActiveObjectIds", {});
   }
 
   /**
@@ -724,6 +785,44 @@ class BoardApiRpc {
   }
 
   /**
+   * 查询指定分子自给定序号起的增量 amend 记录
+   * @param {string} molId - 分子 id
+   * @param {number} sinceSeq - 起始序号
+   * @returns {Promise<Array<Object>>} 增量 amend 记录列表
+   */
+  async queryMolAmendSince(molId, sinceSeq) {
+    return this.#call("queryMolAmendSince", { molId, sinceSeq });
+  }
+
+  /**
+   * 应用来自远端来源的活动状态事件
+   * @param {Array<Object>} events - 活动事件列表
+   * @param {string} source - 远端来源标识
+   * @returns {Promise<*>} 应用结果
+   */
+  async applyRemoteActivity(events, source) {
+    return this.#call("applyRemoteActivity", { events, source });
+  }
+
+  /**
+   * 清理指定远端来源的活动状态
+   * @param {string} source - 远端来源标识
+   * @returns {Promise<*>} 清理结果
+   */
+  async clearRemoteActivity(source) {
+    return this.#call("clearRemoteActivity", { source });
+  }
+
+  /**
+   * 应用来自远端的操作记录集合
+   * @param {Array<Object>} records - 远端操作记录列表
+   * @returns {Promise<*>} 应用结果
+   */
+  async applyRemoteOperations(records) {
+    return this.#call("applyRemoteOperations", { records });
+  }
+
+  /**
    * 查询规范化操作日志的增量根哈希
    * @returns {Promise<string>} 日志校验和
    */
@@ -778,6 +877,30 @@ class BoardApiRpc {
    */
   async rebuildDerivedProjection() {
     return this.#call("rebuildDerivedProjection", {});
+  }
+
+  /**
+   * 从操作日志重建历史游标
+   * @returns {Promise<*>} 重建结果
+   */
+  async rebuildHistoryCursorFromLog() {
+    return this.#call("rebuildHistoryCursorFromLog", {});
+  }
+
+  /**
+   * 查询当前视图摘要
+   * @returns {Promise<Object>} 视图摘要
+   */
+  async queryViewDigest() {
+    return this.#call("queryViewDigest", {});
+  }
+
+  /**
+   * 收集应然投影缺失的 blob 哈希列表
+   * @returns {Promise<string[]>} 缺失的 blob 哈希列表
+   */
+  async collectMissingDerivedBlobHashes() {
+    return this.#call("collectMissingDerivedBlobHashes", {});
   }
 
   /**

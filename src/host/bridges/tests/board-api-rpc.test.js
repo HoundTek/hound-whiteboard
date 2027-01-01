@@ -1,6 +1,7 @@
 import { jest } from "@jest/globals";
 
 import { BoardApiRpc } from "../board-api-rpc.js";
+import { BOARD_API_ROUTES } from "../../../kernel/api/board-api-routes.js";
 
 /**
  * 测试用假 RPC 端点
@@ -589,5 +590,79 @@ describe("BoardApiRpc", () => {
 
       boardApi.destroy();
     });
+  });
+
+  test("queryObject 应发送 objectId 参数并返回响应结果", async () => {
+    const endpoint = new FakeRpcEndpoint();
+    const boardApi = new BoardApiRpc(endpoint);
+
+    const pending = boardApi.queryObject("obj/1");
+
+    expect(endpoint.postedMessages).toHaveLength(1);
+    expect(endpoint.postedMessages[0]).toEqual(
+      expect.objectContaining({
+        type: "rpc",
+        method: "queryObject",
+        params: { objectId: "obj/1" },
+      }),
+    );
+
+    const snapshot = { id: "obj/1", type: "CircleObject", position: { x: 1, y: 2 } };
+    endpoint.emit({
+      type: "rpc-response",
+      msgId: endpoint.postedMessages[0].msgId,
+      result: snapshot,
+    });
+
+    await expect(pending).resolves.toEqual(snapshot);
+
+    boardApi.destroy();
+  });
+
+  test("BoardApiRpc 覆盖 BOARD_API_ROUTES 全部路由方法", () => {
+    for (const method of Object.keys(BOARD_API_ROUTES)) {
+      expect(typeof BoardApiRpc.prototype[method]).toBe("function");
+    }
+  });
+
+  test("新增的 12 个路由代理方法发出的参数可被 BOARD_API_ROUTES 正确解包", async () => {
+    const endpoint = new FakeRpcEndpoint();
+    const boardApi = new BoardApiRpc(endpoint);
+
+    const cases = [
+      ["addObject", ["StrokeObject", { data: { points: [] } }], ["StrokeObject", { data: { points: [] } }]],
+      ["queryBoardInfo", [], []],
+      ["queryObjectList", [], []],
+      ["queryOperations", [{ source: "Castle", limit: 10 }], [{ source: "Castle", limit: 10 }]],
+      ["queryVersionObjects", ["Castle/op-1"], ["Castle/op-1"]],
+      ["applyRemoteActivity", [[{ kind: "choose" }], "Frank"], [[{ kind: "choose" }], "Frank"]],
+      ["clearRemoteActivity", ["Frank"], ["Frank"]],
+      ["applyRemoteOperations", [[{ id: "Frank/op-1" }]], [[{ id: "Frank/op-1" }]]],
+      ["queryMolAmendSince", ["Castle/mol-1", 3], ["Castle/mol-1", 3]],
+      ["rebuildHistoryCursorFromLog", [], []],
+      ["queryViewDigest", [], []],
+      ["collectMissingDerivedBlobHashes", [], []],
+    ];
+
+    for (const [method, callArgs, expectedInvokeArgs] of cases) {
+      const pending = boardApi[method](...callArgs);
+      const sent = endpoint.postedMessages.at(-1);
+      expect(sent.type).toBe("rpc");
+      expect(sent.method).toBe(method);
+
+      const mockApi = { [method]: jest.fn(() => `ok:${method}`) };
+      const invokedResult = BOARD_API_ROUTES[method].invoke(mockApi, sent.params);
+      expect(mockApi[method]).toHaveBeenCalledWith(...expectedInvokeArgs);
+      expect(invokedResult).toBe(`ok:${method}`);
+
+      endpoint.emit({
+        type: "rpc-response",
+        msgId: sent.msgId,
+        result: invokedResult,
+      });
+      await expect(pending).resolves.toBe(`ok:${method}`);
+    }
+
+    boardApi.destroy();
   });
 });

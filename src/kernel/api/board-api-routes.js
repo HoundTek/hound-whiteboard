@@ -307,6 +307,14 @@ const BOARD_API_ROUTES = {
   },
 
   /**
+   * 查询本端所有活动对象 id（含匿名与命名选择）
+   */
+  queryActiveObjectIds: {
+    invoke: (api) => api.queryActiveObjectIds(),
+    flush: "none",
+  },
+
+  /**
    * 列出全部远程命名选择（awareness 查询面）
    */
   queryRemoteChoices: {

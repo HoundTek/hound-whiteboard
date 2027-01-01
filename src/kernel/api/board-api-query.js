@@ -150,6 +150,18 @@ class BoardApiQueryService {
   }
 
   /**
+   * 列出当前本端所有活动对象 id（含匿名选择与命名选择）
+   * @returns {string[]} 活动对象 id 列表
+   */
+  queryActiveObjectIds() {
+    const ids = [];
+    for (const hold of this.#host.boardCore.activeObjectManager.queryLocalActivity()) {
+      for (const id of hold.ids) ids.push(id);
+    }
+    return ids;
+  }
+
+  /**
    * 列出全部远程命名选择（awareness 查询面）
    * @returns {{ source: string, name: string|undefined, ids: string[] }[]} 远程选择列表（匿名为 name undefined）
    *

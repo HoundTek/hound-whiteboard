@@ -911,6 +911,14 @@ class BoardApi {
   }
 
   /**
+   * 查询本端所有活动对象 id（含匿名选择与命名选择）
+   * @returns {string[]}
+   */
+  queryActiveObjectIds() {
+    return this.#queryService.queryActiveObjectIds();
+  }
+
+  /**
    * 查询远端命名选择
    * @returns {Object[]}
    */
