@@ -69,6 +69,7 @@ export {
  *   viewportTool: ViewportTool,
  *   primaryStrokeTool: import("../../ui/devices-dag/tools/creator/stroke-creator.js").StrokeCreatorTool,
  *   secondarySelectionTool: import("../../ui/devices-dag/tools/chooser/rectangle-object-chooser.js").RectangleObjectChooserTool,
+ *   secondaryModifierTool: import("../../ui/devices-dag/tools/modifier/common-object-modifier.js").CommonObjectModifierTool,
  *   debugTool: DebuggerTool,
  * }}
  */
@@ -85,7 +86,7 @@ function configureWhiteboardDemo(board, viewport, options = {}) {
   const debugTool = options.debugTool ?? new DebuggerTool();
 
   mountDemoDevices(viewport);
-  mountSecondaryHandoff(viewport, secondarySelectionTool);
+  const secondaryModifierTool = mountSecondaryHandoff(viewport, secondarySelectionTool);
   mountRandomCircle(viewport);
   mountViewportControl(viewport, viewportTool);
   mountDebugControl(viewport, debugTool);
@@ -97,6 +98,7 @@ function configureWhiteboardDemo(board, viewport, options = {}) {
     viewportTool,
     primaryStrokeTool,
     secondarySelectionTool,
+    secondaryModifierTool,
     debugTool,
   };
 }

@@ -16,7 +16,7 @@ import { createEllipseBoundingProcessor } from "../../../ui/devices-dag/tools/cr
 import { RectangleObjectChooserTool } from "../../../ui/devices-dag/tools/chooser/rectangle-object-chooser.js";
 import { DataObjectEraserTool } from "../../../ui/devices-dag/tools/eraser/data-object-eraser.js";
 import { CommonObjectModifierTool } from "../../../ui/devices-dag/tools/modifier/common-object-modifier.js";
-import { DragGestureProcessor } from "../../../ui/devices-dag/tools/modifier/gesture/drag-processor.js";
+import { TransformGestureProcessor } from "../../../ui/devices-dag/tools/modifier/gesture/transform-processor.js";
 import {
   DEMO_BUTTON_GROUP_STATE_KEY,
   DEMO_CIRCLE_STROKE_COLOR,
@@ -90,9 +90,12 @@ function mountToolSwitcher(viewport, options) {
     property: { ...circleProperty },
     processor: createEllipseBoundingProcessor(),
   });
+  const selectModifierTool = new CommonObjectModifierTool({
+    processor: new TransformGestureProcessor(),
+  });
   const selectHandoffTool = new HandoffWrapperTool({
     first: new RectangleObjectChooserTool(),
-    second: new CommonObjectModifierTool({ processor: new DragGestureProcessor() }),
+    second: selectModifierTool,
   });
   const eraserTool = new DataObjectEraserTool({ eraserSize: DEMO_ERASER_SIZE });
   const switcherWrapper = new ToolSwitcherWrapper({
@@ -131,6 +134,7 @@ function mountToolSwitcher(viewport, options) {
   ];
 
   return {
+    selectModifierTool,
     getStyle() {
       return { ...styleState };
     },

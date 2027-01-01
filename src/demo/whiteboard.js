@@ -23,6 +23,7 @@ import { ViewportTool } from "./config/viewport-tool.js";
 import {
   attachDeleteAdapter,
   attachHistoryAdapter,
+  attachHoverCursorAdapter,
   attachKeyboardAdapter,
   attachPointerAdapter,
   attachResizeAdapter,
@@ -172,6 +173,10 @@ async function bootstrapWhiteboard() {
   const selectionPanel = attachSelectionPanelAdapter(board, viewport, clipboard);
 
   attachPointerAdapter(viewport, board, demoLog);
+  attachHoverCursorAdapter(viewport, [
+    styleController?.selectModifierTool,
+    demoResults.secondaryModifierTool,
+  ]);
   attachKeyboardAdapter(viewport, board, demoLog, toolbar?.tools, {
     clipboard,
     onClipboardAction: () => selectionPanel.refresh(),

@@ -706,6 +706,8 @@ function attachSelectionPanelAdapter(board, viewport, clipboard) {
   const copyBtn = document.getElementById("selection-copy-btn");
   const pasteBtn = document.getElementById("selection-paste-btn");
   const duplicateBtn = document.getElementById("selection-duplicate-btn");
+  const flipHBtn = document.getElementById("selection-flip-h-btn");
+  const flipVBtn = document.getElementById("selection-flip-v-btn");
   const deselectBtn = document.getElementById("selection-deselect-btn");
   const deleteBtn = document.getElementById("selection-delete-btn");
 
@@ -721,6 +723,8 @@ function attachSelectionPanelAdapter(board, viewport, clipboard) {
     const hasSelection = count > 0;
     if (copyBtn) copyBtn.disabled = !hasSelection;
     if (duplicateBtn) duplicateBtn.disabled = !hasSelection;
+    if (flipHBtn) flipHBtn.disabled = !hasSelection;
+    if (flipVBtn) flipVBtn.disabled = !hasSelection;
     if (deselectBtn) deselectBtn.disabled = !hasSelection;
     if (deleteBtn) deleteBtn.disabled = !hasSelection;
     if (pasteBtn) pasteBtn.disabled = !clipboard.hasItems();
@@ -781,6 +785,23 @@ function attachSelectionPanelAdapter(board, viewport, clipboard) {
     broadcastHitChanged(board, viewport.viewportId);
   });
 
+  const emitFlip = (axis) => {
+    const vpId = viewport.viewportId;
+    const targets = [
+      `/${vpId}/workflows/${DEMO_WORKFLOW_NAMES.SECONDARY_CHOOSER}`,
+      `/${vpId}/workflows/${DEMO_WORKFLOW_NAMES.TOOL_SWITCHER}`,
+    ];
+    for (const to of targets) {
+      board.signalsEventBus.emit("input", {
+        to,
+        signals: [{ type: SIGNAL_TYPES.FLIP, context: { axis } }],
+      });
+    }
+  };
+
+  bindClick(flipHBtn, () => emitFlip("horizontal"));
+  bindClick(flipVBtn, () => emitFlip("vertical"));
+
   bindClick(deleteBtn, () => {
     const vpId = viewport.viewportId;
     const targets = [
@@ -839,9 +860,58 @@ function attachSelectionPanelAdapter(board, viewport, clipboard) {
   };
 }
 
+/**
+ * 绑定控制点悬停光标适配器
+ * @description 无按键悬停时按命中控制点动态更新 canvas.style.cursor；按住按键时保持当前拖拽光标。
+ * @param {import("../../ui/components/orchestration/viewport.js").Viewport} viewport - 视口实例
+ * @param {Array<{ hitTestHoverHandle?: Function }>} [modifiers=[]] - 待查询的修改工具集合
+ * @returns {() => void} 解绑函数
+ */
+function attachHoverCursorAdapter(viewport, modifiers = []) {
+  const canvas = viewport?.canvas;
+  if (!canvas) return () => {};
+
+  const activeModifiers = Array.isArray(modifiers)
+    ? modifiers.filter((m) => typeof m?.hitTestHoverHandle === "function")
+    : [];
+
+  const toWorldPoint = (event) => {
+    if (typeof viewport.screenToWorld === "function") {
+      return viewport.screenToWorld({ x: event.clientX, y: event.clientY });
+    }
+    const rect = canvas.getBoundingClientRect();
+    const zoom = Number.isFinite(viewport.zoom) && viewport.zoom > 0 ? viewport.zoom : 1;
+    const origin = viewport.origin ?? { x: 0, y: 0 };
+    return {
+      x: (event.clientX - rect.left) / zoom + origin.x,
+      y: (event.clientY - rect.top) / zoom + origin.y,
+    };
+  };
+
+  const onPointerMove = (event) => {
+    if (event.buttons !== 0) return;
+    const worldPos = toWorldPoint(event);
+    let cursor = "";
+    for (const modifier of activeModifiers) {
+      const hit = modifier.hitTestHoverHandle(worldPos, viewport);
+      if (hit?.cursor) {
+        cursor = hit.cursor;
+        break;
+      }
+    }
+    canvas.style.cursor = cursor;
+  };
+
+  canvas.addEventListener("pointermove", onPointerMove);
+  return () => {
+    canvas.removeEventListener("pointermove", onPointerMove);
+  };
+}
+
 export {
   attachDeleteAdapter,
   attachHistoryAdapter,
+  attachHoverCursorAdapter,
   attachKeyboardAdapter,
   attachPointerAdapter,
   attachResizeAdapter,

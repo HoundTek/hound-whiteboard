@@ -8,7 +8,7 @@
 import { createEdgePrefix } from "../../../ui/devices-dag/prefixes/index.js";
 import { HandoffWrapperTool } from "../../../ui/devices-dag/tools/wrapper/handoff-wrapper.js";
 import { CommonObjectModifierTool } from "../../../ui/devices-dag/tools/modifier/common-object-modifier.js";
-import { DragGestureProcessor } from "../../../ui/devices-dag/tools/modifier/gesture/drag-processor.js";
+import { TransformGestureProcessor } from "../../../ui/devices-dag/tools/modifier/gesture/transform-processor.js";
 import { SIGNAL_TYPES } from "../../../ui/devices-dag/dag-core/signal-types.js";
 import { buildWasdNodeConfig } from "../prefix-builders.js";
 import {
@@ -44,15 +44,18 @@ function buildSignalForwardNodeConfig(targetType) {
  * @description 鼠标右键驱动 chooser 框选；Enter 提交、Escape 取消、Delete/Backspace 删除选中对象；WASD 在 modifier 阶段产生 displacement。
  * @param {import("../../../ui/components/orchestration/viewport.js").Viewport} viewport - 视口实例
  * @param {import("../../../ui/devices-dag/tools/chooser/rectangle-object-chooser.js").RectangleObjectChooserTool} secondarySelectionTool - 右键框选工具
- * @returns {void}
+ * @returns {CommonObjectModifierTool} 右键修改工具实例
  */
 function mountSecondaryHandoff(viewport, secondarySelectionTool) {
   const scope = viewport.inputScope;
   const wfName = DEMO_WORKFLOW_NAMES.SECONDARY_CHOOSER;
 
+  const secondaryModifierTool = new CommonObjectModifierTool({
+    processor: new TransformGestureProcessor(),
+  });
   const secondaryHandoffTool = new HandoffWrapperTool({
     first: secondarySelectionTool,
-    second: new CommonObjectModifierTool({ processor: new DragGestureProcessor() }),
+    second: secondaryModifierTool,
   });
 
   scope.mountWorkflow(wfName, secondaryHandoffTool);
@@ -82,6 +85,8 @@ function mountSecondaryHandoff(viewport, secondarySelectionTool) {
       prefix: createEdgePrefix(buildWasdNodeConfig(code, vector)),
     });
   }
+
+  return secondaryModifierTool;
 }
 
 export { mountSecondaryHandoff };
