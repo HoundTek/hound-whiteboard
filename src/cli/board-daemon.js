@@ -89,6 +89,18 @@ function createQueue() {
 const DEFAULT_HANDOVER_GRACE_MS = 5000;
 
 /**
+ * 虽不触发视口渲染 flush 但会写入日志/盘面状态的路由（daemon 侧响应前须 flush 落盘）
+ * @type {Set<string>}
+ */
+const DAEMON_DISK_FLUSH_ROUTES = new Set([
+  "commitObjects",
+  "addActiveObjects",
+  "discardActiveObjects",
+  "endSupra",
+  "abortSupra",
+]);
+
+/**
  * 读取板目录下的 daemon 描述
  * @param {string} rootPath - 板目录
  * @returns {Promise<Object|null>} daemon 描述；无 daemon owner 或非法时为 null
@@ -694,27 +706,29 @@ async function startBoardDaemonLocked(options) {
       }
       if (message?.route === "daemon-hold") {
         ownerRefs += 1;
-        void syncRefCount();
-        ws.send(
-          JSON.stringify({
-            id: message.id,
-            ok: true,
-            result: { refCount: totalRefs() },
-          }),
-        );
+        void syncRefCount().then(() => {
+          ws.send(
+            JSON.stringify({
+              id: message.id,
+              ok: true,
+              result: { refCount: totalRefs() },
+            }),
+          );
+        });
         return;
       }
       if (message?.route === "daemon-release") {
         ownerRefs = Math.max(0, ownerRefs - 1);
-        void syncRefCount();
-        ws.send(
-          JSON.stringify({
-            id: message.id,
-            ok: true,
-            result: { refCount: totalRefs() },
-          }),
-        );
-        checkZeroAndExit();
+        void syncRefCount().then(() => {
+          ws.send(
+            JSON.stringify({
+              id: message.id,
+              ok: true,
+              result: { refCount: totalRefs() },
+            }),
+          );
+          checkZeroAndExit();
+        });
         return;
       }
       if (typeof message?.id === "number" && typeof message?.route === "string") {
@@ -797,7 +811,11 @@ async function handleOwnerRpc(session, ws, message) {
       route,
       params ?? {},
     );
-    if (entry.flush === "sync" || entry.flush === "async") {
+    if (
+      entry.flush === "sync" ||
+      entry.flush === "async" ||
+      DAEMON_DISK_FLUSH_ROUTES.has(route)
+    ) {
       await session.flush();
     }
     ws.send(JSON.stringify({ id, ok: true, result: result ?? null }));
