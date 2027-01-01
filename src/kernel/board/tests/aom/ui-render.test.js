@@ -12,10 +12,6 @@ class TestActiveObject extends BasicObject {
     this.rich.boundingBox = new RectangleRange(0, 0, 10, 10);
   }
 
-  isDirected() {
-    return false;
-  }
-
   isErasable() {
     return true;
   }

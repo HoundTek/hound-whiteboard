@@ -137,8 +137,11 @@ describe("BoardApi 查询面", () => {
     expect(Object.keys(summary).sort()).toEqual([
       "boundingBox",
       "choice",
+      "geometryMetrics",
       "id",
       "isActive",
+      "localBounds",
+      "pivot",
       "position",
       "renderPadding",
       "transform",
@@ -256,5 +259,30 @@ describe("BoardApi 查询面", () => {
     });
     const [summary] = api.queryObjects([id]);
     expect(summary.renderPadding).toBe(7);
+  });
+
+  test("queryObjects 摘要应携带 localBounds、pivot 与 geometryMetrics", async () => {
+    const { api } = createEnd("test");
+    const circleId = await api.addObject("CircleObject", {
+      position: { x: 10, y: 20 },
+      property: { pivot: { x: 3, y: -4 } },
+      data: { radius: 25 },
+    });
+    const strokeId = await api.addObject("StrokeObject", {
+      position: { x: 0, y: 0 },
+      data: { ...STROKE_DATA },
+    });
+
+    const [circleSummary, strokeSummary] = api.queryObjects([circleId, strokeId]);
+    expect(circleSummary.localBounds).toEqual({
+      left: -25,
+      top: -25,
+      width: 50,
+      height: 50,
+    });
+    expect(circleSummary.pivot).toEqual({ x: 3, y: -4 });
+    expect(circleSummary.geometryMetrics).toEqual({ radius: 25 });
+    expect(strokeSummary.pivot).toBeNull();
+    expect(strokeSummary.geometryMetrics).toBeNull();
   });
 });

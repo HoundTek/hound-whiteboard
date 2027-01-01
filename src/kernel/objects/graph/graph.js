@@ -13,16 +13,12 @@ import { BasicObject } from "../basic-obj.js";
  * @class
  * @extends BasicObject
  * @description
- * 表示一个图形，图形是不可擦的有向对象。
+ * 表示一个图形，图形是不可擦的对象。
  * @author Zhou Chenyu
  */
 class GraphObject extends BasicObject {
   constructor(id, position, property = {}, data = {}) {
     super(id, position, property, data);
-  }
-
-  isDirected() {
-    return true;
   }
 
   isErasable() {

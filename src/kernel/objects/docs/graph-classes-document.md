@@ -11,7 +11,7 @@
 - `EllipseObject`
 - `PolygonObject`
 
-它们都属于 **不可擦、可定向** 的图形对象。
+它们都属于 **不可擦** 的图形对象，可与所有对象一样通过 `property.pivot` 自定义局部旋转中心。
 
 ## `GraphObject`
 
@@ -23,10 +23,9 @@ src/kernel/objects/graph/graph.js
 
 它派生于 [BasicObject](./basic-classes-document.md)，并统一约定：
 
-- `isDirected()` 返回 `true`
 - `isErasable()` 返回 `false`
 
-因此图形对象不可被橡皮擦除，且旋转中心可自定义（见 [基础类型文档](./basic-classes-document.md)）。
+因此图形对象不可被橡皮擦除（见 [基础类型文档](./basic-classes-document.md)）。
 
 ## `CircleObject`
 

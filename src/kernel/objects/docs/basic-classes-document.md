@@ -48,11 +48,12 @@
 | `calculateRectangle()`              | 计算边界矩形                                 |
 | `calculateConvexHull()`             | 计算凸包                                     |
 | `getRange()`                        | 获取主判定范围                               |
+| `getLocalBounds()`                  | 获取未施加 transform 前的局部包围盒          |
+| `getGeometryMetrics()`              | 获取专属几何控制点所需的轻量标量摘要         |
 | `setProperty(property)`             | 合并属性                                     |
 | `getRenderPadding()`                | 从属性动态推导渲染留白（描边宽度一半 × transform 最大轴向缩放） |
 | `isErasable()`                      | 能否被对象擦除工具擦除；返回 true 时必须重写 `eraseData` |
 | `eraseData(trailPoints, radius)`    | 按橡皮轨迹擦除对象数据；与 `isErasable` 配对，返回剩余数据片段（`null` 未命中、空数组整体擦没），供 Core 侧分流回写 / 分裂 / 删除 |
-| `isDirected()`                      | 能否自定义旋转中心                           |
 | `getRenderBounds()`                 | 渲染包围盒（不含 `position`，供可见性、甩除与脏区判定；绘制由 `renderers/canvas` 按类型分派） |
 | `serialize()`                       | 序列化对象                                   |
 | `static parse(obj)`                 | 从序列化数据恢复对象                         |

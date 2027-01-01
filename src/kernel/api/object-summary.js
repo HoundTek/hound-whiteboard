@@ -22,6 +22,60 @@
  * @param {import("../objects/basic-obj.js").BasicObject} obj - 目标对象
  * @returns {import("../types/types.js").ObjectSummary} 对象摘要
  */
+/**
+ * 规整局部包围盒为纯数据矩形
+ * @param {import("../objects/basic-obj.js").BasicObject} obj - 目标对象
+ * @returns {{ left: number, top: number, width: number, height: number } | null} 纯数据局部包围盒
+ */
+function normalizeLocalBounds(obj) {
+  const localBounds = obj?.getLocalBounds?.();
+  if (
+    !localBounds ||
+    !Number.isFinite(localBounds.left) ||
+    !Number.isFinite(localBounds.top) ||
+    !Number.isFinite(localBounds.width) ||
+    !Number.isFinite(localBounds.height)
+  ) {
+    return null;
+  }
+  return {
+    left: localBounds.left,
+    top: localBounds.top,
+    width: localBounds.width,
+    height: localBounds.height,
+  };
+}
+
+/**
+ * 规整可选局部旋转中心
+ * @param {import("../objects/basic-obj.js").BasicObject} obj - 目标对象
+ * @returns {{ x: number, y: number } | null} 纯数据局部旋转中心
+ */
+function normalizePivot(obj) {
+  const pivot = obj?.property?.pivot;
+  if (
+    !pivot ||
+    !Number.isFinite(pivot.x) ||
+    !Number.isFinite(pivot.y)
+  ) {
+    return null;
+  }
+  return { x: pivot.x, y: pivot.y };
+}
+
+/**
+ * 规整轻量几何标量摘要
+ * @param {import("../objects/basic-obj.js").BasicObject} obj - 目标对象
+ * @returns {Record<string, number> | null} 标量摘要副本
+ */
+function normalizeGeometryMetrics(obj) {
+  const metrics = obj?.getGeometryMetrics?.();
+  if (!metrics || typeof metrics !== "object") {
+    return null;
+  }
+  return { ...metrics };
+}
+
 function buildObjectSummary(boardCore, obj) {
   const aom = boardCore.activeObjectManager;
   return {
@@ -37,6 +91,9 @@ function buildObjectSummary(boardCore, obj) {
       d: obj.transform.d,
     },
     boundingBox: obj.rich?.boundingBox,
+    localBounds: normalizeLocalBounds(obj),
+    pivot: normalizePivot(obj),
+    geometryMetrics: normalizeGeometryMetrics(obj),
     renderPadding: obj.getRenderPadding?.() ?? 0,
   };
 }

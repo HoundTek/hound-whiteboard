@@ -32,7 +32,6 @@ src/kernel/objects/graph/
 它们的共同特征是：
 
 - 派生自 `BasicObject`
-- `isDirected()` 返回 `true`
 - `isErasable()` 返回 `false`
 
 详见 [图形对象文档](./graph-classes-document.md)。
@@ -52,7 +51,6 @@ src/kernel/objects/stroke/stroke.js
 它的主要特征是：
 
 - 派生自 `BasicObject`
-- `isDirected()` 返回 `false`
 - `isErasable()` 返回 `true`
 - `eraseData(trailPoints, radius)` 按橡皮轨迹返回剩余点段（`null` 未命中、空数组整笔擦没），供 Core 侧分流回写 / 分裂 / 删除
 

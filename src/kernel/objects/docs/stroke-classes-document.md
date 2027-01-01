@@ -12,7 +12,6 @@ src/kernel/objects/stroke/stroke.js
 
 它派生于 [BasicObject](./basic-classes-document.md)，当前特征是：
 
-- `isDirected()` 返回 `false`（无向对象）
 - `isErasable()` 返回 `true`（可擦对象）
 
 ## 当前核心数据

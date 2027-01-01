@@ -76,8 +76,27 @@ class PolygonObject extends GraphObject {
    */
   setTransform(trans) {
     this.transform = trans;
+    this.bumpGeometryVersion();
     this.rich.worldPolygonRange = PolygonObject.createWorldRange(this.data, trans);
     this.calculateRectangle();
+  }
+
+  getLocalBounds() {
+    const points = this.rich.localPolygonRange?.points ?? [];
+    if (points.length === 0) {
+      return new RectangleRange(0, 0, 0, 0);
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const point of points) {
+      if (point.x < minX) minX = point.x;
+      if (point.y < minY) minY = point.y;
+      if (point.x > maxX) maxX = point.x;
+      if (point.y > maxY) maxY = point.y;
+    }
+    return new RectangleRange(minX, minY, maxX - minX, maxY - minY);
   }
 
   /**

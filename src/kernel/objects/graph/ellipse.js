@@ -94,6 +94,18 @@ class EllipseObject extends GraphObject {
     return EllipseObject.createRange(serialized.data ?? {}, Matrix.parse(serialized.transform));
   }
 
+  getLocalBounds() {
+    const rx = Number.isFinite(this.data.radiusX) ? Math.max(0, this.data.radiusX) : 0;
+    const ry = Number.isFinite(this.data.radiusY) ? Math.max(0, this.data.radiusY) : 0;
+    return new RectangleRange(-rx, -ry, rx * 2, ry * 2);
+  }
+
+  getGeometryMetrics() {
+    const rx = Number.isFinite(this.data.radiusX) ? Math.max(0, this.data.radiusX) : 0;
+    const ry = Number.isFinite(this.data.radiusY) ? Math.max(0, this.data.radiusY) : 0;
+    return { radiusX: rx, radiusY: ry };
+  }
+
   getRange() {
     return EllipseObject.createRange(this.data, this.transform);
   }

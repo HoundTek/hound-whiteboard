@@ -110,6 +110,28 @@ class BasicObject {
   }
 
   /**
+   * 获取未施加 transform 前的局部包围盒
+   * @description
+   * 供控制点与 OBB 选框在对象局部坐标系下推导定向包围盒；
+   * 默认返回零尺寸矩形，子类按自身几何覆盖。
+   * @returns {RectangleRange} 局部包围盒
+   */
+  getLocalBounds() {
+    return new RectangleRange(0, 0, 0, 0);
+  }
+
+  /**
+   * 获取对象专属几何控制点所需的轻量标量摘要
+   * @description
+   * 返回纯数据小对象（不得包含点列等大数组），供跨线程摘要与专属几何手柄读取；
+   * 默认无专属几何标量，返回 null。
+   * @returns {Record<string, number> | null} 几何标量摘要
+   */
+  getGeometryMetrics() {
+    return null;
+  }
+
+  /**
    * 合并对象属性
    * @param {Record<string, any>} [property={}] - 待写入属性
    * @returns {Record<string, any>} 最新属性
@@ -210,18 +232,6 @@ class BasicObject {
   }
 
   /**
-   * 标识对象是否是有向对象
-   * @type {boolean}
-   * @static
-   * @description
-   * 有向对象可以自定义旋转中心且绕该中心旋转。
-   * 无向对象的旋转中心固定在边界矩形中心。
-   */
-  isDirected() {
-    throw new Error("Method not implemented.");
-  }
-
-  /**
    * 该对象是否是可擦对象
    * @type {boolean}
    * @static
@@ -272,6 +282,7 @@ class BasicObject {
    */
   setTransform(trans) {
     this.transform = trans;
+    this.bumpGeometryVersion();
     this.calculateRectangle();
   }
 

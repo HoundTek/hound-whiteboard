@@ -81,6 +81,9 @@
  * @property {Point2D} position - 世界坐标位置
  * @property {TransformMatrix2D | undefined} [transform] - 对象变换矩阵
  * @property {import("../range/rectangle.js").RectangleRange} boundingBox - 外接矩形
+ * @property {{ left: number, top: number, width: number, height: number } | null} [localBounds] - 未变换局部包围盒
+ * @property {Point2D | null} [pivot] - 可选局部自定义旋转中心
+ * @property {Record<string, number> | null} [geometryMetrics] - 专属几何控制点轻量标量摘要
  * @property {number} [renderPadding] - 世界空间描边渲染留白
  *
  * @description
@@ -99,6 +102,9 @@
  * @property {Point2D} position - 世界坐标位置
  * @property {TransformMatrix2D | undefined} [transform] - 对象变换矩阵
  * @property {import("../range/rectangle.js").RectangleRange} boundingBox - 外接矩形
+ * @property {{ left: number, top: number, width: number, height: number } | null} [localBounds] - 未变换局部包围盒
+ * @property {Point2D | null} [pivot] - 可选局部自定义旋转中心
+ * @property {Record<string, number> | null} [geometryMetrics] - 专属几何控制点轻量标量摘要
  * @property {number} [renderPadding] - 世界空间描边渲染留白
  * @property {Record<string, any>} property - 样式属性快照
  * @property {Record<string, any>} data - 类型专属几何数据快照（如 points、radius）

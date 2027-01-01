@@ -85,6 +85,16 @@ class CircleObject extends GraphObject {
     return CircleObject.createRange(serialized.data ?? {}, Matrix.parse(serialized.transform));
   }
 
+  getLocalBounds() {
+    const r = Number.isFinite(this.data.radius) ? Math.max(0, this.data.radius) : 0;
+    return new RectangleRange(-r, -r, r * 2, r * 2);
+  }
+
+  getGeometryMetrics() {
+    const r = Number.isFinite(this.data.radius) ? Math.max(0, this.data.radius) : 0;
+    return { radius: r };
+  }
+
   getRange() {
     return CircleObject.createRange(this.data, this.transform);
   }

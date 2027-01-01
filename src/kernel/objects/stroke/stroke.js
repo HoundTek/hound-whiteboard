@@ -305,12 +305,26 @@ class StrokeObject extends BasicObject {
     this._onDataChange(Object.keys(data));
   }
 
-  isDirected() {
-    return false;
-  }
-
   isErasable() {
     return true;
+  }
+
+  getLocalBounds() {
+    const points = this.rich.localPathRange?.points ?? [];
+    if (points.length === 0) {
+      return new RectangleRange(0, 0, 0, 0);
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const point of points) {
+      if (point.x < minX) minX = point.x;
+      if (point.y < minY) minY = point.y;
+      if (point.x > maxX) maxX = point.x;
+      if (point.y > maxY) maxY = point.y;
+    }
+    return new RectangleRange(minX, minY, maxX - minX, maxY - minY);
   }
 
   calculateRichDatas() {
@@ -520,6 +534,17 @@ class StrokeObject extends BasicObject {
   }
   getRange() {
     return this.getWorldPathRange();
+  }
+
+  /**
+   * 获取笔画渲染留白
+   * @description renderStroke 在世界坐标系下以未缩放的 `property.width` 描边，留白固定为半线宽，不随 transform 缩放放大。
+   * @override
+   * @returns {number} 额外留白
+   */
+  getRenderPadding() {
+    const width = this.property.width;
+    return Number.isFinite(width) && width > 0 ? width / 2 : 0;
   }
 
   serialize() {
