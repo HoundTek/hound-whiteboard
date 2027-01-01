@@ -127,10 +127,10 @@ describe("CLI owner 写路径", () => {
               choice: "gui-choice",
             },
           ];
-        case "beginSupra":
+        case "allocateMolId":
+          return "gui/mol-1";
         case "modifyObjects":
         case "commitObjects":
-        case "endSupra":
           return null;
         default:
           return new Error(`unexpected route: ${request.route}`);

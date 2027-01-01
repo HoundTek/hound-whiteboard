@@ -66,10 +66,12 @@ class WorkerRpcDispatcher {
 
     run
       .then((value) => {
+        const molSeq = this.#host.getBoardCore?.()?.hitCommitter?.molSeq;
         this.#host.postMessage({
           type: "rpc-response",
           msgId,
           result: value,
+          ...(Number.isInteger(molSeq) && molSeq > 0 ? { molSeq } : {}),
         });
       })
       .catch((error) => {

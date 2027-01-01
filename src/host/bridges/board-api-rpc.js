@@ -124,6 +124,12 @@ class BoardApiRpc {
   #batchErrorHandlers;
 
   /**
+   * 分子序号同步订阅者集合
+   * @type {Set<Function>}
+   */
+  #molSeqHandlers;
+
+  /**
    * @param {{ postMessage: Function, addEventListener: Function, removeEventListener: Function }} endpoint - Worker 或 MessagePort 端点
    * @param {{ timeoutMs?: number }} [options={}] - RPC 配置选项
    */
@@ -150,6 +156,7 @@ class BoardApiRpc {
     this.#batchPending = false;
     this.#nextBatchId = 1;
     this.#batchErrorHandlers = new Set();
+    this.#molSeqHandlers = new Set();
     this.#endpoint.addEventListener("message", this.#messageListener);
   }
 
@@ -225,6 +232,16 @@ class BoardApiRpc {
 
     if (message.type !== "rpc-response") {
       return;
+    }
+
+    if (Number.isInteger(message.molSeq) && message.molSeq > 0) {
+      for (const handler of this.#molSeqHandlers) {
+        try {
+          handler(message.molSeq);
+        } catch {
+          // 订阅者异常不应中断响应分发
+        }
+      }
     }
 
     const pendingEntry = this.#pending.get(message.msgId);
@@ -329,10 +346,11 @@ class BoardApiRpc {
    * 创建并提交一个对象（由持板侧原子完成 id 分配）
    * @param {string} type - 对象类型名
    * @param {Object} [props] - 创建属性
+   * @param {Object} [options] - 提交选项（如 molId）
    * @returns {Promise<string>} 新对象的 objectId
    */
-  async addObject(type, props) {
-    return this.#call("addObject", { type, props });
+  async addObject(type, props, options) {
+    return this.#call("addObject", { type, props, options });
   }
 
   /**
@@ -442,7 +460,7 @@ class BoardApiRpc {
   /**
    * 永久删除对象集合
    * @param {string[]} objectIds - 要删除的对象 id 列表
-   * @param {Object} [options] - 删除选项（supraKey 指定超分子）
+   * @param {Object} [options] - 删除选项（molId 指定分子批次）
    * @returns {Promise<void>}
    */
   async deleteObjects(objectIds, options) {
@@ -452,7 +470,7 @@ class BoardApiRpc {
   /**
    * 将 AOM 动态图中的对象写回静态图
    * @param {string[]} objectIds - 要提交的对象 id 列表
-   * @param {Object} [options] - 提交选项（supraKey 指定超分子）
+   * @param {Object} [options] - 提交选项（molId 指定分子批次）
    * @returns {Promise<string[]>} 实际提交的对象 id 列表
    */
   async commitObjects(objectIds, options) {
@@ -462,7 +480,7 @@ class BoardApiRpc {
   /**
    * 将对象加入 AOM 动态图
    * @param {string[]} objectIds - 对象 id 列表
-   * @param {Object} [options] - 选择选项（supraKey 指定超分子）
+   * @param {Object} [options] - 选择选项（molId 指定分子批次）
    * @returns {Promise<string[]>} 实际接受的对象 id（缺失对象与远程活动对象被跳过）
    */
   async addActiveObjects(objectIds, options) {
@@ -472,7 +490,7 @@ class BoardApiRpc {
   /**
    * 将对象从 AOM 动态图移除
    * @param {string[]} objectIds - 对象 id 列表
-   * @param {Object} [options] - 选项（supraKey 指定超分子）
+   * @param {Object} [options] - 选项（molId 指定分子批次）
    * @returns {Promise<void>}
    */
   async discardActiveObjects(objectIds, options) {
@@ -673,11 +691,20 @@ class BoardApiRpc {
   }
 
   /**
-   * 执行撤销
-   * @returns {Promise<void>}
+   * 查询本端当前默认可撤销的实质操作摘要
+   * @returns {Promise<?{ id: string, molId: ?string, type: string }>} 最新可撤销记录摘要；无目标时为 null
    */
-  async undo() {
-    return this.#call("undo", {});
+  async queryLatestUndoableOperation() {
+    return this.#call("queryLatestUndoableOperation", {});
+  }
+
+  /**
+   * 执行撤销
+   * @param {string|{targetOperationIds?: string[], targetMolIds?: string[]}} [target] - 显式撤销目标
+   * @returns {Promise<{ undone: boolean, targetNodeId: ?string, targetOperationIds: string[], forcedEndMolIds: string[] }>}
+   */
+  async undo(target) {
+    return this.#call("undo", target !== undefined && target !== null ? { target } : {});
   }
 
   /**
@@ -689,36 +716,17 @@ class BoardApiRpc {
   }
 
   /**
-   * 开启一个超分子
-   * @param {string} key - 超分子 key（调用方提供的会话标识）
-   * @returns {Promise<void>}
+   * 分配一个分子批次 id
+   * @returns {Promise<string>} 分子 id
    */
-  async beginSupra(key) {
-    return this.#call("beginSupra", { key });
-  }
-
-  /**
-   * 闭合一个超分子
-   * @param {string} key - 超分子 key
-   * @returns {Promise<void>}
-   */
-  async endSupra(key) {
-    return this.#call("endSupra", { key });
-  }
-
-  /**
-   * 中止一个超分子（丢弃未闭合分子并逐个撤销已物化成员）
-   * @param {string} key - 超分子 key
-   * @returns {Promise<void>}
-   */
-  async abortSupra(key) {
-    return this.#call("abortSupra", { key });
+  async allocateMolId() {
+    return this.#call("allocateMolId", {});
   }
 
   /**
    * 开启一个增量式分子（手势 begin）
    * @param {string[]} objectIds - 分子覆盖的对象 id 列表
-   * @param {Object} [options] - 选项（supraKey 指定归属超分子；create 标记创建型分子）
+   * @param {Object} [options] - 选项（molId 预分配分子 id；create 标记创建型分子）
    * @returns {Promise<string>} 分子 id
    */
   async beginMol(objectIds, options) {
@@ -1096,6 +1104,16 @@ class BoardApiRpc {
   }
 
   /**
+   * 订阅 Worker 响应携带的分子序号同步通知
+   * @param {(molSeq: number) => void} handler - 序号通知处理器
+   * @returns {Function} 取消订阅函数
+   */
+  onMolSeq(handler) {
+    this.#molSeqHandlers.add(handler);
+    return () => this.#molSeqHandlers.delete(handler);
+  }
+
+  /**
    * 销毁 RPC 端点绑定并拒绝所有未完成请求
    * @param {string} [reason="BoardApiRpc destroyed."] - 销毁原因
    * @returns {void}
@@ -1103,6 +1121,7 @@ class BoardApiRpc {
   destroy(reason = "BoardApiRpc destroyed.") {
     this.#endpoint.removeEventListener("message", this.#messageListener);
     this.#batchErrorHandlers.clear();
+    this.#molSeqHandlers.clear();
 
     if (!this.#ready) {
       this.#rejectReady?.(createRpcError(reason, "RPC_DESTROYED"));

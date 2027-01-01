@@ -14,7 +14,6 @@ import {
   compareRecords,
   createAddObjectOperation,
   createBranchGroupOperation,
-  createCloseSupraOperation,
   createRedoOperation,
   createRestoreVersionOperation,
   createUndoOperation,
@@ -287,8 +286,6 @@ async function createRemoteStrokeRecord(source, { time = 1, operationSetRoot = n
     operationSetRoot,
     sourceWatermark: Object.fromEntries([[source, 1]]),
     molId: null,
-    supraId: null,
-    supraOpId: null,
   };
 }
 
@@ -2191,7 +2188,6 @@ describe("网络协调器", () => {
           source: "a",
           groupId: "main",
           baseParentIds: ["a/op-2"],
-          supraKey: null,
           create: false,
           seq: 1,
           entries: [{ objectId: "a/1", before: null }],
@@ -2365,20 +2361,29 @@ describe("网络协调器", () => {
     }
   });
 
-  test("被拒绝 close-supra 使 targetSupraId undo 级联隔离", async () => {
+  test("被拒绝目标操作使 targetOperationIds undo 级联隔离", async () => {
     const receiver = createEnd("receiver");
-    const closeSupra = createCloseSupraOperation({
-      id: "closer/op-1",
-      source: "closer",
+    const badOp = createAddObjectOperation({
+      id: "target/op-1",
+      source: "target",
       time: 1,
       operationSetRoot: "bad-root",
-      supraId: "closer/supra-1",
+      chunkId: "1",
+      objectId: "target/1",
+      data: {
+        id: "target/1",
+        type: "StrokeObject",
+        position: { x: 0, y: 0 },
+        transform: { a: 1, b: 0, c: 0, d: 1 },
+        property: {},
+        data: { points: [{ x: 0, y: 0 }, { x: 1, y: 1 }] },
+      },
     });
     const undo = createUndoOperation({
       id: "undo/op-1",
       source: "undo",
       time: 2,
-      targetSupraId: "closer/supra-1",
+      targetOperationIds: [badOp.id],
     });
     const rejections = [];
     const ingestor = createRemoteRecordIngestor({
@@ -2394,7 +2399,7 @@ describe("网络协调器", () => {
         rejected: 0,
       });
 
-      await expect(ingestor.ingest([closeSupra])).resolves.toEqual({
+      await expect(ingestor.ingest([badOp])).resolves.toEqual({
         applied: 0,
         pending: 0,
         rejected: 2,
@@ -2402,8 +2407,8 @@ describe("网络协调器", () => {
       const rejectionById = new Map(
         rejections.map(({ error, record }) => [record.id, error]),
       );
-      expect(rejectionById.get(closeSupra.id).message).toContain("操作集根不匹配");
-      expect(rejectionById.get(undo.id).message).toContain(closeSupra.id);
+      expect(rejectionById.get(badOp.id).message).toContain("操作集根不匹配");
+      expect(rejectionById.get(undo.id).message).toContain(badOp.id);
       expect(receiver.boardCore.operationLog.size).toBe(0);
     } finally {
       ingestor.close();

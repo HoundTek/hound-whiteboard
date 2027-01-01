@@ -76,7 +76,7 @@ function hasFullPatchFlags(flags) {
  * 确保对象在 AOM 活动图中（未选中则补选择），返回其当前状态
  * @param {Object} session - 板会话
  * @param {string[]} ids - 对象 id 列表
- * @param {Object} [options] - 选择选项（supraKey 指定超分子；choice 命名选择）
+ * @param {Object} [options] - 选择选项（molId 指定分子批次；choice 命名选择）
  * @returns {Promise<Object[]>} 对象当前状态（queryObjects 摘要）
  */
 async function ensureActive(session, ids, options) {
@@ -356,18 +356,24 @@ async function cmdModify(session, args, flags) {
     await modifyChoice(session, owner, flags, id);
     return;
   }
-  // 单对象未选中：choose→modify→commit 超分子链，一条记录原子完成
-  // supraKey 显式传给每个分子操作，否则其内部各自开启内层超分子，合并不到一处
+  // 单对象未选中：choose→modify→commit 共享同一 molId，作为单次原子批次提交
   const patch = await buildModifyPatch(flags, summary);
-  const supraKey = `cli-supra/${Date.now()}`;
-  await session.api.beginSupra(supraKey);
+  const molId = await session.api.allocateMolId();
   try {
-    await session.api.addActiveObjects([id], { supraKey });
+    await session.api.addActiveObjects([id], { molId });
     await session.api.modifyObject(id, patch);
-    await session.api.commitObjects([id], { supraKey });
-    await session.api.endSupra(supraKey);
+    await session.api.commitObjects([id], { molId });
   } catch (error) {
-    await session.api.abortSupra(supraKey);
+    try {
+      await session.api.discardActiveObjects([id], { molId });
+    } catch {
+      /* 清理失败不覆盖原始错误 */
+    }
+    try {
+      await session.api.undo({ targetMolIds: [molId] });
+    } catch {
+      /* 回滚失败不覆盖原始错误 */
+    }
     throw error;
   }
   printResult(
@@ -430,16 +436,23 @@ async function modifyChoice(session, name, flags, onlyId) {
     );
     return;
   }
-  // 非 daemon 连接（直读会话）不应到达写路径；防御性保留原子成链语义
-  const supraKey = `cli-supra/${Date.now()}`;
-  await session.api.beginSupra(supraKey);
+  // 非 daemon 连接（直读会话）不应到达写路径；防御性保留原子成批语义
+  const molId = await session.api.allocateMolId();
   try {
-    await ensureActive(session, ids, { supraKey, choice: name });
+    await ensureActive(session, ids, { molId, choice: name });
     await session.api.modifyObjects(patches);
-    await session.api.commitObjects(ids, { supraKey });
-    await session.api.endSupra(supraKey);
+    await session.api.commitObjects(ids, { molId });
   } catch (error) {
-    await session.api.abortSupra(supraKey);
+    try {
+      await session.api.discardActiveObjects(ids, { molId });
+    } catch {
+      /* 清理失败不覆盖原始错误 */
+    }
+    try {
+      await session.api.undo({ targetMolIds: [molId] });
+    } catch {
+      /* 回滚失败不覆盖原始错误 */
+    }
     throw error;
   }
   printResult(

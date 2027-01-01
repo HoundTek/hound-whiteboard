@@ -272,7 +272,7 @@ function logHitState(boardCore, boardApi) {
       source: record.source,
       time: record.time,
       parentId: record.parentId,
-      supraOpId: record.supraOpId,
+      molId: record.molId ?? null,
       payload: record.payload,
     };
   }

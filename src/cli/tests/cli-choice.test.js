@@ -85,8 +85,7 @@ describe("CLI choice/modify 命令", () => {
       const { stdout: treeOut } = await runCli(["history", "tree", "--path", dir]);
       expect(treeOut).toContain("cli/op-3  choose-object");
       expect(treeOut).toContain("cli/op-4  modify-object");
-      expect(treeOut).toContain("cli/op-5  unchoose-object");
-      expect(treeOut).toContain("cli/op-6  close-supra  [视图, 写入]");
+      expect(treeOut).toContain("cli/op-5  unchoose-object  [视图, 写入]");
 
       // choice 增量：两对象各自平移（daemon 模式驻留 AOM，提交前静态图不变）
       await runCli(["choose", id1.trim(), id2.trim(), "--choice", "mv", "--daemon", "choice-test"]);

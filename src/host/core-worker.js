@@ -670,7 +670,7 @@ class CoreWorkerRuntime {
           time: record.time ?? null,
           parentIds: Array.isArray(record.parentIds) ? [...record.parentIds] : [],
           objectId: record.payload?.objectId ?? null,
-          supraId: record.supraId ?? null,
+          molId: record.molId ?? null,
           historyHash: api.queryHistoryHash(),
           stateHash,
           derivedStateHash,

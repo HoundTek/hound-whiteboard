@@ -31,66 +31,17 @@ function maxSeqBySource(records) {
 }
 
 /**
- * 按超分子分组记录
- * @param {Map<string, Object>} pending - 待接入记录表
- * @returns {Object[][]} 分组结果
- */
-function groupPending(pending) {
-  const groups = [];
-  const bySupra = new Map();
-  for (const record of pending.values()) {
-    const supraId = record.supraId ?? null;
-    if (supraId === null) {
-      groups.push([record]);
-      continue;
-    }
-    let group = bySupra.get(supraId);
-    if (group === undefined) {
-      group = [];
-      bySupra.set(supraId, group);
-    }
-    group.push(record);
-  }
-  for (const group of bySupra.values()) {
-    group.sort((a, b) => {
-      if (a.source !== b.source) return a.source < b.source ? -1 : 1;
-      return parseOperationId(a.id).n - parseOperationId(b.id).n;
-    });
-    let run = [group[0]];
-    groups.push(run);
-    for (let i = 1; i < group.length; i += 1) {
-      const prev = parseOperationId(group[i - 1].id).n;
-      const curr = parseOperationId(group[i].id).n;
-      if (curr !== prev + 1) {
-        run = [];
-        groups.push(run);
-      }
-      run.push(group[i]);
-    }
-  }
-  return groups;
-}
-
-/**
  * 取记录应用前必须已经进入日志的语义目标
  * @param {Object} record - 操作记录
- * @param {import("../../kernel/hit/operation-log.js").OperationLog} log - 当前操作日志
- * @returns {string[]|null} 目标记录 id 列表；目标超分子尚未闭合时为 null
+ * @returns {string[]} 目标记录 id 列表
  */
-function semanticDependencies(record, log) {
+function semanticDependencies(record) {
   switch (record.type) {
-    case OPERATION_TYPES.UNDO: {
-      const dependencies = [
+    case OPERATION_TYPES.UNDO:
+      return [
         ...(record.payload.targetOperationIds ?? []),
         ...(typeof record.payload.targetNodeId === "string" ? [record.payload.targetNodeId] : []),
       ];
-      if (typeof record.payload.targetSupraId === "string") {
-        const close = log.getSupraClose(record.payload.targetSupraId);
-        if (close === null) return null;
-        dependencies.push(close.id);
-      }
-      return dependencies;
-    }
     case OPERATION_TYPES.REDO:
       return [record.payload.targetUndoId];
     case OPERATION_TYPES.BRANCH_GROUP:
@@ -192,23 +143,6 @@ function createRemoteRecordIngestor(options) {
   };
 
   /**
-   * 查找指定超分子对应的已隔离 close-supra 记录 id
-   * @param {string} supraId - 超分子 id
-   * @returns {string|null} 已隔离 close-supra 记录的 id；不存在时为 null
-   */
-  const rejectedCloseSupraId = (supraId) => {
-    for (const [id, entry] of rejected) {
-      if (
-        entry.record.type === OPERATION_TYPES.CLOSE_SUPRA &&
-        entry.record.payload.supraId === supraId
-      ) {
-        return id;
-      }
-    }
-    return null;
-  };
-
-  /**
    * 级联隔离仍等待已被拒绝依赖的记录，直到不再产生新的隔离
    * @returns {void}
    */
@@ -233,13 +167,6 @@ function createRemoteRecordIngestor(options) {
             }
           }
         }
-        if (
-          blockedId === null &&
-          record.type === OPERATION_TYPES.UNDO &&
-          typeof record.payload.targetSupraId === "string"
-        ) {
-          blockedId = rejectedCloseSupraId(record.payload.targetSupraId);
-        }
         if (blockedId === null) continue;
         const error = record.type === OPERATION_TYPES.BRANCH_GROUP &&
           blockedId === record.payload.targetVersionId
@@ -255,7 +182,7 @@ function createRemoteRecordIngestor(options) {
    * 判定分组是否可接入
    * @param {Object[]} group - 记录分组
    * @param {Map<string, number>} nextSeq - 当前日志连续前缀的下一序号
-   * @param {{has: Function, get: Function, getSupraClose: Function}} [targetLog=log] - 用于检查依赖的日志视图
+   * @param {{has: Function, get: Function}} [targetLog=log] - 用于检查依赖的日志视图
    * @returns {boolean} 是否可接入
    */
   const isGroupApplicable = (group, nextSeq, targetLog = log) => {
@@ -271,11 +198,9 @@ function createRemoteRecordIngestor(options) {
       if (parsed === null || parsed.source !== record.source || parsed.n !== expected) {
         return false;
       }
-      const semantic = semanticDependencies(record, targetLog);
-      if (semantic === null) return false;
       const dependencies = [
         ...(record.parentIds ?? (record.parentId === null ? [] : [record.parentId])),
-        ...semantic,
+        ...semanticDependencies(record),
       ];
       for (const id of dependencies) {
         // 内置初始版本不进日志，视为恒已满足
@@ -300,19 +225,12 @@ function createRemoteRecordIngestor(options) {
     const virtualLog = {
       has: (id) => virtualById.has(id) || log.has(id),
       get: (id) => virtualById.get(id) ?? log.get(id),
-      getSupraClose: (supraId) => {
-        for (const r of virtualById.values()) {
-          if (r.type === OPERATION_TYPES.CLOSE_SUPRA && r.payload?.supraId === supraId) {
-            return r;
-          }
-        }
-        return log.getSupraClose(supraId);
-      },
     };
     const remaining = new Map(pending);
     const readyGroups = [];
     for (;;) {
-      const applicable = groupPending(remaining)
+      const applicable = [...remaining.values()]
+        .map((record) => [record])
         .filter((group) => isGroupApplicable(group, nextSeq, virtualLog))
         .sort((a, b) => compareRecords(a[0], b[0]));
       if (applicable.length === 0) break;

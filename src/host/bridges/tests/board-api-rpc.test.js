@@ -642,6 +642,8 @@ describe("BoardApiRpc", () => {
       ["rebuildHistoryCursorFromLog", [], []],
       ["queryViewDigest", [], []],
       ["collectMissingDerivedBlobHashes", [], []],
+      ["allocateMolId", [], []],
+      ["queryLatestUndoableOperation", [], []],
     ];
 
     for (const [method, callArgs, expectedInvokeArgs] of cases) {

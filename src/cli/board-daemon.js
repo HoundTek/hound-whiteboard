@@ -96,8 +96,6 @@ const DAEMON_DISK_FLUSH_ROUTES = new Set([
   "commitObjects",
   "addActiveObjects",
   "discardActiveObjects",
-  "endSupra",
-  "abortSupra",
 ]);
 
 /**

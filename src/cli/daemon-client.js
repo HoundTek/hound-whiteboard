@@ -172,10 +172,12 @@ async function createRpcSession({ url, token, source, rootPath }) {
     rootPath,
     invoke,
     api: {
-      addObject: (type, props) => invoke("addObject", { type, props }),
-      deleteObjects: (ids) => invoke("deleteObjects", { objectIds: ids }),
-      undo: (targetNodeId) =>
-        invoke("undo", targetNodeId != null ? { targetNodeId } : {}),
+      addObject: (type, props, options) => invoke("addObject", { type, props, options }),
+      deleteObjects: (ids, options) => invoke("deleteObjects", { objectIds: ids, options }),
+      undo: (target) =>
+        invoke("undo", target != null ? { target } : {}),
+      queryLatestUndoableOperation: () => invoke("queryLatestUndoableOperation", {}),
+      allocateMolId: () => invoke("allocateMolId", {}),
       redo: () => invoke("redo", {}),
       queryBoardInfo: () => invoke("queryBoardInfo", {}),
       queryObjectList: () => invoke("queryObjectList", {}),
@@ -209,9 +211,6 @@ async function createRpcSession({ url, token, source, rootPath }) {
       modifyObject: (objectId, patch) =>
         invoke("modifyObject", { objectId, patch }),
       modifyObjects: (patches) => invoke("modifyObjects", { patches }),
-      beginSupra: (key) => invoke("beginSupra", { key }),
-      endSupra: (key) => invoke("endSupra", { key }),
-      abortSupra: (key) => invoke("abortSupra", { key }),
       queryOpenMols: () => invoke("queryOpenMols", {}),
       shutdown: () => invoke("daemon-shutdown", {}),
       hold: () => invoke("daemon-hold", {}),

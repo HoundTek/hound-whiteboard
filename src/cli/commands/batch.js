@@ -169,15 +169,22 @@ async function executeBatchOperation(session, operation, index) {
         );
       }
       const patch = buildBatchPatch(op, summary);
-      const supraKey = `cli-batch/${Date.now()}/${index}`;
-      await session.api.beginSupra(supraKey);
+      const molId = await session.api.allocateMolId();
       try {
-        await ensureActive(session, [id], { supraKey });
+        await ensureActive(session, [id], { molId });
         await session.api.modifyObject(id, patch);
-        await session.api.commitObjects([id], { supraKey });
-        await session.api.endSupra(supraKey);
+        await session.api.commitObjects([id], { molId });
       } catch (error) {
-        await session.api.abortSupra(supraKey);
+        try {
+          await session.api.discardActiveObjects([id], { molId });
+        } catch {
+          /* 清理失败不覆盖原始错误 */
+        }
+        try {
+          await session.api.undo({ targetMolIds: [molId] });
+        } catch {
+          /* 回滚失败不覆盖原始错误 */
+        }
         throw error;
       }
       return { index, op: "modify", objectId: id, committed: true };

@@ -378,7 +378,7 @@ describe("CoreWorker 同步接线", () => {
       // （渲染侧预览应用由 renderer 单测覆盖；此处验证集成链路收到并转发）
       peer.coordinator.sendAwareness({
         kind: "mol-begin",
-        molId: "peer/mol-1",
+        molId: "peer/mol-2",
         groupId: "main",
         baseParentIds: ["peer/op-1"],
         entries: [
@@ -391,7 +391,7 @@ describe("CoreWorker 同步接线", () => {
             (m) =>
               m.type === "awareness" &&
               m.awarenessType === "mol-begin" &&
-              m.data?.molId === "peer/mol-1" &&
+              m.data?.molId === "peer/mol-2" &&
               m.data?.entries?.some((e) => e.objectId === "peer/1"),
           ),
         "worker 收到并转发 mol-begin",
@@ -402,7 +402,7 @@ describe("CoreWorker 同步接线", () => {
         kind: "mol-amend",
         mols: [
           {
-            molId: "peer/mol-1",
+            molId: "peer/mol-2",
             seq: 1,
             groupId: "main",
             baseParentIds: ["peer/op-1"],
@@ -420,7 +420,7 @@ describe("CoreWorker 同步接线", () => {
               m.awarenessType === "mol-amend" &&
               m.data?.mols?.some(
                 (mol) =>
-                  mol.molId === "peer/mol-1" &&
+                  mol.molId === "peer/mol-2" &&
                   mol.entries?.some(
                     (e) =>
                       e.objectId === "peer/1" && e.patch?.position?.x === 60,
@@ -437,7 +437,7 @@ describe("CoreWorker 同步接线", () => {
       // 分子物化完成：mol-end 到达 worker（预览清理的触发信号）
       peer.coordinator.sendAwareness({
         kind: "mol-end",
-        molId: "peer/mol-1",
+        molId: "peer/mol-2",
         groupId: "main",
         baseParentIds: ["peer/op-1"],
       });
@@ -447,7 +447,7 @@ describe("CoreWorker 同步接线", () => {
             (m) =>
               m.type === "awareness" &&
               m.awarenessType === "mol-end" &&
-              m.data?.molId === "peer/mol-1",
+              m.data?.molId === "peer/mol-2",
           ),
         "worker 收到 mol-end",
       );
@@ -498,7 +498,7 @@ describe("CoreWorker 同步接线", () => {
 
       const molBegin = {
         kind: "mol-begin",
-        molId: "peer/mol-1",
+        molId: "peer/mol-2",
         groupId: "main",
         baseParentIds: ["peer/op-1"],
         entries: [
@@ -579,7 +579,7 @@ describe("CoreWorker 同步接线", () => {
 
       const molBegin = {
         kind: "mol-begin",
-        molId: "peer/mol-1",
+        molId: "peer/mol-2",
         groupId: "main",
         baseParentIds: ["peer/op-1"],
         entries: [
