@@ -31,8 +31,8 @@ function _getOverlayEntryBounds(entry) {
     return RectangleRange.fromRectLike(g.screenRect);
   }
 
-  if (entry.type === "point" && g.screenPoint) {
-    const r = g.radius ?? 4;
+  if ((entry.type === "point" || entry.type === "handle") && g.screenPoint) {
+    const r = (g.radius ?? 5) + (entry.style?.lineWidth ?? 1.5) + 2;
     return new RectangleRange(
       g.screenPoint.x - r,
       g.screenPoint.y - r,
@@ -206,6 +206,8 @@ class UiRenderer extends CanvasHost {
         this.drawPointEntry(context, pointEntry),
       drawPathEntry: (context, pathEntry) =>
         this.drawPathEntry(context, pathEntry),
+      drawHandleEntry: (context, handleEntry) =>
+        this.drawHandleEntry(context, handleEntry),
     };
 
     for (const provider of this.overlayProviders) {
@@ -306,6 +308,73 @@ class UiRenderer extends CanvasHost {
   }
 
   /**
+   * 绘制多形态控制点 overlay 条目
+   * @description 支持 square / circle / diamond / crosshair 四种形状，屏幕像素尺寸恒定。
+   * @param {CanvasRenderingContext2D} context - 画布上下文
+   * @param {import("./ui-overlay-factory.js").UiOverlayEntry} entry - 控制点条目
+   */
+  drawHandleEntry(context, entry = {}) {
+    const g = entry.geometry;
+    if (!g?.screenPoint) return;
+
+    const sp = g.screenPoint;
+    if (typeof sp.x !== "number" || typeof sp.y !== "number") return;
+
+    const r = Number.isFinite(g.radius) ? g.radius : 5;
+    const shape = g.shape ?? "square";
+    const style = entry.style ?? {};
+    const fill = style.fillStyle ?? "#ffffff";
+    const stroke = style.strokeStyle ?? "#007aff";
+    const lineWidth = Number.isFinite(style.lineWidth) ? style.lineWidth : 1.5;
+
+    context.save();
+    context.lineWidth = lineWidth;
+
+    if (shape === "square") {
+      context.fillStyle = fill;
+      context.fillRect(sp.x - r, sp.y - r, r * 2, r * 2);
+      context.strokeStyle = stroke;
+      context.strokeRect(sp.x - r, sp.y - r, r * 2, r * 2);
+    } else if (shape === "circle") {
+      context.beginPath();
+      context.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+      context.fillStyle = fill;
+      context.fill();
+      context.strokeStyle = stroke;
+      context.stroke();
+    } else if (shape === "diamond") {
+      context.beginPath();
+      context.moveTo(sp.x, sp.y - r);
+      context.lineTo(sp.x + r, sp.y);
+      context.lineTo(sp.x, sp.y + r);
+      context.lineTo(sp.x - r, sp.y);
+      context.closePath();
+      context.fillStyle = fill;
+      context.fill();
+      context.strokeStyle = stroke;
+      context.stroke();
+    } else if (shape === "crosshair") {
+      const innerR = Math.max(2, r * 0.65);
+      context.beginPath();
+      context.arc(sp.x, sp.y, innerR, 0, Math.PI * 2);
+      context.fillStyle = stroke;
+      context.fill();
+      context.strokeStyle = fill;
+      context.stroke();
+      context.beginPath();
+      context.moveTo(sp.x - r, sp.y);
+      context.lineTo(sp.x + r, sp.y);
+      context.moveTo(sp.x, sp.y - r);
+      context.lineTo(sp.x, sp.y + r);
+      context.strokeStyle = fill;
+      context.lineWidth = Math.max(1.2, lineWidth);
+      context.stroke();
+    }
+
+    context.restore();
+  }
+
+  /**
    * 绘制路径 overlay 条目
    * @description 连接 screenPoints 中的点画一条折线/闭合路径。
    * @param {CanvasRenderingContext2D} context - 画布上下文
@@ -346,6 +415,16 @@ class UiRenderer extends CanvasHost {
       context.fill();
     }
     context.restore();
+  }
+
+  /**
+   * 取消积压的调度帧并立即同步全量刷新 UI 覆盖层
+   * @description 供 Viewport.onRenderFrame 在同一 rAF 内锁步重绘选框与控制点，消除滞后果冻。
+   * @returns {RectangleRange[]} 本次实际处理的脏区
+   */
+  flushNow() {
+    this._scheduler?.cancel?.();
+    return this.flush([]);
   }
 
   /**

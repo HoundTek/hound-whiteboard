@@ -527,9 +527,9 @@ describe("Viewport (constructor unit)", () => {
         { width: 800, height: 600 },
         "main",
       );
-      const invalidateViewportSpy = jest.spyOn(
+      const flushNowSpy = jest.spyOn(
         viewport.uiRenderer,
-        "invalidateViewport",
+        "flushNow",
       );
       const liveBitmap = createNoopImageBitmap({ width: 800, height: 600 });
 
@@ -552,7 +552,7 @@ describe("Viewport (constructor unit)", () => {
       expect(viewport.renderedFrameCount).toBe(1);
       expect(viewport.getRenderedStrokePointCount("demo/1")).toBe(4);
       expect(viewport.getRenderedStrokePointCount("demo/2")).toBe(0);
-      expect(invalidateViewportSpy).toHaveBeenCalledTimes(1);
+      expect(flushNowSpy).toHaveBeenCalledTimes(1);
 
       viewport.onRenderFrame({
         viewportId: "main",

@@ -226,6 +226,20 @@ class Viewport {
   #renderedStrokePointCounts = new Map();
 
   /**
+   * 最近一帧 Worker 已渲染的活动对象位姿快照索引（objectId → 位姿）
+   * @type {Map<string, Object>}
+   * @private
+   */
+  #renderedActiveObjectPoses = new Map();
+
+  /**
+   * 最近一帧 Worker 已上屏渲染的视口状态（origin / zoom）
+   * @type {{ origin: Vector, zoom: number } | null}
+   * @private
+   */
+  #renderedViewportState = null;
+
+  /**
    * 上一次 flush 请求时已收到的帧数
    * @type {number}
    * @private
@@ -339,6 +353,22 @@ class Viewport {
 
   set zoom(value) {
     this.setViewportState({ zoom: value });
+  }
+
+  /**
+   * 最近一帧 Worker 已上屏渲染的视口原点（无 Worker 帧时回退到实时 origin）
+   * @type {Vector}
+   */
+  get renderedOrigin() {
+    return this.#renderedViewportState?.origin ?? this.origin;
+  }
+
+  /**
+   * 最近一帧 Worker 已上屏渲染的缩放因子（无 Worker 帧时回退到实时 zoom）
+   * @type {number}
+   */
+  get renderedZoom() {
+    return this.#renderedViewportState?.zoom ?? this.zoom;
   }
 
   /**
@@ -509,7 +539,9 @@ class Viewport {
       return;
     }
 
-    this.requestViewportUiRender();
+    if (this.#renderedViewportState === null) {
+      this.requestViewportUiRender();
+    }
     this.#scheduleViewportSync();
   }
 
@@ -785,11 +817,45 @@ class Viewport {
   }
 
   /**
+   * 获取最近一帧 Worker 已上屏渲染的活动对象位姿快照
+   * @param {string | number} objectId - 对象 id
+   * @returns {Object | null} 位姿快照；不存在时返回 null
+   */
+  getRenderedObjectPose(objectId) {
+    if (objectId == null) return null;
+    return this.#renderedActiveObjectPoses.get(String(objectId)) ?? null;
+  }
+
+  /**
+   * 当前是否持有来自 Worker render-frame 的已上屏活动对象位姿
+   * @returns {boolean}
+   */
+  hasRenderedObjectPoses() {
+    return this.#renderedActiveObjectPoses.size > 0;
+  }
+
+  /**
    * 处理来自 Worker 的一帧渲染结果
-   * @param {{ viewportId?: string | number, liveBitmap?: ImageBitmap, activeStrokePointCounts?: Record<string, number> }} frameData - 渲染帧消息
+   * @param {{ viewportId?: string | number, liveBitmap?: ImageBitmap, activeStrokePointCounts?: Record<string, number>, activeObjectPoses?: Record<string, Object> }} frameData - 渲染帧消息
    */
   onRenderFrame(frameData) {
-    const { liveBitmap, activeStrokePointCounts } = frameData ?? {};
+    const { liveBitmap, activeStrokePointCounts, activeObjectPoses, viewportState } =
+      frameData ?? {};
+
+    if (
+      viewportState &&
+      typeof viewportState === "object" &&
+      viewportState.origin &&
+      Number.isFinite(viewportState.origin.x) &&
+      Number.isFinite(viewportState.origin.y) &&
+      Number.isFinite(viewportState.zoom) &&
+      viewportState.zoom > 0
+    ) {
+      this.#renderedViewportState = {
+        origin: new Vector(viewportState.origin.x, viewportState.origin.y),
+        zoom: viewportState.zoom,
+      };
+    }
 
     if (liveBitmap && this.#canvasCtx) {
       const canvas = this.#canvas;
@@ -810,9 +876,21 @@ class Viewport {
         }
       }
     }
+    this.#renderedActiveObjectPoses.clear();
+    if (activeObjectPoses && typeof activeObjectPoses === "object") {
+      for (const [id, pose] of Object.entries(activeObjectPoses)) {
+        if (pose && typeof pose === "object") {
+          this.#renderedActiveObjectPoses.set(String(id), pose);
+        }
+      }
+    }
     this.#renderedFrameCount += 1;
 
-    this.uiRenderer?.invalidateViewport();
+    if (typeof this.uiRenderer?.flushNow === "function") {
+      this.uiRenderer.flushNow();
+    } else {
+      this.uiRenderer?.invalidateViewport();
+    }
   }
 
   /**
@@ -837,6 +915,8 @@ class Viewport {
     this.#pendingRenderFrame?.liveBitmap?.close?.();
     this.#pendingRenderFrame = null;
     this.#renderedStrokePointCounts.clear();
+    this.#renderedActiveObjectPoses.clear();
+    this.#renderedViewportState = null;
 
     this.#worker.removeEventListener("message", this.#workerMessageListener);
     this.#awarenessListeners.clear();

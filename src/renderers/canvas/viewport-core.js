@@ -23,6 +23,68 @@ import { clampViewportZoom } from "./viewport-zoom.js";
 import { quantizeOriginToDevicePixel } from "./tile-grid.js";
 
 /**
+ * 为活动层对象构建轻量位姿快照（随 render-frame 同步回传 UI 线程以锁步绘制控制点）
+ * @param {import("../../kernel/objects/basic-obj.js").BasicObject} objectInstance - 活动层对象实例
+ * @returns {Object | null} 纯数据位姿快照
+ */
+function buildActiveObjectPose(objectInstance) {
+  if (!objectInstance || objectInstance.id == null) return null;
+  const pos = objectInstance.position;
+  const trans = objectInstance.transform;
+  const box = objectInstance.rich?.boundingBox;
+  const localBounds = objectInstance.getLocalBounds?.();
+  const pivot = objectInstance.property?.pivot;
+  const metrics = objectInstance.getGeometryMetrics?.();
+
+  return {
+    id: String(objectInstance.id),
+    type: objectInstance.constructor?.name ?? "BasicObject",
+    position: {
+      x: Number.isFinite(pos?.x) ? pos.x : 0,
+      y: Number.isFinite(pos?.y) ? pos.y : 0,
+    },
+    transform: {
+      a: Number.isFinite(trans?.a) ? trans.a : 1,
+      b: Number.isFinite(trans?.b) ? trans.b : 0,
+      c: Number.isFinite(trans?.c) ? trans.c : 0,
+      d: Number.isFinite(trans?.d) ? trans.d : 1,
+    },
+    boundingBox:
+      box &&
+      Number.isFinite(box.left) &&
+      Number.isFinite(box.top) &&
+      Number.isFinite(box.width) &&
+      Number.isFinite(box.height)
+        ? {
+            left: box.left,
+            top: box.top,
+            width: box.width,
+            height: box.height,
+          }
+        : null,
+    localBounds:
+      localBounds &&
+      Number.isFinite(localBounds.left) &&
+      Number.isFinite(localBounds.top) &&
+      Number.isFinite(localBounds.width) &&
+      Number.isFinite(localBounds.height)
+        ? {
+            left: localBounds.left,
+            top: localBounds.top,
+            width: localBounds.width,
+            height: localBounds.height,
+          }
+        : null,
+    renderPadding: objectInstance.getRenderPadding?.() ?? 0,
+    pivot:
+      pivot && Number.isFinite(pivot.x) && Number.isFinite(pivot.y)
+        ? { x: pivot.x, y: pivot.y }
+        : null,
+    geometryMetrics: metrics && typeof metrics === "object" ? { ...metrics } : null,
+  };
+}
+
+/**
  * Worker 侧视口核心
  * @class
  * @description
@@ -665,9 +727,15 @@ class ViewportCore {
     }
 
     let activeStrokePointCounts;
+    let activeObjectPoses;
     const activeIndex = this.#boardCore?.activeObjectManager?.activeObjectIndex;
     if (activeIndex && activeIndex.size > 0) {
       for (const objectInstance of activeIndex.values()) {
+        const pose = buildActiveObjectPose(objectInstance);
+        if (pose) {
+          if (!activeObjectPoses) activeObjectPoses = {};
+          activeObjectPoses[pose.id] = pose;
+        }
         if (!(objectInstance instanceof StrokeObject)) continue;
         const points =
           objectInstance.rich?.localPathRange?.points ??
@@ -691,9 +759,16 @@ class ViewportCore {
       viewportId: this.#viewportId,
       frameId,
       liveBitmap,
+      viewportState: {
+        origin: { x: this.#origin.x, y: this.#origin.y },
+        zoom: this.#zoom,
+      },
     };
     if (activeStrokePointCounts !== undefined) {
       frameMessage.activeStrokePointCounts = activeStrokePointCounts;
+    }
+    if (activeObjectPoses !== undefined) {
+      frameMessage.activeObjectPoses = activeObjectPoses;
     }
 
     this.#postRenderFrame(frameMessage, transferList);

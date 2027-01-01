@@ -7,7 +7,11 @@ import { Vector } from "../../../../kernel/utils/math.js";
 import {
   createCompatSelectionEntriesForSummaries,
   getCompatSelectionPaddingForSummary,
+  createHandleOverlayEntry,
+  createObbFrameOverlayEntry,
 } from "../ui-overlay-factory.js";
+import { ObjectModifierTool } from "../../../devices-dag/tools/modifier/object-modifier.js";
+import { computeObjectObb } from "../../../devices-dag/tools/modifier/handles/obb.js";
 
 class TestOverlayObject extends BasicObject {
   constructor({ id = 1, position, localRect, property } = {}) {
@@ -16,10 +20,6 @@ class TestOverlayObject extends BasicObject {
       localRect ?? new RectangleRange(0, 0, 0, 0),
     );
     this.setProperty(property);
-  }
-
-  isDirected() {
-    return false;
   }
 
   isErasable() {
@@ -611,5 +611,123 @@ describe("UiRenderer", () => {
 
     expect(getCompatSelectionPaddingForSummary(summaryWithoutProperty, 1)).toBe(7);
     expect(getCompatSelectionPaddingForSummary(summaryWithoutProperty, 2)).toBe(14);
+  });
+
+  test("flushNow 应取消待执行的调度帧并立即同步执行 flush", () => {
+    const context = createContext();
+    const viewport = createViewport({});
+    const canvas = createCanvas(context);
+    const renderer = new UiRenderer(viewport, { canvas });
+    const draw = jest.fn();
+
+    renderer.registerOverlayProvider(() => ({
+      source: "flush-now-test",
+      type: "point",
+      geometry: { worldPoint: { x: 10, y: 20 }, radius: 4 },
+      draw,
+    }));
+
+    renderer.invalidateViewport();
+    expect(renderer._scheduler.framePending).toBe(true);
+
+    renderer.flushNow();
+
+    expect(renderer._scheduler.framePending).toBe(false);
+    expect(draw).toHaveBeenCalledTimes(1);
+  });
+
+  test("drawHandleEntry 支持 square/circle/diamond/crosshair 四种形态且屏幕半径不随 zoom 变化（Review Focus #4）", () => {
+    const shapes = ["square", "circle", "diamond", "crosshair"];
+    for (const zoom of [0.25, 4]) {
+      const context = createContext();
+      context.fillRect = jest.fn();
+      context.strokeRect = jest.fn();
+      context.arc = jest.fn();
+      context.moveTo = jest.fn();
+      context.lineTo = jest.fn();
+      context.closePath = jest.fn();
+      context.fill = jest.fn();
+      context.stroke = jest.fn();
+      const viewport = { ...createViewport({}), zoom };
+      const canvas = createCanvas(context);
+      const renderer = new UiRenderer(viewport, { canvas });
+
+      renderer.registerOverlayProvider(() =>
+        shapes.map((shape, idx) =>
+          createHandleOverlayEntry({
+            id: `h-${shape}`,
+            shape,
+            color: "#ffffff",
+            strokeColor: "#007aff",
+            worldPos: { x: 10 * idx, y: 10 },
+            radiusPx: 5,
+          }),
+        ),
+      );
+
+      renderer.flush([]);
+      // square 用 strokeRect，半径固定 5 => 宽高均为 10
+      expect(context.strokeRect).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), 10, 10);
+      // circle 与 crosshair 调用 arc，半径均固定为 5 / 4
+      expect(context.arc).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), 5, 0, Math.PI * 2);
+      // diamond 绘制闭合路径
+      expect(context.closePath).toHaveBeenCalled();
+      // crosshair 绘制十字线
+      expect(context.lineTo).toHaveBeenCalled();
+    }
+  });
+
+  test("createObbFrameOverlayEntry 构造闭合四顶点旋转边框", () => {
+    const obb = computeObjectObb({
+      id: "r/1",
+      position: { x: 50, y: 50 },
+      transform: {
+        a: Math.SQRT1_2,
+        b: Math.SQRT1_2,
+        c: -Math.SQRT1_2,
+        d: Math.SQRT1_2,
+      },
+      localBounds: { left: -20, top: -10, width: 40, height: 20 },
+      renderPadding: 0,
+    });
+    const entry = createObbFrameOverlayEntry(obb);
+    expect(entry.type).toBe("path");
+    expect(entry.geometry.closePath).toBe(true);
+    expect(entry.geometry.worldPoints).toHaveLength(4);
+  });
+
+  test("ObjectModifierTool.collectUiOverlayEntries 优先读取 Worker 已上屏位姿快照", () => {
+    class TestMod extends ObjectModifierTool {
+      modify() {}
+    }
+    const mod = new TestMod();
+    const localEntry = {
+      id: "c/1",
+      type: "CircleObject",
+      position: new Vector(999, 999),
+      boundingBox: new RectangleRange(-10, -10, 20, 20),
+    };
+    mod._overlayModifiedObjects = [localEntry];
+    const workerPose = {
+      id: "c/1",
+      type: "CircleObject",
+      position: { x: 100, y: 120 },
+      transform: { a: 1, b: 0, c: 0, d: 1 },
+      boundingBox: { left: -10, top: -10, width: 20, height: 20 },
+      localBounds: { left: -10, top: -10, width: 20, height: 20 },
+      renderPadding: 1.5,
+      pivot: null,
+      geometryMetrics: { radius: 10 },
+    };
+    const viewport = {
+      ...createViewport({}),
+      getRenderedObjectPose: (id) => (id === "c/1" ? workerPose : null),
+    };
+    const renderer = { drawRectEntry: jest.fn() };
+    const entries = mod.collectUiOverlayEntries({ viewport, renderer });
+    expect(entries).toHaveLength(1);
+    // workerPose 中心 (100,120)，包围盒 [-10,-10,20,20]，屏幕留白 max(4, ceil(1.5))=4 → (86, 106)
+    expect(entries[0].geometry.screenRect.left).toBe(86);
+    expect(entries[0].geometry.screenRect.top).toBe(106);
   });
 });

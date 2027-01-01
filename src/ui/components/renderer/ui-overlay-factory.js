@@ -29,7 +29,7 @@ const COMPAT_SELECTION_FRAME_MARGIN = 4;
  * @typedef {Object} UiOverlayEntry
  * @property {string} source - 条目来源标识（如 "compat-selection-object-frame:chooser"）
  * @property {string} [objectId] - 关联的白板对象 id
- * @property {"rect"|"point"|"path"} type - 条目类型
+ * @property {"rect"|"point"|"path"|"handle"} type - 条目类型
  * @property {Record<string, any>} geometry - 类型专属几何，字段按 type 约定
  * @property {UiOverlayStyle} [style] - 画法属性
  * @property {(context: CanvasRenderingContext2D, runtime: UiOverlayDrawRuntime) => void} [draw] - 绘制函数，归一化阶段注入
@@ -163,6 +163,33 @@ function getSummaryWorldRect(summaryEntry) {
 }
 
 /**
+ * 按 Worker 已上屏视口状态将世界矩形映射到屏幕矩形（无锁步状态时回退视口实时方法）
+ * @param {RectangleRange | { left: number, top: number, width: number, height: number }} rect - 世界矩形
+ * @param {import("../orchestration/viewport.js").Viewport} viewport - 视口
+ * @param {number} [padding=0] - 额外屏幕像素留白
+ * @returns {RectangleRange | undefined}
+ */
+function worldRectToOverlayScreenRect(rect, viewport, padding = 0) {
+  if (!rect || !viewport) return undefined;
+  const origin = viewport.renderedOrigin;
+  const zoom = viewport.renderedZoom;
+  if (
+    origin &&
+    Number.isFinite(origin.x) &&
+    Number.isFinite(origin.y) &&
+    Number.isFinite(zoom) &&
+    zoom > 0
+  ) {
+    const left = (rect.left - origin.x) * zoom - padding;
+    const top = (rect.top - origin.y) * zoom - padding;
+    const width = rect.width * zoom + padding * 2;
+    const height = rect.height * zoom + padding * 2;
+    return new RectangleRange(left, top, width, height);
+  }
+  return viewport.worldRectToScreenRect?.(rect, padding);
+}
+
+/**
  * 获取 summary-like 条目的兼容选中框屏幕矩形
  * @param {SummaryLikeEntry} summaryEntry - 摘要或兼容条目
  * @param {import("../orchestration/viewport.js").Viewport} viewport - 视口
@@ -172,9 +199,10 @@ function getSummaryScreenRect(summaryEntry, viewport) {
   const worldRect = getSummaryWorldRect(summaryEntry);
   if (!worldRect) return undefined;
 
-  return viewport?.worldRectToScreenRect?.(
+  return worldRectToOverlayScreenRect(
     worldRect,
-    getCompatSelectionPaddingForSummary(summaryEntry, viewport?.zoom ?? 1),
+    viewport,
+    getCompatSelectionPaddingForSummary(summaryEntry, viewport?.renderedZoom ?? viewport?.zoom ?? 1),
   );
 }
 
@@ -188,9 +216,10 @@ function getObjectScreenRect(objectInstance, viewport) {
   const worldRect = getObjectWorldRect(objectInstance);
   if (!worldRect) return undefined;
 
-  return viewport?.worldRectToScreenRect?.(
+  return worldRectToOverlayScreenRect(
     worldRect,
-    getCompatSelectionPadding(objectInstance, viewport?.zoom ?? 1),
+    viewport,
+    getCompatSelectionPadding(objectInstance, viewport?.renderedZoom ?? viewport?.zoom ?? 1),
   );
 }
 
@@ -299,7 +328,8 @@ function worldToScreenPoint(worldPoint, viewport) {
   ) {
     return undefined;
   }
-  const { origin, zoom } = viewport;
+  const origin = viewport.renderedOrigin ?? viewport.origin;
+  const zoom = viewport.renderedZoom ?? viewport.zoom;
   if (
     typeof origin?.x !== "number" ||
     typeof origin?.y !== "number" ||
@@ -388,10 +418,61 @@ function createPathOverlayEntry(worldPoints, options = {}) {
 }
 
 /**
+ * 创建多形态控制点 overlay 条目
+ * @description 屏幕绘制半径固定为 `handle.radiusPx`（不随缩放变大变小）。
+ * @param {{ id?: string, shape?: "square"|"circle"|"diamond"|"crosshair", color?: string, strokeColor?: string, worldPos?: { x: number, y: number }, radiusPx?: number }} handle - 控制点描述符
+ * @param {{ source?: string, lineWidth?: number }} [options={}] - 可选覆盖项
+ * @returns {UiOverlayEntry | undefined}
+ */
+function createHandleOverlayEntry(handle, options = {}) {
+  if (!handle?.worldPos) return undefined;
+
+  return {
+    source: options.source ?? `control-handle:${handle.id ?? "unknown"}`,
+    type: "handle",
+    geometry: {
+      worldPoint: { x: handle.worldPos.x, y: handle.worldPos.y },
+      radius: Number.isFinite(handle.radiusPx) ? handle.radiusPx : 5,
+      shape: handle.shape ?? "square",
+    },
+    style: {
+      fillStyle: handle.color ?? "#ffffff",
+      strokeStyle: handle.strokeColor ?? "#007aff",
+      lineWidth: options.lineWidth ?? 1.5,
+    },
+  };
+}
+
+/**
+ * 创建旋转定向包围盒（OBB）闭合线框 overlay 条目
+ * @param {{ center: { x: number, y: number }, axisX: { x: number, y: number }, axisY: { x: number, y: number }, halfW: number, halfH: number }} obb - 定向包围盒
+ * @param {{ source?: string, strokeStyle?: string, lineWidth?: number, lineDash?: number[] }} [options={}] - 样式选项
+ * @returns {UiOverlayEntry | undefined}
+ */
+function createObbFrameOverlayEntry(obb, options = {}) {
+  if (!obb?.center || !obb?.axisX || !obb?.axisY) return undefined;
+  const { center, axisX, axisY, halfW, halfH } = obb;
+  const corner = (sx, sy) => ({
+    x: center.x + sx * halfW * axisX.x + sy * halfH * axisY.x,
+    y: center.y + sx * halfW * axisX.y + sy * halfH * axisY.y,
+  });
+  return createPathOverlayEntry(
+    [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)],
+    {
+      source: options.source ?? "obb-selection-frame",
+      strokeStyle: options.strokeStyle ?? "#007aff",
+      lineWidth: options.lineWidth ?? 1,
+      lineDash: options.lineDash ?? [],
+      closePath: true,
+    },
+  );
+}
+
+/**
  * 规范化单个 overlay 条目
  * @description
  * 将 entry.geometry 中的 world 坐标转为 screen 坐标并清理 world 字段。
- * 为 rect/point/path 类型注入默认 draw 函数（provider 未提供时）。
+ * 为 rect/point/path/handle 类型注入默认 draw 函数（provider 未提供时）。
  * 无 geometry 的条目直接丢弃。
  * @param {Object} entry - 原始条目（必须含 geometry）
  * @param {import("../orchestration/viewport.js").Viewport} viewport - 视口
@@ -399,6 +480,7 @@ function createPathOverlayEntry(worldPoints, options = {}) {
  *   drawRectEntry: (context: CanvasRenderingContext2D, entry: UiOverlayEntry) => void,
  *   drawPointEntry: (context: CanvasRenderingContext2D, entry: UiOverlayEntry) => void,
  *   drawPathEntry: (context: CanvasRenderingContext2D, entry: UiOverlayEntry) => void,
+ *   drawHandleEntry?: (context: CanvasRenderingContext2D, entry: UiOverlayEntry) => void,
  * }} drawFns - 各类型的绘制函数
  * @returns {UiOverlayEntry | undefined}
  */
@@ -420,7 +502,7 @@ function normalizeOverlayEntry(entry, viewport, drawFns) {
     if (ng.worldRect && !ng.screenRect) {
       const wr = RectangleRange.fromRectLike(ng.worldRect);
       if (wr) {
-        ng.screenRect = viewport?.worldRectToScreenRect?.(wr, 0);
+        ng.screenRect = worldRectToOverlayScreenRect(wr, viewport, 0);
       }
     }
     if (ng.screenRect) {
@@ -429,8 +511,8 @@ function normalizeOverlayEntry(entry, viewport, drawFns) {
     delete ng.worldRect;
   }
 
-  // point: worldPoint → screenPoint
-  if (norm.type === "point") {
+  // point / handle: worldPoint → screenPoint
+  if (norm.type === "point" || norm.type === "handle") {
     if (ng.worldPoint && !ng.screenPoint) {
       ng.screenPoint = worldToScreenPoint(ng.worldPoint, viewport);
     }
@@ -461,6 +543,12 @@ function normalizeOverlayEntry(entry, viewport, drawFns) {
       drawFns?.drawPathEntry
     ) {
       norm.draw = (ctx) => drawFns.drawPathEntry(ctx, norm);
+    } else if (
+      norm.type === "handle" &&
+      ng.screenPoint &&
+      drawFns?.drawHandleEntry
+    ) {
+      norm.draw = (ctx) => drawFns.drawHandleEntry(ctx, norm);
     }
   }
 
@@ -479,5 +567,7 @@ export {
   worldPointsToScreenPoints,
   createPointOverlayEntry,
   createPathOverlayEntry,
+  createHandleOverlayEntry,
+  createObbFrameOverlayEntry,
   normalizeOverlayEntry,
 };
